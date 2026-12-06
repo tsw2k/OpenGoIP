@@ -1,12 +1,12 @@
 # Decentralized Node Architecture for OpenGoIP
 
-Revision 0.1 (design draft). Supplements `DISTRIBUTED_DEPLOYMENT_AND_ROAMING_CONCEPT_EN.md` and `ARCHITECTURE_EN.md`. This is a design requirement document. It does not confirm implementation or hardware compatibility, and it does not change the current single-server deployment until the migration phases below are delivered and accepted.
+Revision 0.2 (design draft). 0.2 places the authority on a public node, names the gateway node as route owner, and adds connectivity by reachability; the wire protocol is in `NODE_LINK_PROTOCOL_SPEC_EN.md`. Supplements `DISTRIBUTED_DEPLOYMENT_AND_ROAMING_CONCEPT_EN.md` and `ARCHITECTURE_EN.md`. This is a design requirement document. It does not confirm implementation or hardware compatibility, and it does not change the current single-server deployment until the migration phases below are delivered and accepted.
 
 ## 1. Purpose and relationship to the central model
 
 NODE-01. The baseline concept (DIST-04) places a single central server with isolated adapters and one PostgreSQL. In that model every Remote SIM exchange is forwarded through the centre: both the gateway-facing TCP/UDP session and the SIM-source session terminate in one `NativeRelay` process. This document specifies an alternative *decentralized* deployment in which one OpenGoIP node runs at each site, local SIM exchanges never leave the site, and only cross-site SIM relay and catalogue federation cross the inter-node links.
 
-NODE-02. The decentralized model is a deployment variant, not a replacement. A single-node install remains valid and is the degenerate case of this design (one node that is also the coordinator). The target fleet is small — on the order of a few sites, a few gateways and a few lines — so the design favours correctness and low per-exchange latency over horizontal scale. Distributed consensus, a message broker and per-site Kubernetes are out of scope.
+NODE-02. The decentralized model is a deployment variant, not a replacement. A single-node install remains valid and is the degenerate case of this design (one node that is also the authority). The target fleet is small — on the order of a few sites, a few gateways and a few lines — so the design favours correctness and low per-exchange latency over horizontal scale. Distributed consensus, a message broker and per-site Kubernetes are out of scope.
 
 NODE-03. The design keeps every invariant already stated for the SIM data plane (`ARCHITECTURE_EN.md`, "SIM data plane"; `DIST-06`, `DIST-07`): no heavy SQL or HTTP round-trip per APDU, in-memory session and binding state, epoch and generation fencing, T=0 procedure-byte granularity, and recovery that treats transport loss as a new session epoch without automatic replay of unknown-outcome exchanges.
 
@@ -14,15 +14,15 @@ NODE-03. The design keeps every invariant already stated for the SIM data plane 
 
 NODE-04. A **node** is one OpenGoIP instance (FastAPI, PostgreSQL, protocol workers) at one site. A node owns its local inventory: gateways, SIMbanks, PC/SC agents and SoftSIM engines that register to its own native listeners. A node has a stable node UUID. Every catalogue object keeps its existing per-node UUID; the federated identity of an object is the pair `(node_id, local_uuid)`. Wire IDs and aliases are unchanged.
 
-NODE-05. Exactly one node in a fleet additionally holds the **coordinator** role. The coordinator owns the authoritative binding ledger: binding ownership, desired state, generation counter and server epoch, lease issuance and fencing. Control is centralized on the coordinator even though the data plane is distributed. This is the project's own guidance (DIST-04: reliable jobs, outbox, leases and fencing can live in one PostgreSQL) applied to a multi-node deployment, and it removes binding split-brain by construction: there is one source of truth for the generation that fences stale workers.
+NODE-05. Exactly one node in a fleet additionally holds the **authority** role. The authority owns the authoritative binding ledger: binding ownership, desired state, generation counter and server epoch, lease issuance and fencing. Control is centralized on the authority even though the data plane is distributed. This is the project's own guidance (DIST-04: reliable jobs, outbox, leases and fencing can live in one PostgreSQL) applied to a multi-node deployment, and it removes binding split-brain by construction: there is one source of truth for the generation that fences stale workers.
 
-NODE-06. The coordinator role is a function, not a separate product. In a single-node install the node is its own coordinator. A deployment may co-locate the coordinator with one site node or run it on a dedicated small VPS. Coordinator failover (promoting a second node) is a later item; until then, coordinator loss degrades the fleet as specified in NODE-16, it does not corrupt it.
+NODE-06. The authority role is a function, not a separate product. In a single-node install the node is its own authority. The authority MUST run on a node with a public, stable address, because every node, including nodes behind NAT, must be able to reach it; it may be one of the site nodes or a dedicated small VPS. Authority failover (promoting a second node) is a later item; until then, authority loss degrades the fleet as specified in NODE-16, it does not corrupt it.
 
 ## 3. Two planes
 
-NODE-07. **Control plane (federation).** Node registration and heartbeat; catalogue and inventory projection to the coordinator; binding creation, modification and release; lease grant and renewal; policy distribution (roaming, activity, scopes); network observations and events. The control plane uses request/response over HTTPS with mutual authentication between each node and the coordinator. It is not on the per-APDU path.
+NODE-07. **Control plane (federation).** Node registration and heartbeat; catalogue and inventory projection to the authority; binding creation, modification and release; lease grant and renewal; policy distribution (roaming, activity, scopes); network observations and events. The control plane uses request/response over HTTPS with mutual authentication between each node and the authority. It is not on the per-APDU path.
 
-NODE-08. **Data plane (inter-node SIM relay).** When a gateway on node B is bound to a SIM source on node A, the APDU stream flows directly between node A and node B over a dedicated inter-node SIM tunnel, never through the coordinator. Local bindings (gateway and SIM source on the same node) use the existing in-process relay unchanged and open no tunnel.
+NODE-08. **Data plane (inter-node SIM relay).** When a gateway on node B is bound to a SIM source on node A, the APDU stream flows directly between node A and node B over a dedicated inter-node SIM tunnel, never through the authority. Local bindings (gateway and SIM source on the same node) use the existing in-process relay unchanged and open no tunnel.
 
 ## 4. Inter-node SIM relay — core mechanism
 
@@ -33,13 +33,15 @@ NODE-09. Today `NativeRelay` holds a `Route` with two `Session` objects — `lin
 
 Because the relay already talks only to the `Session` interface and to `Route.other()`, the change to `NativeRelay` itself is minimal; the new transport lives behind the `Session` surface.
 
+The route state machine runs only on the gateway node, which is the route owner; the SIM node runs the card endpoint and forwards. The relay's reset and GET RESPONSE repeats depend on `Session.tcp_acknowledged`, so the relay peer session reports delivery to the remote *device*, not arrival at the remote node (Node Link `DELIVERED`).
+
 NODE-10. **Frame transparency and T=0.** The tunnel forwards complete relay frames as produced by the existing codec (`goipcore.sim` / `card_transport` / `wire`). It MUST preserve frame boundaries and order and MUST NOT re-chunk payloads in a way that changes T=0 procedure-byte handling (`handle_physical` keeps exchanges pending on procedure bytes; `GET RESPONSE` delivery and repeats are tracked separately). The tunnel is a frame pipe, not a byte pipe.
 
 NODE-11. **Endpoint ownership.** Modem-facing behaviour (reset timing, PPS, ATR hold, `GET RESPONSE` repeat) stays on the gateway node, which owns the modem. Card-facing behaviour (ATR production, IMSI/ICCID read, SoftSIM auth state) stays on the SIM node, which owns the card. The tunnel carries reset, ATR and control frames between them; neither endpoint delegates its timing decisions across the WAN.
 
-NODE-12. **Fencing across the link.** Every tunnel frame carries the binding id, binding generation and the originating node epoch. The receiving peer drops any frame whose generation or epoch is older than the route it currently holds — the cross-node mirror of `valid_pair` and the `server_epoch` rule. A rebind bumps the generation at the coordinator; both peers tear down the old tunnel route before the new generation can forward a single frame. The older worker and the older tunnel cannot confirm or mutate the newer operation.
+NODE-12. **Fencing across the link.** Every tunnel frame carries the binding id, binding generation and the originating node epoch. The receiving peer drops any frame whose generation or epoch is older than the route it currently holds — the cross-node mirror of `valid_pair` and the `server_epoch` rule. A rebind bumps the generation at the authority; both peers tear down the old tunnel route before the new generation can forward a single frame. The older worker and the older tunnel cannot confirm or mutate the newer operation.
 
-NODE-13. **No per-exchange database on the link.** Once a tunnel route is established the data path performs no SQL and no coordinator call per APDU. Lease validation, binding checks and policy are resolved at route setup and refreshed out of band (lease renewal); relay events and card diagnostics are written asynchronously, as they are today. This preserves `DIST-06` and the "SIM data plane" rule across nodes.
+NODE-13. **No per-exchange database on the link.** Once a tunnel route is established the data path performs no SQL and no authority call per APDU. Lease validation, binding checks and policy are resolved at route setup and refreshed out of band (lease renewal); relay events and card diagnostics are written asynchronously, as they are today. This preserves `DIST-06` and the "SIM data plane" rule across nodes.
 
 ## 5. Latency is a physical limit, not an architectural one
 
@@ -53,18 +55,20 @@ NODE-15. Loss of the inter-node link interrupts the cross-site Remote SIM even w
 
 ## 6. Federation, catalogue and observations
 
-NODE-16. The coordinator stores the fleet catalogue projection keyed by `(node_id, local_uuid)` and the authoritative binding ledger. Each node remains able to run and recover its **existing local bindings** if the coordinator is unreachable, but it cannot create or modify a cross-node binding while the coordinator is unreachable, because a new generation requires the authoritative counter. This is the deliberate trade that removes split-brain.
+NODE-16. The authority stores the fleet catalogue projection keyed by `(node_id, local_uuid)` and the authoritative binding ledger. Each node remains able to run and recover its **existing local bindings** if the authority is unreachable, but it cannot create or modify a cross-node binding while the authority is unreachable, because a new generation requires the authoritative counter. This is the deliberate trade that removes split-brain.
 
-NODE-17. Observations and summaries (network registration, roaming, balance, SMS/USSD state) are produced at the owning node and projected to the coordinator with their `source_adapter`, `source node`, `received_at`, `device_session`/epoch, generation and confidence preserved (`ARCHITECTURE_EN.md` catalogue invariants; `NETWORK_ROAMING_EN.md`). A projection never overwrites a confirmed value with an empty keepalive, and an out-of-order projection never rolls back state (`ROAM-T11`).
+NODE-17. Observations and summaries (network registration, roaming, balance, SMS/USSD state) are produced at the owning node and projected to the authority with their `source_adapter`, `source node`, `received_at`, `device_session`/epoch, generation and confidence preserved (`ARCHITECTURE_EN.md` catalogue invariants; `NETWORK_ROAMING_EN.md`). A projection never overwrites a confirmed value with an empty keepalive, and an out-of-order projection never rolls back state (`ROAM-T11`).
 
-NODE-18. Geography and identity fields stay separated exactly as in `DIST-09`: server/coordinator region, gateway site and country, SIM source location, SIM home PLMN, serving PLMN, observed network country. The node adds the gateway *site node* to this set; it does not infer location from a node's IP address, and a SIM served cross-site is not placed at the SIM node's address.
+NODE-18. Geography and identity fields stay separated exactly as in `DIST-09`: server/authority region, gateway site and country, SIM source location, SIM home PLMN, serving PLMN, observed network country. The node adds the gateway *site node* to this set; it does not infer location from a node's IP address, and a SIM served cross-site is not placed at the SIM node's address.
 
 ## 7. Transport (deferred — to be fixed after this architecture is accepted)
 
 NODE-19. Transport selection is deliberately left open at this revision. Two legs exist and will be specified separately:
 
-- **Control leg:** HTTPS with mutual TLS between each node and the coordinator.
+- **Control leg:** HTTPS with mutual TLS between each node and the authority.
 - **SIM tunnel leg:** a mutually authenticated, encrypted, order-preserving, frame-transparent stream between two nodes. Candidate carriers are WireGuard between the sites with the tunnel as plain TCP inside, or direct mutual-TLS TCP. The choice will be driven by measured latency and operational simplicity.
+
+Connectivity follows reachability. Nodes with a public, stable address accept inbound channels; nodes behind NAT only dial out to a public node. The node that dials a channel and the node that opens a route over it are independent. A route between two NAT nodes runs through one public transit node. The wire protocol, fencing and route grants are specified in `NODE_LINK_PROTOCOL_SPEC_EN.md`.
 
 NODE-20. **Transport constraint (binding on all legs).** All inter-node traffic runs over network paths the operator controls, as standard, openly identifiable encrypted transport. The design does not include, and this project does not build, traffic obfuscation, protocol mimicry (for example disguising the tunnel as ordinary web traffic) or any mechanism whose purpose is to defeat deep packet inspection on a third party's network. This is both a project boundary and a sound engineering choice: mimicry adds latency and failure modes that the T=0 relay in Section 5 cannot absorb.
 
@@ -74,10 +78,10 @@ NODE-21. The phases keep the running single-node install working at every step.
 
 | Phase | Deliverable | Risk |
 |---|---|---|
-| 0 | Current single server declared coordinator + node in one process; no wire change | None; definitional |
+| 0 | Current single server declared authority + node in one process; no wire change | None; definitional |
 | 1 | Add `node_id` to catalogue identity; implement the relay peer session behind the existing `Session` interface with generation/epoch tags; local bindings unaffected | Low; isolated behind an interface the relay already uses |
-| 2 | Inter-node SIM tunnel service and listener (analogous to `remote_sim_listener.py`, node-to-node), frame-transparent per NODE-10, fenced per NODE-12 | Medium; new transport module and failure handling |
-| 3 | Coordinator federation API: node registration/heartbeat, catalogue projection, authoritative binding/lease/generation, policy and observation projection | Medium; control-plane surface and scopes |
+| 2 | Inter-node SIM tunnel service and listener (analogous to `remote_sim_listener.py`, node-to-node), frame-transparent per NODE-10, fenced per NODE-12, with reachability-based dialling and transit per the Node Link spec | Medium; new transport module and failure handling |
+| 3 | Authority federation API: node registration/heartbeat, catalogue projection, authoritative binding/lease/generation, policy and observation projection | Medium; control-plane surface and scopes |
 | 4 | Admission by measured path quality (NODE-14), degraded/refused states, cross-site recovery per NODE-15 | Medium; depends on real-path measurement |
 
 ## 9. Acceptance scenarios
@@ -86,12 +90,12 @@ NODE-21. The phases keep the running single-node install working at every step.
 |---|---|
 | NODE-T01 | A binding whose gateway and SIM source are on the same node opens no inter-node tunnel and behaves exactly as the current in-process relay. |
 | NODE-T02 | A cross-site binding forwards complete relay frames A↔B in order; a deliberately re-chunked tunnel is rejected by the T=0 pending-exchange check, not silently accepted. |
-| NODE-T03 | A rebind bumps the coordinator generation; a frame from the old generation arriving late on either peer is dropped, and the old tunnel route is torn down before the new one forwards a frame. |
-| NODE-T04 | The data path during an established cross-site session performs no SQL and no coordinator call per APDU; relay events and diagnostics still appear asynchronously. |
+| NODE-T03 | A rebind bumps the authority generation; a frame from the old generation arriving late on either peer is dropped, and the old tunnel route is torn down before the new one forwards a frame. |
+| NODE-T04 | The data path during an established cross-site session performs no SQL and no authority call per APDU; relay events and diagnostics still appear asynchronously. |
 | NODE-T05 | Measured WAN instability on an A→B path drives the binding to a degraded or refused state with a recorded cause; it does not promise local-SIM continuity. |
 | NODE-T06 | Inter-node link loss produces one related incident, keeps the last observation stale (not "denied"), and on reconnect opens a new epoch without replaying unknown-outcome exchanges. |
-| NODE-T07 | With the coordinator unreachable, a node keeps serving and recovering its existing local bindings but refuses to create or modify a cross-node binding. |
-| NODE-T08 | Observations projected to the coordinator keep source node, epoch, generation and received_at; an out-of-order or empty-keepalive projection neither rolls back state nor erases a confirmed value. |
+| NODE-T07 | With the authority unreachable, a node keeps serving and recovering its existing local bindings but refuses to create or modify a cross-node binding. |
+| NODE-T08 | Observations projected to the authority keep source node, epoch, generation and received_at; an out-of-order or empty-keepalive projection neither rolls back state nor erases a confirmed value. |
 | NODE-T09 | No inter-node leg uses traffic obfuscation or DPI-evasion; all legs are standard mutually-authenticated encrypted transport over operator-controlled paths. |
 
 ## 10. Boundaries
