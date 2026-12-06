@@ -5,8 +5,8 @@
   "files": [
     {
       "path": ".github/workflows/postgres-release.yml",
-      "bytes": 5112,
-      "sha256": "5118e620bd035027feb8b6d78eb475f4c8e34802724a3fdece60cd2c1d75ae11"
+      "bytes": 5221,
+      "sha256": "509f04c4d5feab05953136ce31a7713ad0b85895d6f89c5a23dbb8251054a209"
     },
     {
       "path": ".gitignore",
@@ -62,6 +62,81 @@
       "path": "THIRD_PARTY_NOTICES.md",
       "bytes": 2258,
       "sha256": "a2e2885cefede111640e74c0863c906bfd7f8c696bb643cf1fc01cef2c72b5bf"
+    },
+    {
+      "path": "agent/.gitignore",
+      "bytes": 8,
+      "sha256": "b53ee26e6ff1da219b0563333a76d2c9ec19eec713d6ee54e11a1edacb0e9f3d"
+    },
+    {
+      "path": "agent/Cargo.lock",
+      "bytes": 2645,
+      "sha256": "fdd8889e304f2cc1dd04a35a3d4ae3edefb6cc156e9875b5c3b05ca309d8a9fd"
+    },
+    {
+      "path": "agent/Cargo.toml",
+      "bytes": 331,
+      "sha256": "2774836e28617a5dc764891b72af033522f680bb55cb239271db2070912e4860"
+    },
+    {
+      "path": "agent/README.md",
+      "bytes": 2405,
+      "sha256": "7beb1a590c355bf22eca9c4a1a8f9bfbc3bca04064ce64423945c34e763f9a9d"
+    },
+    {
+      "path": "agent/rustfmt.toml",
+      "bytes": 45,
+      "sha256": "93ed1668bb2ca659e88711456b72320bf2f53369ecf278c4a61af0cb63cc3a1e"
+    },
+    {
+      "path": "agent/src/atr.rs",
+      "bytes": 1998,
+      "sha256": "9f5c44d1bacb31f2e3af30ee1b390ddbdc5efa216152be5305735e6e9946926e"
+    },
+    {
+      "path": "agent/src/card_trace.rs",
+      "bytes": 6377,
+      "sha256": "89a5f28188c30f32de800530320eb99c3d96f9a0e122b46eb4c81e26f1d19a55"
+    },
+    {
+      "path": "agent/src/lib.rs",
+      "bytes": 481,
+      "sha256": "04500336dec5ef1f8130dfa3430359d07d38ca1c741620936ab58f39531f4e5f"
+    },
+    {
+      "path": "agent/src/owner.rs",
+      "bytes": 29332,
+      "sha256": "4fc5526dd5c9798af8f189a97242e6b513e7c7cf64e7ac17f2364c3f94246bef"
+    },
+    {
+      "path": "agent/src/wire.rs",
+      "bytes": 5363,
+      "sha256": "dc2d7bff1268f26bdddbc1e0197d0d90571bb2a8734705250074cc5be7d58b06"
+    },
+    {
+      "path": "agent/tests/relay_vectors.rs",
+      "bytes": 7166,
+      "sha256": "fc6b29c505f99b6fcc31255b2d027194fe3cbbc863a48fc564d7f4cb361ba52a"
+    },
+    {
+      "path": "agent/tests/wire_vectors.rs",
+      "bytes": 3031,
+      "sha256": "08b869e86ed104fb2f94ca64f418db2c7169feeee80f27916106d858d39f43e5"
+    },
+    {
+      "path": "agent/vectors/relay/fuzz.json",
+      "bytes": 614920,
+      "sha256": "00a56efce0f26a5dff5e290c4bd60f459ff559277f31b4ab088dc48556858b3b"
+    },
+    {
+      "path": "agent/vectors/relay/handwritten.json",
+      "bytes": 79639,
+      "sha256": "a8fc6c3283a3be476ef9349fc6f0f56d845a53122a035cb09b1ecdf802659d43"
+    },
+    {
+      "path": "agent/vectors/wire.json",
+      "bytes": 140488,
+      "sha256": "c4f84dcfeeb3943fddc72d223b675faa131aac36b02b0900676f9ec230046a94"
     },
     {
       "path": "catalogs/modem_reference/AT_COMMAND_INDEX_EN.md",
@@ -280,8 +355,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 21010,
-      "sha256": "43ba404c179b25fd58d9f58c56da0d8462bf18eba6d168c2e540a4fd007c7976"
+      "bytes": 22125,
+      "sha256": "925e9c6ac62a242cd3369db4411f9226721777b9ea022d3886f698a0abfe912a"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -290,8 +365,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 28619,
-      "sha256": "52b61dfc07286acb042753f4a0d4982d41c537b3a8ae66704bf475f98c7ff88e"
+      "bytes": 29039,
+      "sha256": "0a41cf0b686b1e11ca23fde2d015a43f9c14173f1bed55e894033bfa288ff760"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -370,8 +445,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 26283,
-      "sha256": "ee2e507a1ba74d7c77e00d7d5aca13c1c52a44f2ea2cd451264d6aec4461c62f"
+      "bytes": 26583,
+      "sha256": "27c4e5dfc540a41e611e76d21a6e2b7e900fceaabcb04d9a5d278e3719c70fef"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -420,8 +495,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 25251,
-      "sha256": "5fbb779c9c53146d2dc48832fd584cd9c66a13b9fee7e8a7be1209ef5b118b19"
+      "bytes": 25538,
+      "sha256": "6b15a80ee91be8eb501bfc02e8e38e8587c243ecbfadba195b5209c95cd445db"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -737,6 +812,11 @@
       "path": "docs/stage_reports/16_RESULT_EN.md",
       "bytes": 7033,
       "sha256": "b58b9d9b493dfa9d5b909478434166b392f855d92ca1203cc1b9965ab769e291"
+    },
+    {
+      "path": "docs/stage_reports/17_RESULT_EN.md",
+      "bytes": 6090,
+      "sha256": "ce773a2de56a2a62e9c763374b85758d6d9105c3a135b67212f9984029527d11"
     },
     {
       "path": "docs/summary_dashboard_references.json",
@@ -1125,8 +1205,8 @@
     },
     {
       "path": "goipcontrol/native_sim_relay.py",
-      "bytes": 81159,
-      "sha256": "2031939d39316f52529e727116c07e032ad68ec9c1d869959c2e37edb6daba0f"
+      "bytes": 81113,
+      "sha256": "0437a1e1e160b6ca43504011b1e7afd949b075e2c490f832f5ee979ee2835a46"
     },
     {
       "path": "goipcontrol/native_simbank.py",
@@ -131114,6 +131194,11 @@
       "sha256": "4310b49263b338ba1cb40f36ca562c2cd6f314dd3f9814b12817ca209a9c8251"
     },
     {
+      "path": "tests/test_agent_vectors.py",
+      "bytes": 2736,
+      "sha256": "129fa0df59ce3dcb6bf1a26eea06dc49a49649f4ce851d6a9f5a2e11d8d6e541"
+    },
+    {
       "path": "tests/test_card_transport.py",
       "bytes": 4580,
       "sha256": "22175d3609bc4811b55123dba6e24d370fa9cad991abfc07a265a0c1ab463246"
@@ -131284,6 +131369,11 @@
       "sha256": "82e9fdf48d23a814f5991ae9755dbdb8e9864e63ae09926035e67135203c62df"
     },
     {
+      "path": "tools/agent_vectors.py",
+      "bytes": 23510,
+      "sha256": "0ebafb64d0e32d75a635a9fe7e396d26b091fca832fb71dbb7cf9fa530a9b12e"
+    },
+    {
       "path": "tools/audit_compatibility.py",
       "bytes": 2238,
       "sha256": "7cc7b77b88619f771c581e157e3f6006431c59b8bd36549afd9cfc1facffc0c6"
@@ -131420,8 +131510,8 @@
     },
     {
       "path": "tools/repository_manifest.py",
-      "bytes": 1002,
-      "sha256": "a16ffcd8f746689adc2bfd5285df690d2492ff01296abef27827c7e4ae08dfbd"
+      "bytes": 1072,
+      "sha256": "0ccbe2890cf38d300b0fe8f93816b3d545db408ba8bac68c628c6fb3528168a9"
     },
     {
       "path": "tools/sim_startup_capture.py",

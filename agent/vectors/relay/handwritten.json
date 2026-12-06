@@ -1,0 +1,4270 @@
+{
+ "format": 1,
+ "scenarios": [
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       25,
+       "90 00",
+       "c0000000007f20020000000000098000090000000000009000"
+      ]
+     ]
+    }
+   ],
+   "name": "startup_select_get_response",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "785621436500000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca00000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 1.1,
+     "frame": "78562143ca00000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f10300004dcdfb99fc4d8d6bfc2e9379dfa84b053b00"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       2,
+       null,
+       "3b00"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200f2030000d43be991dd1c9d120d428ff7bebf1820a0a4000002"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "fragment",
+       5,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f3030000a55c57079d2fba6b5d968bc7ac19144aa4"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "fragment",
+       1,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200f403000031aea5458e5de131a8c5e266599b894b2fe2"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "fragment",
+       2,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f5030000d7e3f7e0e9939a6c7a9d8a4ca677dcbd9f0f"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "fragment",
+       2,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200f603000083ab2251fbc6d1efc5b61a59aa920625a0b000000a"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "fragment",
+       5,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f70300001ae645ae9e3110becea12a363ff97836b0981000000000000000109000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "fragment",
+       13,
+       null,
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "short_mode_procedure_bytes",
+   "route": {
+    "ghsfvt_long": false
+   },
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca00000000000100f10300004dcdfb99fc4d8d6bfc2e9379dfa84b053b00",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "785621436500000000000200f2030000d43be991dd1c9d120d428ff7bebf1820a0a4000002",
+     "from": "line"
+    },
+    {
+     "at": 0.4,
+     "frame": "78562143ca00000000000100f3030000a55c57079d2fba6b5d968bc7ac19144aa4",
+     "from": "bank"
+    },
+    {
+     "at": 0.5,
+     "frame": "785621436500000000000200f403000031aea5458e5de131a8c5e266599b894b2fe2",
+     "from": "line"
+    },
+    {
+     "at": 0.6,
+     "frame": "78562143ca00000000000100f5030000d7e3f7e0e9939a6c7a9d8a4ca677dcbd9f0f",
+     "from": "bank"
+    },
+    {
+     "at": 0.7,
+     "frame": "785621436500000000000200f603000083ab2251fbc6d1efc5b61a59aa920625a0b000000a",
+     "from": "line"
+    },
+    {
+     "at": 0.8,
+     "frame": "78562143ca00000000000100f70300001ae645ae9e3110becea12a363ff97836b0981000000000000000109000",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200f8030000c62e5506d70b092c9244f530991750e6a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f90300008c004a842ddd250444aa6aaed5ddae5a9f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200581b00006931ed344c414e546031f2ab6cc4a230a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_pending",
+       "observed"
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_tcp_pending",
+       "observed"
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_repeat_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002005b1b0000a8f1ab048cbd743ed1641c8837941b92a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "repeat",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_pending",
+       "observed"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100fa030000ca73526ac1e3d3a41c9e39a8e4d390e8c0000000007f20020000000000098000090000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       25,
+       "90 00",
+       "c0000000007f20020000000000098000090000000000009000"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_cached_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100fa030000ca73526ac1e3d3a41c9e39a8e4d390e8c0000000007f20020000000000098000090000000000009000"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002005c1b0000fa8b386eb24e3daf0c4379eee163122da0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100fb030000dd29924da9bc74ee3a8d90740c3a7a48c0000000007f20020000000000098000090000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       25,
+       "90 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200581b00006931ed344c414e546031f2ab6cc4a230a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "get_response_repeat",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "785621436500000000000200f8030000c62e5506d70b092c9244f530991750e6a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca00000000000100f90300008c004a842ddd250444aa6aaed5ddae5a9f16",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200581b00006931ed344c414e546031f2ab6cc4a230a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 1.5,
+     "frame": "785621436500000000000200591b00002eb0dc9b8be433b0e0c460f69e5e0267a0c0000016",
+     "from": "line"
+    },
+    {
+     "ack": 0,
+     "at": 1.6
+    },
+    {
+     "at": 3.1,
+     "frame": "7856214365000000000002005a1b00004deeaaedbe9c3782eac022cee715dfbda0c0000016",
+     "from": "line"
+    },
+    {
+     "ack": "all",
+     "at": 3.2
+    },
+    {
+     "at": 3.3,
+     "frame": "7856214365000000000002005b1b0000a8f1ab048cbd743ed1641c8837941b92a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 3.4,
+     "frame": "7856214365000000000002005c1b0000fa8b386eb24e3daf0c4379eee163122da0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 3.5,
+     "frame": "78562143ca00000000000100fa030000ca73526ac1e3d3a41c9e39a8e4d390e8c0000000007f20020000000000098000090000000000009000",
+     "from": "bank"
+    },
+    {
+     "at": 3.6,
+     "frame": "785621436500000000000200581b00006931ed344c414e546031f2ab6cc4a230a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 3.7,
+     "frame": "7856214365000000000002005c1b0000fa8b386eb24e3daf0c4379eee163122da0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 3.8,
+     "frame": "78562143ca00000000000100fb030000dd29924da9bc74ee3a8d90740c3a7a48c0000000007f20020000000000098000090000000000009000",
+     "from": "bank"
+    },
+    {
+     "at": 6.0,
+     "frame": "785621436500000000000200581b00006931ed344c414e546031f2ab6cc4a230a0c0000016",
+     "from": "line"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200fc030000bcf928f783662768796cafa177782d87"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100fd030000af0465064277e2fd42e5013541724920"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_in_progress",
+       "pending"
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_in_progress",
+       "pending"
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_repeat_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_in_progress",
+       "pending"
+      ]
+     ]
+    },
+    {},
+    {},
+    {
+     "aborted": {
+      "card_acknowledged": null,
+      "card_repeat_acknowledged": null,
+      "reason": "bank_slot_reset_timeout",
+      "reset_acknowledged": true,
+      "side": "bank"
+     }
+    }
+   ],
+   "name": "tracked_reset_repeat_and_timeout",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200fc030000bcf928f783662768796cafa177782d87",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100fd030000af0465064277e2fd42e5013541724920",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 2.0,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "ack": 0,
+     "at": 5.0
+    },
+    {
+     "at": 5.4,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "ack": "all",
+     "at": 5.5
+    },
+    {
+     "at": 5.6,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 11.0,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 20.0,
+     "tick": true
+    },
+    {
+     "at": 35.2,
+     "tick": true
+    },
+    {
+     "at": 35.4,
+     "tick": true
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200fe03000045f3348cba43358dc458a790684bd5d1a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {},
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000001000100ff030000cd91bffb42a413805866a03b18cdd6be"
+      ]
+     ]
+    },
+    {},
+    {
+     "aborted": {
+      "card_acknowledged": true,
+      "card_repeat_acknowledged": null,
+      "reason": "bank_slot_response_timeout",
+      "reset_acknowledged": null,
+      "side": "bank"
+     }
+    }
+   ],
+   "name": "response_silence_timeout",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200fe03000045f3348cba43358dc458a790684bd5d1a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 2.0,
+     "tick": true
+    },
+    {
+     "at": 20.0,
+     "frame": "78562143ca00000001000100ff030000cd91bffb42a413805866a03b18cdd6be",
+     "from": "bank"
+    },
+    {
+     "at": 36.0,
+     "tick": true
+    },
+    {
+     "at": 56.0,
+     "tick": true
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       25,
+       "90 00",
+       "c0000000007f20020000000000098000090000000000009000"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000032000200050000002cfc7911468a43fe7b8880633cc49a23"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000000000010000040000339b8124749a4c1a0da6c9fc558c09cd3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    }
+   ],
+   "name": "reset_after_reply_fenced",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "785621436500000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca00000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 1.1,
+     "frame": "78562143ca00000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000",
+     "from": "bank"
+    },
+    {
+     "at": 2.0,
+     "frame": "785621436500000032000200050000002cfc7911468a43fe7b8880633cc49a23",
+     "from": "line"
+    },
+    {
+     "at": 2.1,
+     "frame": "78562143ca0000000000010000040000339b8124749a4c1a0da6c9fc558c09cd3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       25,
+       "90 00",
+       "c0000000007f20020000000000098000090000000000009000"
+      ]
+     ]
+    },
+    {},
+    {},
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001000104000099e692ea562dd6826e5254de776fe9663b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "fragment",
+       22,
+       null,
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "reset_after_reply_refused",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "785621436500000000000200ed0300007b84a838b7bb47947f44e70249a70f69a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca00000000000100ee030000f595ee170b34c2321aad4b56437fe0139f16",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200ef0300006ee06e37b12e13fd60f237cd451f9bc4a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 1.1,
+     "frame": "78562143ca00000000000100f00300004f5bfe8a874384fc33950977fb187edec0000000007f20020000000000098000090000000000009000",
+     "from": "bank"
+    },
+    {
+     "at": 1.9,
+     "oracle": {
+      "reset_saved": false
+     }
+    },
+    {
+     "at": 2.0,
+     "frame": "785621436500000032000200050000002cfc7911468a43fe7b8880633cc49a23",
+     "from": "line"
+    },
+    {
+     "at": 2.1,
+     "frame": "78562143ca000000000001000104000099e692ea562dd6826e5254de776fe9663b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_atr_pending",
+       "pending"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000000000010003040000ebd10a9a2d15d86991a28790bc7fbbe33b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    }
+   ],
+   "name": "required_bank_atr",
+   "route": {
+    "require_bank_atr": true
+   },
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca0000000000010002040000c288da6ce7ca33e59134a2df5b7e3ff73b9f",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143ca0000000000010003040000ebd10a9a2d15d86991a28790bc7fbbe33b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c80002000404000096cc07491b16b344caad8cbfae77f0c5"
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ],
+      [
+       "line",
+       40,
+       "modem_restart_after_peer_type",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c90001000604000041a4e88ac8c88b26481c740d6d0f7939785621436500000028000000"
+      ]
+     ]
+    },
+    {}
+   ],
+   "name": "restart_after_peer",
+   "route": {
+    "restart_after_peer": true
+   },
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c80002000404000096cc07491b16b344caad8cbfae77f0c5",
+     "from": "line"
+    },
+    {
+     "at": 0.15,
+     "frame": "7856214365000000000002000504000045bd11a92d18cbaf8b5cdbc1aa1a72f7a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c90001000604000041a4e88ac8c88b26481c740d6d0f7939",
+     "from": "bank"
+    },
+    {
+     "at": 0.25,
+     "frame": "78562143ca000000c900010007040000adcde0c660a8cc1ce4242d55ab54034a",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {},
+    {
+     "events": [
+      [
+       "bank",
+       93,
+       "bank_identity_refresh",
+       "observed"
+      ]
+     ]
+    },
+    {},
+    {},
+    {},
+    {},
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100090400002c489f2335e3289b8ebdc16a96d64d7f3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "78562143650000000a0001000c040000d8df2f949f5fee0dfd350b75bcc23626"
+      ]
+     ]
+    },
+    {}
+   ],
+   "name": "identity_refresh_holds_atr",
+   "route": {
+    "authorized": false
+   },
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.15,
+     "oracle": {
+      "check": "identity_pending"
+     }
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca0000005d000100080400001e5f816613926e807fa6ae13cece98e6",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143ca00000000000100090400002c489f2335e3289b8ebdc16a96d64d7f3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.35,
+     "frame": "78562143ca0000000a0001000a040000c4586d01c552089f04554a211bff0272",
+     "from": "bank"
+    },
+    {
+     "at": 0.4,
+     "frame": "78562143ca0000004c0001000b040000b16687a96b52252b7782487002a07598323530303230303030303030303031",
+     "from": "bank"
+    },
+    {
+     "at": 0.45,
+     "oracle": {
+      "check": "ready"
+     }
+    },
+    {
+     "at": 12.0,
+     "tick": true
+    },
+    {
+     "at": 12.5,
+     "frame": "78562143ca0000000a0001000c040000d8df2f949f5fee0dfd350b75bcc23626",
+     "from": "bank"
+    },
+    {
+     "at": 12.6,
+     "frame": "78562143ca0000004d0001000d040000fe112e3fe98dc6bf3691398f12a4478738393730313230303030303030303030303031",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002000e0400009bdbd2a0e54564214c03d6e3d9ec7051a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001000f0400009c1ac37f4210b3289d3710366c2d294d9f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    },
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+     "closed": {
+      "idle_binding": false,
+      "notify_bank_loss": false
+     },
+     "events": [
+      [
+       "line",
+       91,
+       "bank_binding_lost_sent",
+       "sent"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000005b000000"
+      ]
+     ]
+    }
+   ],
+   "name": "authorization_expiry_and_revocation",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 11.0,
+     "frame": "7856214365000000000002000e0400009bdbd2a0e54564214c03d6e3d9ec7051a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 11.1,
+     "frame": "78562143ca000000000001000f0400009c1ac37f4210b3289d3710366c2d294d9f16",
+     "from": "bank"
+    },
+    {
+     "at": 11.2,
+     "oracle": {
+      "check": "identity_pending"
+     }
+    },
+    {
+     "at": 22.0,
+     "tick": true
+    },
+    {
+     "at": 22.5,
+     "frame": "78562143650000000000020010040000ada083214adb33552a4db69b84aecdc9a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 23.0,
+     "oracle": {
+      "check": null
+     }
+    },
+    {
+     "at": 24.0,
+     "tick": true
+    },
+    {
+     "at": 26.0,
+     "tick": true
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "closed": {
+      "idle_binding": false,
+      "notify_bank_loss": true
+     },
+     "events": [
+      [
+       "bank",
+       11,
+       "bank_card_unavailable_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000000b0001001104000047447c327ab4a222d0952f87999539cf"
+      ]
+     ]
+    }
+   ],
+   "name": "bank_card_removed",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "78562143ca0000000b0001001104000047447c327ab4a222d0952f87999539cf",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {},
+    {
+     "closed": {
+      "idle_binding": false,
+      "notify_bank_loss": true
+     }
+    }
+   ],
+   "name": "bank_loss_without_notify",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.9,
+     "oracle": {
+      "notify": false
+     }
+    },
+    {
+     "at": 1.0,
+     "frame": "78562143ca0000000b000100120400004aba5065b80b0a2e72eb9aa954476e96",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {},
+    {
+     "closed": {
+      "idle_binding": false,
+      "notify_bank_loss": false
+     },
+     "events": [
+      [
+       "line",
+       91,
+       "bank_binding_lost_sent",
+       "sent"
+      ],
+      [
+       "bank",
+       10,
+       "route_attach_requested",
+       "pending"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000005b000000"
+      ]
+     ]
+    }
+   ],
+   "name": "validation_revokes_route",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.9,
+     "oracle": {
+      "check": null
+     }
+    },
+    {
+     "at": 1.0,
+     "frame": "78562143ca0000000a0001001304000033369f31d270621eea481cbc0ba16ac2",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000001000200140400009d7f597f09547f273b6d70254a94fb0d"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000000100010015040000b074725ab67f147db31eb4e880c796da"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "78562143650000000000010016040000e5eceae07c0dd4e09bae1cadfc089f423b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {},
+    {},
+    {},
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002001804000029ef8c32818d4891cb953b3136e8f021a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200190400000dde74446d343678db62d54a0733647ea0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001001a040000663777ecdb56eabb5bab938f029a849c9f16"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "9F 16",
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "keepalives_and_card_started_refused",
+   "steps": [
+    {
+     "at": 0.05,
+     "frame": "785621436500000001000200140400009d7f597f09547f273b6d70254a94fb0d",
+     "from": "line"
+    },
+    {
+     "at": 0.06,
+     "frame": "78562143ca0000000100010015040000b074725ab67f147db31eb4e880c796da",
+     "from": "bank"
+    },
+    {
+     "at": 0.1,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca0000000000010016040000e5eceae07c0dd4e09bae1cadfc089f423b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.25,
+     "oracle": {
+      "card_started": false
+     }
+    },
+    {
+     "at": 0.3,
+     "frame": "7856214365000000000002001704000006d0496002a3011d601718aa2edad3b5a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.35,
+     "oracle": {
+      "card_started": true
+     }
+    },
+    {
+     "at": 0.4,
+     "frame": "7856214365000000000002001804000029ef8c32818d4891cb953b3136e8f021a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 10.5,
+     "frame": "785621436500000000000200190400000dde74446d343678db62d54a0733647ea0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 10.6,
+     "frame": "78562143ca000000000001001a040000663777ecdb56eabb5bab938f029a849c9f16",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "startup_atr_observed",
+       "observed"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000032000200030000007b0e65ae31cccde42bd1bd79ff21984e"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001001c040000d44adb1ff2c4eb6aecb5aa9beaf3038e3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    }
+   ],
+   "name": "startup_atr_before_reset",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "78562143ca000000000001001b040000ddb79439003f28ec89018dd9f6cb7fe23b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.2,
+     "frame": "785621436500000032000200030000007b0e65ae31cccde42bd1bd79ff21984e",
+     "from": "line"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143ca000000000001001c040000d44adb1ff2c4eb6aecb5aa9beaf3038e3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002001d040000135f9c05493a1deb58132c308e1fe65aff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002001e04000042b83bdaf8d7216f03d850358850451bff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {},
+    {
+     "aborted": {
+      "card_acknowledged": true,
+      "card_repeat_acknowledged": false,
+      "reason": "bank_slot_response_timeout",
+      "reset_acknowledged": null,
+      "side": "bank"
+     }
+    }
+   ],
+   "name": "pps_repeat_then_silence",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "7856214365000000000002001d040000135f9c05493a1deb58132c308e1fe65aff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "7856214365000000000002001e04000042b83bdaf8d7216f03d850358850451bff00ff",
+     "from": "line"
+    },
+    {
+     "ack": 100,
+     "at": 0.8
+    },
+    {
+     "at": 36.0,
+     "tick": true
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002001f04000067bafaeafed463c5b55d9f25d226bc56a0a40000027f20"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       7,
+       "A0 A4 00 00 02",
+       "a0a40000027f20"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "78562143650000000000010020040000675c329fbe59463edbdd315257364abf6116"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "61 16",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200401f000084de80f227b629ae5d8a1566605bdbc0a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_get_response_repeat_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200411f0000be73136dd6092907e428f05eba2db6b1a0c0000016"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "repeat",
+       5,
+       "A0 C0 00 00 16",
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "select_6x_status_shows_get_response",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "7856214365000000000002001f04000067bafaeafed463c5b55d9f25d226bc56a0a40000027f20",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca0000000000010020040000675c329fbe59463edbdd315257364abf6116",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "785621436500000000000200401f000084de80f227b629ae5d8a1566605bdbc0a0c0000016",
+     "from": "line"
+    },
+    {
+     "at": 3.1,
+     "frame": "785621436500000000000200411f0000be73136dd6092907e428f05eba2db6b1a0c0000016",
+     "from": "line"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000000000020021040000ceb9f5e414291a0709f29ded90330341a0b0000000"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 B0 00 00 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002204000094584ffd710ea65cbae7895095239cb8b05a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a9000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       259,
+       "90 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002002304000011d1e0b5b3447cd8bf70f014a44c1ccaa0b0000000"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 B0 00 00 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100240400002aa5c50901257aba0b6b3b6c350dd3d7b05a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a9000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "fragment",
+       258,
+       null,
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "read_binary_256_bytes",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.8,
+     "frame": "78562143650000000000020021040000ceb9f5e414291a0709f29ded90330341a0b0000000",
+     "from": "line"
+    },
+    {
+     "at": 0.9,
+     "frame": "78562143ca000000000001002204000094584ffd710ea65cbae7895095239cb8b05a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a9000",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "7856214365000000000002002304000011d1e0b5b3447cd8bf70f014a44c1ccaa0b0000000",
+     "from": "line"
+    },
+    {
+     "at": 1.1,
+     "frame": "78562143ca00000000000100240400002aa5c50901257aba0b6b3b6c350dd3d7b05a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a9000",
+     "from": "bank"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100250400000ab0b8e3677bf1d43bde685fcb1fd4363b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {},
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200260400002dbc502d49079f861ba91edd6c07ca2bff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002704000076920fd977baf82223079e92294650c700ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {}
+   ],
+   "name": "pps_before_first_command_needs_no_start",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca00000000000100250400000ab0b8e3677bf1d43bde685fcb1fd4363b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.25,
+     "oracle": {
+      "card_started": false
+     }
+    },
+    {
+     "at": 0.3,
+     "frame": "785621436500000000000200260400002dbc502d49079f861ba91edd6c07ca2bff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.4,
+     "frame": "78562143ca000000000001002704000076920fd977baf82223079e92294650c700ff",
+     "from": "bank"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143650000000000020028040000a368032935f63d7a9c600505a5cd2e88a0a40000027f20",
+     "from": "line"
+    }
+   ]
+  },
+  {
+   "expect": [
+    {
+     "events": [
+      [
+       "line",
+       200,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       201,
+       "peer_type_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "7856214365000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       50,
+       "card_reset_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000003200020065000000dcf3078258d4212ca6170172168134d3"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "reset",
+       0,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "bank",
+       0,
+       "bank_reset_response_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "atr",
+       22,
+       null,
+       "3b9f96801fc78031a073be21136743200718000001a5"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca00000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "pps",
+       3,
+       null,
+       "ff00ff"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "785621436500000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "pps",
+       2,
+       null,
+       "00ff"
+      ]
+     ]
+    },
+    {
+     "events": [
+      [
+       "line",
+       0,
+       "card_request_relay",
+       "observed"
+      ]
+     ],
+     "sent": [
+      [
+       "bank",
+       "78562143ca0000000000020029040000e5bf0b53e52c4986b4bcd08c0fbea75fa0d6000003"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 D6 00 00 03",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002a040000f73d265b97d68b64241e573fcb53a772d6"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "procedure",
+       1,
+       null,
+       "d6"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002002b040000aeef79fe9e38b9db0ef1abfce9e7b920010203"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "fragment",
+       3,
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002c04000000a38740a2fb75941d4dcbb1536a65359000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "90 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002002d0400003549d238376963b0304d797a0f7fe09ea0d6000003010203"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       8,
+       "A0 D6 00 00 03",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002e0400005b34565ef206bd5d6a95b628953e797b60"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "procedure",
+       1,
+       null,
+       "60"
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "7856214365000000000001002f040000cd6426d67a3e0168b287e1bc1cba7b399000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       2,
+       "90 00",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "bank",
+       "78562143ca000000000002003004000089be125aef15a755b2d92250d1f7f729a0b2010410"
+      ]
+     ],
+     "trace": [
+      [
+       "to_card",
+       "command",
+       5,
+       "A0 B2 01 04 10",
+       null
+      ]
+     ]
+    },
+    {
+     "sent": [
+      [
+       "line",
+       "78562143650000000000010031040000c02710a28d1142c72dd55649a3456840b2000000000000000000000000000000009000"
+      ]
+     ],
+     "trace": [
+      [
+       "from_card",
+       "status",
+       19,
+       "90 00",
+       null
+      ]
+     ]
+    }
+   ],
+   "name": "update_binary_and_write_data",
+   "steps": [
+    {
+     "at": 0.1,
+     "frame": "7856214365000000c8000200e803000076b60efd2cc99a85bd04d6a13e7ceb05",
+     "from": "line"
+    },
+    {
+     "at": 0.2,
+     "frame": "78562143ca000000c9000100e90300001274d4e5c8a13a5b7d8831221faffb24",
+     "from": "bank"
+    },
+    {
+     "at": 0.3,
+     "frame": "78562143650000003200020065000000dcf3078258d4212ca6170172168134d3",
+     "from": "line"
+    },
+    {
+     "at": 0.5,
+     "frame": "78562143ca00000000000100ea030000d6f8ecb19a65082cfa8306f5921403df3b9f96801fc78031a073be21136743200718000001a5",
+     "from": "bank"
+    },
+    {
+     "at": 0.6,
+     "frame": "785621436500000000000200eb0300002272ce69051c803663e870bfc0fd1a3cff00ff",
+     "from": "line"
+    },
+    {
+     "at": 0.7,
+     "frame": "78562143ca00000000000100ec0300001cf52bc20efc17b09768fb1af40276f300ff",
+     "from": "bank"
+    },
+    {
+     "at": 1.0,
+     "frame": "78562143650000000000020029040000e5bf0b53e52c4986b4bcd08c0fbea75fa0d6000003",
+     "from": "line"
+    },
+    {
+     "at": 1.1,
+     "frame": "78562143ca000000000001002a040000f73d265b97d68b64241e573fcb53a772d6",
+     "from": "bank"
+    },
+    {
+     "at": 1.2,
+     "frame": "7856214365000000000002002b040000aeef79fe9e38b9db0ef1abfce9e7b920010203",
+     "from": "line"
+    },
+    {
+     "at": 1.3,
+     "frame": "78562143ca000000000001002c04000000a38740a2fb75941d4dcbb1536a65359000",
+     "from": "bank"
+    },
+    {
+     "at": 1.4,
+     "frame": "7856214365000000000002002d0400003549d238376963b0304d797a0f7fe09ea0d6000003010203",
+     "from": "line"
+    },
+    {
+     "at": 1.5,
+     "frame": "78562143ca000000000001002e0400005b34565ef206bd5d6a95b628953e797b60",
+     "from": "bank"
+    },
+    {
+     "at": 1.6,
+     "frame": "78562143ca000000000001002f040000cd6426d67a3e0168b287e1bc1cba7b399000",
+     "from": "bank"
+    },
+    {
+     "at": 1.7,
+     "frame": "7856214365000000000002003004000089be125aef15a755b2d92250d1f7f729a0b2010410",
+     "from": "line"
+    },
+    {
+     "at": 1.8,
+     "frame": "78562143ca0000000000010031040000c02710a28d1142c72dd55649a3456840b2000000000000000000000000000000009000",
+     "from": "bank"
+    }
+   ]
+  }
+ ]
+}

@@ -1242,27 +1242,29 @@ class NativeRelay:
     async def refresh_authorizations(self):
         while True:
             await asyncio.sleep(ROUTE_CHECK_INTERVAL)
-            checks = [(route, route.authorized_until) for session in self.sessions.values()
-                      if session.role == wire.MODULE and (route := self.physical_route(session))
-                      and route.bank.bank_update is None]
-            if not checks:
-                continue
-            checked_at = monotonic()
             try:
-                states = await asyncio.to_thread(self.check_physical_routes, [route for route, _ in checks])
+                await self.refresh_route_authorizations()
             except DatabaseError:
                 LOG.warning('Remote SIM physical route authorization check failed')
+
+    async def refresh_route_authorizations(self):
+        checks = [(route, route.authorized_until) for session in self.sessions.values()
+                  if session.role == wire.MODULE and (route := self.physical_route(session))
+                  and route.bank.bank_update is None]
+        if not checks:
+            return
+        checked_at = monotonic()
+        states = await asyncio.to_thread(self.check_physical_routes, [route for route, _ in checks])
+        for (route, expires), state in zip(checks, states):
+            if (self.physical_route(route.line) is not route or route.bank.bank_update is not None
+                    or route.authorized_until != expires):
                 continue
-            for (route, expires), state in zip(checks, states):
-                if (self.physical_route(route.line) is not route or route.bank.bank_update is not None
-                        or route.authorized_until != expires):
-                    continue
-                route.authorized_until = checked_at + ROUTE_AUTHORIZATION_SECONDS if state == 'ready' else -checked_at
-                route.revoked = state is None
-                if state == 'ready' and route.pending_atr is not None and self.live_physical_route(route, route.bank):
-                    frame, peer = route.pending_atr
-                    route.pending_atr = None
-                    self.forward_bank_atr(route, frame, peer)
+            route.authorized_until = checked_at + ROUTE_AUTHORIZATION_SECONDS if state == 'ready' else -checked_at
+            route.revoked = state is None
+            if state == 'ready' and route.pending_atr is not None and self.live_physical_route(route, route.bank):
+                frame, peer = route.pending_atr
+                route.pending_atr = None
+                self.forward_bank_atr(route, frame, peer)
 
     def check_physical_routes(self, routes):
         with self.connect(self.settings) as db, db.raw.transaction():
@@ -1276,20 +1278,8 @@ class NativeRelay:
             try:
                 async with self.lock:
                     sessions = {s.generation: s for s in self.sessions.values()}
-                    for session in sessions.values():
-                        route = self.routes.get(session.connection_id)
-                        if not route or session is not route.bank or session.writer.is_closing():
-                            continue
-                        if route.revoked:
-                            await self.close_route(route.line)
-                            continue
-                        reset_since = route.bank_reset_since
-                        wait_since = reset_since if reset_since is not None else route.bank_wait_since
-                        if wait_since is not None and monotonic() - wait_since >= BANK_RESPONSE_SILENCE_SECONDS:
-                            session.response_timeout = ('bank_slot_reset_timeout' if reset_since is not None
-                                                        else 'bank_slot_response_timeout')
-                            self.expire_tcp_socket(session)
-                    routes = [self.routes[s.connection_id] for s in sessions.values()
+                    await self.expire_routes(sessions.values())
+                    routes =[self.routes[s.connection_id] for s in sessions.values()
                               if s.role == wire.MODULE and s.connection_id in self.routes]
                     await self.flush_card_diagnostics(routes)
                     for item in await asyncio.to_thread(self.releases):
@@ -1305,6 +1295,21 @@ class NativeRelay:
                                 line.send(wire.ControlFrame(line.wire_id, 90).encode())
             except Exception:
                 LOG.exception('Remote SIM route maintenance failed')
+
+    async def expire_routes(self, sessions):
+        for session in sessions:
+            route = self.routes.get(session.connection_id)
+            if not route or session is not route.bank or session.writer.is_closing():
+                continue
+            if route.revoked:
+                await self.close_route(route.line)
+                continue
+            reset_since = route.bank_reset_since
+            wait_since = reset_since if reset_since is not None else route.bank_wait_since
+            if wait_since is not None and monotonic() - wait_since >= BANK_RESPONSE_SILENCE_SECONDS:
+                session.response_timeout = ('bank_slot_reset_timeout' if reset_since is not None
+                                            else 'bank_slot_response_timeout')
+                self.expire_tcp_socket(session)
 
     async def flush_card_diagnostics(self, routes):
         snapshots = [(route, tuple(route.trace.items) if route.trace.dirty else (), route.startup, route.card_report)

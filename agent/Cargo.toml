@@ -1,0 +1,19 @@
+[package]
+name = "opengoip-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "OpenGoIP site agent: native SIM wire and the route owner core"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

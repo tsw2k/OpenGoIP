@@ -1,0 +1,61 @@
+"""Site agent conformance vectors stay generated from the Python reference (NODE-28, NODE-29)."""
+
+import json
+import sys
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+
+import agent_vectors  # noqa: E402
+from goipcontrol import native_sim_relay  # noqa: E402
+
+
+def scenario(name):
+    return next(item for item in agent_vectors.handwritten() if item['name'] == name)
+
+
+def reasons(item):
+    return [event[2] for out in item['expect'] for event in out.get('events', [])]
+
+
+class AgentVectorTests(unittest.TestCase):
+    def test_stored_vectors_match_the_reference(self):
+        for name, document in agent_vectors.generate().items():
+            with self.subTest(name=name):
+                stored = (agent_vectors.VECTORS / name).read_text(encoding='utf-8')
+                self.assertEqual(stored, agent_vectors.render(document),
+                                 'Run python tools/agent_vectors.py --write and cargo test in agent')
+
+    def test_relay_traces_follow_relay_timers(self):
+        baseline = scenario('get_response_repeat')
+        self.assertIn('card_get_response_repeat_relay', reasons(baseline))
+        self.assertIn('card_get_response_cached_relay', reasons(baseline))
+        with patch.object(native_sim_relay, 'GET_RESPONSE_REPEAT_GAP_SECONDS', 3):
+            slower = scenario('get_response_repeat')
+        self.assertNotIn('card_get_response_repeat_relay', reasons(slower))
+        with patch.object(native_sim_relay, 'BANK_RESPONSE_SILENCE_SECONDS', 60):
+            silent = scenario('response_silence_timeout')
+        self.assertNotIn('aborted', silent['expect'][-1])
+        self.assertEqual(scenario('response_silence_timeout')['expect'][-1]['aborted']['reason'],
+                         'bank_slot_response_timeout')
+
+    def test_routes_end_at_their_last_step(self):
+        document = json.loads((agent_vectors.VECTORS / 'relay' / 'fuzz.json').read_text(encoding='utf-8'))
+        for item in document['scenarios']:
+            self.assertEqual(len(item['steps']), len(item['expect']), item['name'])
+            ended = [index for index, out in enumerate(item['expect']) if 'closed' in out or 'aborted' in out]
+            self.assertIn(ended, ([], [len(item['steps']) - 1]), item['name'])
+
+    def test_wire_vectors_cover_both_outcomes(self):
+        document = agent_vectors.wire_vectors()
+        for key in ('signed', 'atr'):
+            outcomes = {case['valid'] for case in document[key]}
+            self.assertEqual(outcomes, {True, False}, key)
+        self.assertTrue(any(case['hex'] is None for case in document['controls']))
+
+
+if __name__ == '__main__':
+    unittest.main()

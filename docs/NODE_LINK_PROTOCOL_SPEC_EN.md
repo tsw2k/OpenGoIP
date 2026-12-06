@@ -204,9 +204,10 @@ NL-30. Every route has one **owner end**, which runs the route state machine, an
 NL-31. Placements:
 - **(a) Owner with the line** (default of revision 0.2): the gateway node is the owner end and holds the GoIP line locally; one leg goes to the card device end.
 - **(b) Separate owner:** a site agent next to the GoIP is the line device end (`DECENTRALIZED_NODE_ARCHITECTURE_EN.md` NODE-24). The owner node holds a line leg to that agent and a card leg to the SIM side, and joins them in one relay route with a peer session for each side. On the line leg, `CONTROL` carries the controls that the owner addresses to the GoIP (for example 90, 91, 40); the line device end rewrites the recipient to the GoIP's local wire id. `DELIVERED` from the line device end keeps the owner's `tcp_acknowledged` checks for the line valid, as NL-21 does for the card.
-- A route never has two owner ends. Moving the owner role into a gateway-site agent (one WAN leg between two agents) is architecture item NODE-28 and needs its trace harness first.
+- **(c) Owner in the gateway-site agent** (architecture item NODE-28): the agent holds the GoIP line locally and is the owner end; its card leg goes directly to the SIM-side device end, so an exchange crosses one WAN leg. `DELIVERED` from the card device end gives the owner core its acknowledgement state.
+- A route never has two owner ends.
 
-NL-32. The phase 1 code (`goipcore/node_link.py`) implements placement (a): its LINE endpoint is the owner end. Placement (b) needs an owner flag on the route endpoint that is separate from the direction and a peer session that stands in for the line; this belongs to the site agent work (architecture phase 5).
+NL-32. The phase 1 code (`goipcore/node_link.py`) implements placement (a): its LINE endpoint is the owner end. Placement (b) needs an owner flag on the route endpoint that is separate from the direction and a peer session that stands in for the line; this belongs to the site agent work (architecture phase 5). Placement (c) uses the agent's owner core (`agent/src/owner.rs`) and needs the agent's own Node Link endpoint, also phase 5.
 
 NL-33. **Conformance.** Every implementation of an owner end or a device end, including the Rust site agent, must pass the shared vectors of architecture item NODE-29. The vectors are generated from the reference implementation `goipcore/node_link.py`; the wire behavior is the one this specification states.
 

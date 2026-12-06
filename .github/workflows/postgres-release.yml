@@ -39,6 +39,9 @@ jobs:
           uv run --locked python tools/repository_checks.py --verify-manifest
           npm run check:portal
           npm run test:ui
+      - name: Check site agent conformance
+        working-directory: agent
+        run: cargo test --locked
       - name: Check PostgreSQL and portal workflows
         run: bash tools/test_postgres.sh --ui
 
