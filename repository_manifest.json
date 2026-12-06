@@ -420,8 +420,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 29830,
-      "sha256": "5c7e219df3e9c41ee0e6ec0cade134de3060687255207efa8abf85894a9f2e3b"
+      "bytes": 30109,
+      "sha256": "ef93ab4b400e08c06d1a98b1126109ef72050cafff2c405f0d278f88f9eb84b7"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -865,23 +865,23 @@
     },
     {
       "path": "docs/stage_reports/16_RESULT_EN.md",
-      "bytes": 7033,
-      "sha256": "b58b9d9b493dfa9d5b909478434166b392f855d92ca1203cc1b9965ab769e291"
+      "bytes": 7458,
+      "sha256": "c760eb4efeb46689b77659374106bbec8914f0c241f1f76673e0a7178f3f12cf"
     },
     {
       "path": "docs/stage_reports/17_RESULT_EN.md",
-      "bytes": 6090,
-      "sha256": "ce773a2de56a2a62e9c763374b85758d6d9105c3a135b67212f9984029527d11"
+      "bytes": 6520,
+      "sha256": "b2989c1b711b57a1b68a4fbdd8b552839030e58db204420b05bb147bf7cf955c"
     },
     {
       "path": "docs/stage_reports/18_RESULT_EN.md",
-      "bytes": 5348,
-      "sha256": "a7953ff754fc1262eb099440950e9207ae43e34feaf2f9081850dfca29c21489"
+      "bytes": 5819,
+      "sha256": "336225afd3011381fba9562dda2729dc0657c78b23d5f443367310718654f643"
     },
     {
       "path": "docs/stage_reports/19_RESULT_EN.md",
-      "bytes": 5112,
-      "sha256": "3c1ed335a8b119fc30d5a6e6d098cce45b74d40ee54fb36931eebc528db2773f"
+      "bytes": 5583,
+      "sha256": "7acfe358d4f7e88612daa6a15d5a2d77692375b76f685c078619916f1bf3af99"
     },
     {
       "path": "docs/summary_dashboard_references.json",

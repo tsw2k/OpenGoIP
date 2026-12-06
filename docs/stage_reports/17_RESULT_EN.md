@@ -40,7 +40,7 @@ Mutation checks on the Rust core: 18 single changes (each relay timer, the TCP p
 | `python -m unittest test_node_link.RelayPeerSessionTests` (from `tests_postgres`) | 6 tests passed after the maintenance refactor. |
 | `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` (in `agent`, Rust 1.99) | 5 tests passed; no lint or format findings. |
 | `python tools/repository_checks.py --verify-manifest` | Passed; `tools/repository_manifest.py` now leaves out the local Cargo build directory `agent/target`. |
-| `bash tools/test_postgres.sh` | **Pending on the lab VM**, together with the stage 16 schema tests. The CI verify job now also runs `cargo test --locked` in `agent`. |
+| `bash tools/test_postgres.sh` | Run on the lab VM (Ubuntu 26.04.1, Docker 29.1.3, Python 3.14, the pinned `postgres:17-alpine` image) at `ddabdc65`: 163 tests, 159 passed, including all 9 in `test_node_link`. The 4 others fail the same way on the upstream base `21a209c9`: 3 errors in `test_pcsc_integration`, because the fixture CA has no key usage extension and Python 3.14 rejects it, and 1 failure in `test_sim_control` (`gsm_state` is `awaiting_sim_report` where the test expects `unknown`), reproduced twice on each commit. The CI verify job now also runs `cargo test --locked` in `agent`. |
 
 ## Open items
 

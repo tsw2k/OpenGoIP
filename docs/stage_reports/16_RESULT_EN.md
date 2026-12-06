@@ -47,8 +47,8 @@ These six tests need only the project dependencies, not a database. They ran in 
 | `python3 -m unittest discover -s tools/protocol_reference_v0_13` | 60 tests passed. |
 | `python -m unittest test_node_link.RelayPeerSessionTests` (from `tests_postgres`, dependencies installed) | 6 tests passed. |
 | `python3 tools/repository_checks.py --verify-manifest` | Passed after the manifest was regenerated. |
-| `GOIP_TEST_MODULE=test_node_link bash tools/test_postgres.sh` | **Pending on the lab VM.** Without Docker and uv, set `GOIP_TEST_DATABASE_URL` to an empty PostgreSQL database and run `python -m unittest -v test_node_link` from `tests_postgres`. |
-| `bash tools/test_postgres.sh` | **Pending on the lab VM.** The full suite also checks the migration chain and the reported schema version 44. |
+| `GOIP_TEST_MODULE=test_node_link bash tools/test_postgres.sh` | Passed on the lab VM: 9 tests (3 schema, 6 relay peer session). Without Docker and uv, set `GOIP_TEST_DATABASE_URL` to an empty PostgreSQL database and run `python -m unittest -v test_node_link` from `tests_postgres`. |
+| `bash tools/test_postgres.sh` | Run on the lab VM (Ubuntu 26.04.1, Docker 29.1.3, Python 3.14, the pinned `postgres:17-alpine` image) at `ddabdc65`: 163 tests, 159 passed, including all 9 in `test_node_link`. The 4 others fail the same way on the upstream base `21a209c9`: 3 errors in `test_pcsc_integration`, because the fixture CA has no key usage extension and Python 3.14 rejects it, and 1 failure in `test_sim_control` (`gsm_state` is `awaiting_sim_report` where the test expects `unknown`), reproduced twice on each commit. |
 | `python3 tools/check_dev.py` | Not run here: the workstation has no Node.js for the portal syntax step. The portal is unchanged; both unittest suites of that script passed. |
 
 ## Open items

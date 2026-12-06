@@ -180,3 +180,5 @@ Site agent route owner (NODE-28): `tools/agent_vectors.py` drives the unchanged 
 Site agent Node Link endpoint: the Rust agent ports the Node Link codec, route endpoint, table and delivery tracker against vectors from `goipcore/node_link.py`, and joins the owner core to its card leg. The relay traces replayed across Node Link between two nodes match the Python relay; this exposed a keepalive gap, now rule NL-34. [Stage 18 report](stage_reports/18_RESULT_EN.md)
 
 Site agent device listener: the Rust agent ports the device transports (MD5 signature, RC4, `tcp_rc4` and `udp_rc4` framing), the plain TCP packet reader and device admission against a local credential table. Vectors come from the unchanged Python listener; its plain TCP reader runs on a virtual clock so that receive gaps and deadlines are compared too. [Stage 19 report](stage_reports/19_RESULT_EN.md)
+
+PostgreSQL suites on the lab VM for stages 16 to 19: 159 of 163 passed, including all Node Link schema and relay peer session tests; the 4 failures occur unchanged on the upstream base (PC/SC fixture CA rejected by Python 3.14, one `gsm_state` assertion in `test_sim_control`).
