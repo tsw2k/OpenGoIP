@@ -1,0 +1,199 @@
+# Node Link Protocol Specification (OpenGoIP, inter-node)
+
+Revision 0.2 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+
+Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
+
+## 1. Design principle: two layers, device frames untouched
+
+NL-01. The existing SIM protocol relays device frames by *readdressing*: `goipcore.sim_transport.SignedFrame.relay(destination_id)` rewrites the destination identifier in the header and keeps the original device signature and payload. The card reset from the gateway (`command == 50`) and the card's ATR and APDU fragments (`command == 0`) are all relayed this way today (`send_reset`, `forward_bank_atr`, `forward_physical`). The Node Link protocol follows the same idea across nodes: an **outer envelope** that is node-to-node, carrying **inner device frames** (`SignedFrame`, `ControlFrame`) as opaque, unmodified byte strings.
+
+NL-02. Consequences of the two-layer rule:
+- The **ingress node** — the node whose listener received a device frame — validates the device signature with that device's key, exactly as today, before forwarding. A node never re-signs a device frame and never needs another node's device keys.
+- The opaque card fragment is never parsed, re-chunked or merged by the Node Link layer. One inner frame maps to exactly one `FRAME` envelope.
+- The inner frame is transport-independent. Each node applies the device-side transport codec of *its own* device (`udp`, `udp_rc4`, `tcp_rc4`, legacy TCP limits) when it delivers the frame locally. A bank on `tcp_rc4` and a gateway on `udp` therefore interoperate across nodes without any transport bridging in Node Link.
+- The Node Link layer adds only what is missing between nodes: route identity, fencing, direction, delivery acknowledgement, authorization, measurement and lifecycle.
+
+NL-03. Magic separation. The outer envelope uses its own `NODE_LINK_MAGIC`, distinct from `DEVICE_MAGIC` and `MANAGER_MAGIC`, so a mis-delivered frame is rejected by namespace, never silently reinterpreted.
+
+## 2. Roles and trust model
+
+NL-04. **Route owner.** For a cross-site binding, the relay state machine (`NativeRelay` `Route`: reset tracking, GET RESPONSE repeat, PPS, ATR hold, timers, card diagnostics) runs on the **gateway node** — the node that owns the module/line. It is the route owner. The **SIM node** runs the card endpoint: the bank listener and admission, SIM identity observation, and — for `pcsc` and `softsim` sources — the card engine presented to the route as a bank-like endpoint. The SIM node forwards; it does not run a second copy of the route state machine.
+
+NL-05. **Authority.** Exactly one node holds the authority role: it owns the binding ledger, assigns `route_id`, increments `generation`, and signs route grants (NL-17). The authority MUST be a public node (NL-08) so that every node can reach it. In a small fleet the authority is simply one of the site nodes; a dedicated authority host is optional. Nothing else in this spec depends on fleet size.
+
+NL-06. **Trust model.** Node Link is a protocol between **mutually trusting nodes of one fleet**. The channel authenticates and encrypts each hop; a transit node (NL-10) sees inner frames in clear inside its process. A signed route grant prevents a node from creating or redirecting a route it was not granted, but it does not protect a route's frames from a malicious fleet node that carries them. Compromise of one fleet node is compromise of the routes that traverse it. Deployments that need to distrust a transit node must avoid transit for those routes.
+
+## 3. Connectivity by reachability
+
+NL-07. Every node has a **reachability** attribute recorded at the authority:
+- `public` — the node has a stable address and accepts inbound Node Link channels on a configured listen endpoint;
+- `nat` — the node accepts no inbound connections and only dials out.
+
+NL-08. Channel establishment follows reachability, not route roles:
+- A `nat` node dials at least one `public` node, its **anchor**, and may dial a second public node for redundancy. It keeps each channel alive with `PING` at an interval below the NAT mapping timeout recorded for its site (`DIST-05`).
+- Two `public` nodes may each dial the other. The pair keeps exactly one channel: if two channels exist, both sides keep the channel dialled by the node with the lower node UUID and close the other with session-level `CLOSE(duplicate_channel)`.
+- Two `nat` nodes never have a direct channel.
+
+NL-09. **Dialer and OPEN initiator are independent.** Once a channel is up it is symmetric. The gateway node always initiates `OPEN` for its routes (NL-04), whichever side dialled the channel. A NAT gateway node therefore opens routes towards public SIM nodes over its own outbound channel, and a public gateway node opens routes towards a NAT SIM node over the channel that SIM node dialled.
+
+NL-10. **Transit.** A route between two `nat` nodes runs through one `public` **transit node** that holds a channel to both. The authority selects the transit node in the route grant, using the measured RTT of both legs (NL-22). The transit node forwards envelopes for that `route_id` between its two channels using a forwarding entry installed when the `OPEN` passes through it; it does not run the route state machine and makes no fencing decisions on behalf of the endpoints. Version 1 allows at most one transit hop (`hops` field, NL-12). A transit hop adds its own latency to every T=0 exchange and is subject to the same admission rule as a direct path.
+
+NL-11. Direct NAT traversal (for example WireGuard endpoint discovery between two NAT sites) is out of scope for version 1. If two NAT sites can reach each other through a deployment-level tunnel, the deployment may declare one of them `public` within that tunnel's address space.
+
+## 4. Channel and envelope
+
+NL-12. All Node Link traffic runs inside one mutually-authenticated, confidential, order-preserving channel per node pair: either mutual-TLS TCP, or plain TCP inside a WireGuard tunnel. Peer authenticity and confidentiality are per hop and are provided by the channel; the envelope adds no second encryption layer. Channels run over operator-controlled network paths and are openly identifiable; the protocol contains no obfuscation or DPI-evasion (`NODE-20`).
+
+Every message is one length-delimited envelope:
+
+```
+struct NodeLinkHeader {       // little-endian, 32 bytes
+    u32 magic;                // NODE_LINK_MAGIC
+    u8  version;              // this spec = 1
+    u8  type;                 // EnvelopeType (NL-13)
+    u8  flags;                // bit0 direction: 0 = toward line (gateway), 1 = toward card (SIM)
+    u8  hops;                 // 0 at the origin; a transit node increments; receiver rejects > 1
+    u64 route_id;             // authority-assigned route, 0 for channel-scoped types
+    u32 generation;           // binding generation (fencing)
+    u32 epoch;                // originating node epoch (fencing, NL-19)
+    u32 seq;                  // per route and direction, +1 per data envelope; 0 for channel-scoped types
+    u32 length;               // payload bytes, 0..MAX_NL_PAYLOAD
+}
+// followed by `length` bytes of payload
+```
+
+`MAX_NL_PAYLOAD` is at least `MAX_FRAME` (4096). A receiver rejects an envelope with unknown `magic`, `version` or `type`, `hops` above the limit, or `length` above the negotiated maximum, by sending `ERROR(malformed)` and closing the channel.
+
+## 5. Envelope types
+
+NL-13. Version 1 types:
+
+| type | Name | Scope | Payload |
+|---|---|---|---|
+| 1 | `HELLO` | channel | node UUID, reachability, version range, features, nonce |
+| 2 | `HELLO_ACK` | channel | selected version, features, nonce echo |
+| 3 | `OPEN` | route | route descriptor + signed route grant (NL-16) |
+| 4 | `OPEN_ACK` | route | accepting node epoch |
+| 5 | `FRAME` | route | one inner `SignedFrame`, verbatim |
+| 6 | `CONTROL` | route | one inner `ControlFrame` the route owner addresses to the remote device, verbatim |
+| 7 | `DELIVERED` | route | cumulative delivered inner-byte offset, or unknown (NL-20) |
+| 8 | `GRANT` | route | renewed signed route grant |
+| 9 | `PING` | channel or route | sender monotonic timestamp |
+| 10 | `PONG` | echo | echoed timestamp |
+| 11 | `CLOSE` | channel or route | reason code + text (NL-24) |
+| 12 | `ERROR` | channel or route | error code + context (NL-25) |
+
+NL-14. **FRAME.** The payload is the exact output of `SignedFrame.encode()`. The direction bit MUST agree with the inner `source_role`: frames with role `MODULE` travel toward the card, frames with role `BANK` toward the line. Otherwise the receiver answers `ERROR(role_mismatch)` and does not deliver. The receiver delivers the frame to its local device with `frame.relay(local_wire_id)` and the device's own transport codec.
+
+NL-15. **CONTROL.** `ControlFrame` has a recipient and no source role, so the role rule of NL-14 does not apply. Most controls (90, 91, 40) go from the route owner to its *local* line and never cross Node Link. `CONTROL` carries only controls the route owner addresses to the **remote** device; the direction bit names that device's side, and the receiver rewrites the recipient to its local wire id before delivery. A `CONTROL` whose direction points at the sender's own side is rejected with `ERROR(role_mismatch)`.
+
+## 6. Route lifecycle, grants and fencing
+
+NL-16. **OPEN.** The gateway node sends `OPEN` towards the SIM node, directly or through the transit node named in the grant. Payload:
+
+```
+struct RouteDescriptor {      // little-endian
+    u8  gateway_node[16];     // node UUID owning the line
+    u8  gateway_line[16];     // local line UUID
+    u32 gateway_wire_id;      // module-side device wire id
+    u8  sim_node[16];         // node UUID owning the SIM source
+    u8  sim_source[16];       // local SIM source UUID (bank slot / pcsc / softsim)
+    u32 sim_wire_id;          // bank-side device wire id
+    u8  source_kind;          // 1 bank, 2 pcsc, 3 softsim
+    u8  transit_node[16];     // all zero for a direct route
+}
+```
+followed by the signed route grant (NL-17).
+
+NL-17. **Route grant.** The authority signs `{route_id, generation, gateway_node, sim_node, transit_node, issued_at, not_after}` with its grant key. Every node validates grants **offline** against the authority's published grant keys; no authority round trip per `OPEN` or per frame. Validation checks the signature, `not_after`, that the descriptor's nodes equal the grant's nodes, and that the receiving node is the grant's `sim_node` (or its `transit_node`). The check is against the **endpoints named in the grant, not the channel peer**, because with transit the channel peer is legitimately a third node. A transit node installs its forwarding entry only for a valid grant that names it.
+
+NL-18. **Grant keys.** The authority publishes its current and next grant public keys with validity windows through the control plane (NL-27). Nodes accept grants signed by any published, unexpired key, which allows rotation without a flag day. Revoking a key ends acceptance of new grants under it; live routes under a revoked key are closed with `CLOSE(grant_revoked)`.
+
+NL-19. **Epoch.** Each node keeps a persisted, strictly increasing `u32` epoch. On every process start, the node increments it and commits it durably **before** it accepts or dials any channel. An epoch is never reused. `generation` is likewise persisted and strictly increasing per route at the authority. This prevents a restarted node from reusing an epoch that a late frame could match (`ARCHITECTURE_EN.md`: a restart does not give an old event the right to confirm a new operation).
+
+NL-20. **Fencing.** The SIM node, and the gateway node on `OPEN_ACK`, record the highest `generation` and peer `epoch` per `route_id`.
+- `OPEN` is refused with `ERROR(stale_generation)` when its `generation` is not greater than the highest recorded for that `route_id`, even if its grant is still within `not_after`.
+- Data envelopes (`FRAME`, `CONTROL`, `DELIVERED`) are dropped, with one `ERROR(stale_generation|stale_epoch)`, when their `generation` or `epoch` is older than the live route's.
+- A rebind closes the old route on both endpoints before the first envelope of the new generation is delivered.
+This is the cross-node form of the in-process `valid_pair` and `server_epoch` rules.
+
+## 7. Delivery acknowledgement
+
+NL-21. The relay's timing decisions rely on knowing whether the device has received a frame: `Session.tcp_acknowledged(end_offset)` checks, through the kernel's unacknowledged-byte count, whether TCP has acknowledged the frame ending at `end_offset`; reset repeats and GET RESPONSE repeats wait on it. Across Node Link a local TCP acknowledgement only proves arrival at the next node. Therefore:
+- The node that delivers frames to the device sends `DELIVERED` carrying the cumulative count of **inner-frame bytes** (before device-side transport encoding) that the device's TCP has acknowledged, as a contiguous prefix of the route's frames in that direction.
+- When it cannot know (UDP device, or a platform without the kernel counter), it sends `DELIVERED` with the unknown flag; the remote side's `tcp_acknowledged` then returns `None`, exactly as the local implementation already does on such platforms.
+- The relay peer session on the route owner counts inner-frame bytes for `end_offset`, so `tcp_acknowledged(end_offset)` keeps its current meaning end to end.
+
+## 8. Authorization, timers and latency
+
+NL-22. **Grant renewal and expiry during an exchange.** The gateway node sends `GRANT` with a renewed grant before `not_after`, aligned with the relay's existing route authorization refresh (`ROUTE_AUTHORIZATION_SECONDS`). On expiry without renewal:
+- no new card exchange starts on the route;
+- an exchange already in progress — reset awaiting ATR, or APDU awaiting procedure bytes or GET RESPONSE — may complete within the active profile's maximum exchange time;
+- after that bound the SIM node closes the route with `CLOSE(grant_expired)`. Any exchange still open at close has an **unknown outcome** and is not replayed (`DIST-07`).
+
+NL-23. **Measurement and admission.** `PING`/`PONG` on a route travels end to end, including through a transit node, and measures the route RTT on the sender's monotonic clock. Version 1 reports RTT, RTT variation and loss; it does not claim one-way delay, which would need synchronized clocks. The relay timers run on the route owner and now include path RTT: `GET_RESPONSE_REPEAT_GAP_SECONDS` (2 s) and `BANK_RESET_REPEAT_GAP_SECONDS` (5 s) are the tightest. Admission must refuse or degrade a route whose measured RTT and variation would make these timers fire before a normal response can arrive, and must respect the modem/card T=0 tolerance of the active profile. No universal RTT limit is set without evidence (`DIST-06`).
+
+NL-24. **Head-of-line blocking.** TCP blocks a route behind its own lost segments: a retransmission delays every following APDU of that route, and a long delay can make the modem reset the card. A separate channel per route removes blocking *between* routes but not this blocking *within* a route. The only mitigation in version 1 is admission by measured loss and RTT (NL-23). A datagram transport with per-route ordering is a possible later revision; it is not specified here.
+
+## 9. Close and errors
+
+NL-25. **CLOSE reasons:** `normal`, `rebind`, `grant_expired`, `grant_revoked`, `policy_revoked`, `path_degraded`, `line_lost`, `card_lost`, `duplicate_channel` (channel scope). A route `CLOSE` runs the local `end_route` semantics: the last network observation stays **stale**, not "denied"; no APDU/SMS/USSD with unknown outcome is replayed; the next use needs a new `OPEN` with a new generation (`DIST-07`, NODE-15). A transit node that loses either channel closes the route towards the other side.
+
+NL-26. **ERROR codes:** `unknown_route`, `stale_generation`, `stale_epoch`, `role_mismatch`, `grant_invalid`, `grant_expired`, `unsupported_version`, `overload`, `malformed`. A route-scoped `ERROR` fails that route only; a channel-scoped `ERROR` closes the channel.
+
+## 10. Control plane (node ↔ authority)
+
+NL-27. Nodes call the authority over HTTPS with mutual TLS. Because the authority is public (NL-05), this works for NAT nodes as well. Minimum operations:
+
+| Operation | Purpose |
+|---|---|
+| `POST /nodes/register`, `POST /nodes/{id}/heartbeat` | Node identity, reachability, listen endpoint, features |
+| `GET /grant-keys` | Current and next grant public keys with validity windows |
+| `PUT /catalogue/{node}/...` | Inventory projection keyed by `(node_id, local_uuid)` |
+| `POST /bindings` | Create or modify a cross-site binding; returns `route_id`, `generation`, transit choice and signed grant |
+| `POST /bindings/{route}/grant` | Renew the grant |
+| `DELETE /bindings/{route}` | Release; increments generation |
+| `GET /policy/...` | Roaming, activity and scope policy |
+| `POST /observations`, `POST /events` | Network observations and events with provenance |
+
+Authority-initiated actions (revoke, rebind) reach a node as Node Link `CLOSE` on the channel that node already holds; the authority never needs to dial a NAT node. Projected observations keep `source_adapter`, source node, epoch, generation and `received_at`; a projection never overwrites a confirmed value with an empty keepalive and never rolls back state on out-of-order arrival (NODE-17, `ROAM-T11`).
+
+## 11. State machine (one route, one endpoint)
+
+NL-28.
+
+```
+IDLE    --OPEN sent / valid OPEN received-->         OPENING
+OPENING --OPEN_ACK-->                                LIVE
+LIVE    --FRAME / CONTROL / DELIVERED-->             LIVE   (generation and epoch checked on each)
+LIVE    --GRANT valid-->                             LIVE
+LIVE    --grant expiry-->                            DRAINING (no new exchange; in-progress exchange bounded)
+DRAINING--exchange done | bound reached-->           CLOSED
+LIVE    --CLOSE | channel loss | stale fence | ERROR(route)--> CLOSED
+CLOSED  --new OPEN with a higher generation-->       OPENING
+```
+Channel loss never replays traffic: the route closes, and reuse requires a new grant and `OPEN`.
+
+## 12. Acceptance scenarios
+
+| ID | Scenario and expected outcome |
+|---|---|
+| NL-T01 | A `FRAME` payload decodes to the identical `SignedFrame` the device sent; Node Link alters no inner byte. A bank on `tcp_rc4` and a gateway on `udp` exchange frames across nodes, each node applying its own device codec. |
+| NL-T02 | A card fragment crosses as exactly one `FRAME`; a sender that coalesces or splits inner frames is detected by the T=0 pending-exchange check, not accepted. |
+| NL-T03 | A NAT gateway node and a public SIM node: the NAT node dials, the gateway node sends `OPEN` over that channel, and the route goes live. With the roles reversed, the public gateway node sends `OPEN` over the channel the NAT SIM node dialled. |
+| NL-T04 | Two NAT nodes: the route goes through the transit node named in the grant; the transit node forwards only for a grant that names it; `hops` above 1 is rejected. |
+| NL-T05 | Two public nodes dial each other at once; both keep the channel dialled by the lower node UUID and close the other with `duplicate_channel`. |
+| NL-T06 | A late `FRAME` at an old generation is dropped with one `ERROR(stale_generation)`; an `OPEN` whose generation is not higher than the recorded one is refused even with an unexpired grant. |
+| NL-T07 | A node restarted between two frames uses a higher persisted epoch; a frame carrying its previous epoch is dropped. |
+| NL-T08 | A grant with edited endpoints, a wrong `sim_node`, an expired `not_after` or an unpublished key is refused with `grant_invalid`/`grant_expired`; a grant signed by the published next key is accepted after rotation. |
+| NL-T09 | `DELIVERED` makes the route owner's `tcp_acknowledged` true only after the remote device's TCP acknowledged the frame; for a UDP device it returns `None`; reset and GET RESPONSE repeats behave as with a local bank. |
+| NL-T10 | Grant expiry during an APDU exchange moves the route to `DRAINING`; the exchange may finish within the profile bound; an exchange cut by the close is recorded as unknown outcome and not replayed. |
+| NL-T11 | Measured RTT and variation that would trigger the 2 s GET RESPONSE repeat before a normal reply leads to a refused or degraded route with recorded cause. |
+| NL-T12 | A `CONTROL` directed at the sender's own side, or a `FRAME` whose role contradicts the direction bit, is answered with `ERROR(role_mismatch)` and not delivered. |
+| NL-T13 | Revoking a binding at the authority reaches a NAT node as `CLOSE` over its existing channel. |
+| NL-T14 | No channel uses obfuscation or DPI-evasion; envelopes are identifiable by `NODE_LINK_MAGIC`; all legs are standard mutually-authenticated encrypted transport over operator-controlled paths. |
+
+## 13. Boundaries
+
+NL-29. This spec fixes the envelope, connectivity, transit, fencing, grants, delivery acknowledgement and lifecycle. It keeps the inner device protocol unchanged and leaves the concrete channel choice (mutual TLS or WireGuard) to deployment, under the constraint of `NODE-20`. The WAN latency limit in `DECENTRALIZED_NODE_ARCHITECTURE_EN.md` Section 5 is physical and is not closed by this protocol. Inner-frame grammar and limits remain defined in `NATIVE_SIM_PROTOCOL_SPEC_EN.md` and `goipcore/sim_transport.py`.
