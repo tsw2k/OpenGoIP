@@ -15,13 +15,17 @@ This revision holds the parts that must behave exactly like the Python reference
 | `owner` | `goipcontrol/native_sim_relay.py` `NativeRelay` physical path | The route owner (NODE-28): reset tracking and repeat, ATR hold, PPS, GET RESPONSE repeat and cache, peer type, bank silence, authorization renewal, route close |
 | `node_link` | `goipcore/node_link.py` | Node Link envelopes, stream reader, HELLO, route descriptor, route endpoint with fencing, route table, delivery tracker |
 | `link` | `goipcontrol/node_link_session.py` | `OwnerLink`: the owner core with its card leg on a route endpoint; `CardLink`: the card device end in front of a bank (NL-31 placement (c), NL-34) |
+| `transport` | `goipcore/sim_transport.py`, `goipcore/sim.py` | MD5 frame signature, RC4, `udp_rc4` and `tcp_rc4` framing |
+| `plain_tcp` | `goipcontrol/remote_sim_listener.py` `PlainTcpPackets` | Plain TCP frame splitting by authenticated headers, ATR and Long Command layouts and receive gaps; header recovery |
+| `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
 outputs (frames to send, relay events, card trace entries, close or abort). Authorization,
 persistence fences and TCP delivery state come from an `owner::Oracle`; `link::OwnerLink`
-supplies the card leg's delivery state from `DELIVERED`. Sockets, the channel (TLS or
-WireGuard) and the device listeners are not part of this revision.
+supplies the card leg's delivery state from `DELIVERED`. `plain_tcp` reads from a
+`Source`, a socket with read deadlines. Sockets, the connection loop of the device listener
+and the channel (TLS or WireGuard) are not part of this revision.
 
 ## Conformance
 
@@ -44,6 +48,9 @@ cd agent && cargo test --locked
 - `vectors/node_link.json`: envelope decoding and forwarding, stream splitting, payload
   readers, route scenarios between two nodes with the endpoint and table state after every
   step, delivery tracking.
+- `vectors/listener.json`: signatures, RC4 and encrypted framing; plain TCP byte streams
+  with arrival times and every read result (the Python reader runs on an event loop with a
+  virtual clock); admission of packets against a scripted credential table.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.

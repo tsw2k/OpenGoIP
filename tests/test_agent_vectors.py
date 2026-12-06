@@ -56,6 +56,17 @@ class AgentVectorTests(unittest.TestCase):
             self.assertEqual(outcomes, {True, False}, key)
         self.assertTrue(any(case['hex'] is None for case in document['controls']))
 
+    def test_listener_vectors_cover_reader_and_admission_outcomes(self):
+        document = json.loads((agent_vectors.VECTORS / 'listener.json').read_text(encoding='utf-8'))
+        reads = [entry for item in document['plain'] for entry in item['expect']]
+        self.assertEqual({entry.get('error', 'packet') for entry in reads},
+                         {'packet', 'timeout', 'incomplete', 'invalid'})
+        self.assertEqual({entry['recovered'] for entry in reads if 'recovered' in entry}, {True, False})
+        self.assertTrue(any(entry.get('idle') is False for entry in reads))
+        results = [case['expect'] for case in document['admission']['register']]
+        self.assertTrue(any('rejected' not in result and result['reply'] for result in results))
+        self.assertGreaterEqual(len({result.get('rejected') for result in results}), 12)
+
 
 if __name__ == '__main__':
     unittest.main()

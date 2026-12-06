@@ -36,6 +36,7 @@ for path in (ROOT, ROOT / 'tools'):
 from goipcontrol import card_diagnostics, native_sim_relay as relay  # noqa: E402
 from goipcore import sim_transport as wire  # noqa: E402
 from goipcore.card_transport import ATR  # noqa: E402
+import listener_vectors  # noqa: E402
 import node_link_vectors  # noqa: E402
 
 
@@ -504,10 +505,11 @@ def generate():
     return {'relay/handwritten.json': {'format': FORMAT, 'scenarios': bases},
             'relay/fuzz.json': {'format': FORMAT, 'seed': FUZZ_SEED, 'scenarios': fuzzed(bases)},
             'wire.json': wire_vectors(),
-            'node_link.json': node_link_vectors.generate()}
+            'node_link.json': node_link_vectors.generate(),
+            'listener.json': listener_vectors.generate()}
 
 
-COMPACT = {'node_link.json'}
+COMPACT = {'node_link.json', 'listener.json'}
 
 
 def render(document, name=None):

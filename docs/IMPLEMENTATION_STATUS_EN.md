@@ -198,3 +198,5 @@ Stage 16 started the decentralized node deployment. Phase 1 adds the node identi
 Stage 17 added the differential trace harness for the route owner and the Rust owner core of the site agent. The core matches the Python relay on all stored vectors. The agent cannot yet carry a route: its device listeners and Node Link endpoint are pending, and no hardware or WAN test is claimed.
 
 Stage 18 added the agent's Node Link endpoint and the owner-to-card link, checked against vectors from the Python reference. The agent still has no channel or device listeners, and no hardware or WAN test is claimed.
+
+Stage 19 added the agent's device transports, plain TCP reader and admission, checked against vectors from the Python listener. The agent still has no listener connection loop, sockets or channel, and no hardware or WAN test is claimed.
