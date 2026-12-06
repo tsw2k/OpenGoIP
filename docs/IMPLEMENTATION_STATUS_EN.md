@@ -192,3 +192,5 @@ source-linked analysis of key paths: 57 function extracts, bank EF table and sca
 ## Verification of five tasks 0.11.1
 
 FIVE_ITEM_COMPLETION_AUDIT_EN.md records the partial status of the five study tasks. Completely verified offline reference framing encrypted TCP, but not all session recovery. In command table, the error mark ICCID report as stub. was corrected. Runtime and hardware status did not change.
+
+Stage 16 started the decentralized node deployment. Phase 1 adds the node identity, persisted epochs, the Node Link codec and route endpoint, and the relay peer session. A single-node installation is unchanged. The channel service, authority, signed grants and path admission remain pending, and no cross-site route can start yet. [Architecture](DECENTRALIZED_NODE_ARCHITECTURE_EN.md) · [Node Link protocol](NODE_LINK_PROTOCOL_SPEC_EN.md) · [Stage report](stage_reports/16_RESULT_EN.md)
