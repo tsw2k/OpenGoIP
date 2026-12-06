@@ -1,29 +1,46 @@
 //! The route owner as the device listener calls it: `goipcontrol/native_sim_relay.py`
-//! `NativeRelay` for routes whose line and bank slot both connect to this node.
+//! `NativeRelay`, for routes whose line and bank slot both connect to this node and, in
+//! placement (c) of the Node Link specification (NL-31), for routes whose bank slot is on
+//! another node.
 //!
 //! `Routes` keeps the registered sessions, one per line or bank slot wire id, and the open
-//! routes between them. Each route runs the owner core (`owner::Owner`). Routes are opened
-//! by the authority (`open`), not planned here; a frame that would start planning in the
-//! Python relay becomes a `route_attach_requested` event. Database answers, route closes and
+//! routes. Each route runs the owner core (`owner::Owner`). Routes are opened by the
+//! authority (`open`), not planned here; a frame that would start planning in the Python
+//! relay becomes a `route_attach_requested` event. Database answers, route closes and
 //! observations go through `Control`.
 //!
 //! Every connection gives the relay its socket's writing half as a `Port` (`accept`), so a
 //! frame from the line can be written to the bank slot. The owner core counts the bytes it
 //! wrote; TCP acknowledgement is asked of the socket in its own offsets, which also count
 //! registration replies and transport encryption, so the relay maps one onto the other.
+//!
+//! A remote binding gives the route a card leg: a Node Link route endpoint whose envelopes
+//! go out through `Link` and come back through `receive`. The owner core then counts inner
+//! frame bytes, and `DELIVERED` from the card device end gives their acknowledgement (NL-21).
+//! The node that holds the bank slot is the card device end: it attaches the leg to the
+//! registered bank session, answers bank keepalives itself (NL-34), reports startup ATRs
+//! itself (NL-35), and keeps the reader hints of the plain TCP bank stream from the card
+//! frames it carries (NL-36).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use crate::card_trace::Entry;
+use crate::atr;
+use crate::card_trace::{Entry, Phase, Trace};
 use crate::listener::{self, Session, Sink};
-use crate::owner::{Check, Config, Oracle, Output, Owner, Side, ROUTE_AUTHORIZATION_SECONDS};
-use crate::wire::{SignedFrame, BANK, MODULE};
+use crate::node_link::{
+    close_reason, delivery_mode, error_code, read_open, Action, DeliveryTracker, Envelope, Reason, RouteDescriptor,
+    RouteEndpoint, RouteTable, Type,
+};
+use crate::owner::{get_response_block, Check, Config, Oracle, Output, Owner, Side, ROUTE_AUTHORIZATION_SECONDS};
+use crate::wire::{self, SignedFrame, BANK, MODULE};
 
 /// Frames that start route planning in the Python relay (`ROUTE_DISCOVERY` with 50 and 200).
 const ROUTE_REQUESTS: [u16; 8] = [1, 3, 101, 10, 76, 77, 50, 200];
 /// Close reasons a bank slot keeps (`close_bank_slot`).
 const BANK_REASONS: [&str; 4] =
     ["tcp_transport_timeout", "tcp_peer_reset", "bank_slot_idle_timeout", "sim_assignment_reconnect"];
+/// Bank reports after which the next card frame checks the route again.
+const BANK_REPORTS: [u16; 4] = [11, 93, 76, 77];
 
 /// The writing half of a device socket, shared with the relay.
 pub trait Port: Sink {
@@ -41,6 +58,26 @@ pub trait Control {
     /// The route closed; true when the line should hear that it lost its bank.
     fn route_closed(&mut self, binding: &str, notify_bank_loss: bool, idle_binding: bool) -> bool;
     fn record(&mut self, record: Record);
+    /// Card device end: the binding profile for an `OPEN`, or None to refuse it. The
+    /// implementation verifies the route grant (NL-17).
+    fn leg_profile(&mut self, _descriptor: &RouteDescriptor, _grant: &[u8]) -> Option<Profile> {
+        None
+    }
+}
+
+/// Node Link channels to other nodes.
+pub trait Link {
+    /// Queue `envelope` on the channel to node `peer`; false when the channel cannot take it.
+    fn submit(&mut self, peer: &[u8; 16], envelope: Envelope) -> bool;
+}
+
+/// A node without Node Link channels.
+pub struct NoLink;
+
+impl Link for NoLink {
+    fn submit(&mut self, _peer: &[u8; 16], _envelope: Envelope) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +97,7 @@ pub enum Record {
     },
     /// A registered session ended: acknowledgement observations, then the close reason.
     Closed {
+        connection: String,
         generation: String,
         device_id: String,
         ordinal: u32,
@@ -68,6 +106,29 @@ pub enum Record {
         observed: Vec<(&'static str, Option<u16>)>,
         reason: String,
     },
+    /// Card device end: a card leg attached the bank slot on `connection`.
+    LegOpened {
+        connection: String,
+        route_id: u64,
+        generation: u32,
+    },
+    /// Owner end: a card leg ended with the bank slot's acknowledgement observations and,
+    /// after a response timeout, the close reason that the bank slot's record takes.
+    LegClosed {
+        route_id: u64,
+        generation: u32,
+        observed: Vec<(&'static str, Option<u16>)>,
+        reason: Option<&'static str>,
+    },
+}
+
+/// The card leg of a binding whose bank slot is on another node.
+#[derive(Debug, Clone)]
+pub struct Remote {
+    pub route_id: u64,
+    pub generation: u32,
+    pub descriptor: RouteDescriptor,
+    pub grant: Vec<u8>,
 }
 
 /// A route the authority opened between a registered line and bank slot.
@@ -81,25 +142,45 @@ pub struct Binding {
     pub restart_after_peer: bool,
     /// The authority checked the binding just now.
     pub authorized: bool,
+    /// The bank slot is on another node; `bank_wire` is its wire id there.
+    pub remote: Option<Remote>,
+}
+
+/// What the card device end needs to know of a binding.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    pub ghsfvt_long: bool,
+    pub require_bank_atr: bool,
 }
 
 struct Connection<P> {
     port: P,
     session: Option<Session>,
     route: Option<u64>,
+    /// The card leg (route id) that this bank slot serves as card device end.
+    leg: Option<u64>,
     bank_reset_dispatched: bool,
     response_timeout: Option<&'static str>,
     /// Acknowledgement of the reset, card command and repeated card command at expiry.
     delivery: [Option<bool>; 3],
 }
 
+impl<P: Port> Connection<P> {
+    fn free(&self) -> bool {
+        !self.port.is_closing() && self.route.is_none() && self.leg.is_none()
+    }
+}
+
 struct Route {
     binding: String,
     owner: Owner,
     line: String,
+    /// The bank slot's connection, or the card leg's name.
     bank: String,
     line_wire: u32,
     bank_wire: u32,
+    /// The card leg (route id) and the node at its other end.
+    remote: Option<(u64, [u8; 16])>,
     /// Bytes the owner wrote to the bank, and (owner offset, socket offset) after each write.
     bank_written: u64,
     bank_offsets: VecDeque<(u64, u64)>,
@@ -114,6 +195,86 @@ impl Route {
     }
 }
 
+/// The plain TCP reader hints of a bank behind a card leg (NL-36): the owner's ATR wait and
+/// pending Long Command GET RESPONSE, kept from the card frames that cross the leg.
+#[derive(Default)]
+struct Hints {
+    ghsfvt_long: bool,
+    require_bank_atr: bool,
+    reset_sent: bool,
+    bank_data: bool,
+    pending_get_response: Option<Vec<u8>>,
+    trace: Trace,
+}
+
+impl Hints {
+    /// A frame from the owner reached the bank.
+    fn delivered(&mut self, frame: &SignedFrame) {
+        match frame.command {
+            50 => {
+                self.reset_sent = true;
+                self.bank_data = false;
+                self.pending_get_response = None;
+                self.trace.reset();
+            }
+            // A repeated GET RESPONSE leaves the exchange where it was.
+            0 if self.pending_get_response.as_deref() == Some(&frame.payload[..]) => {}
+            0 => {
+                self.trace.command(&frame.payload);
+                self.pending_get_response = None;
+                if self.trace.phase == Phase::Read && frame.payload.starts_with(&[0xA0, 0xC0, 0, 0]) {
+                    self.pending_get_response = Some(frame.payload.clone());
+                }
+            }
+            _ => {}
+        }
+        self.trace.entries.clear();
+    }
+
+    /// A card frame from the bank goes to the owner.
+    fn forwarded(&mut self, frame: &SignedFrame) {
+        if frame.command != 0 || !self.reset_sent {
+            return;
+        }
+        if !self.bank_data {
+            if self.require_bank_atr && atr::parse(&frame.payload).is_none() {
+                return;
+            }
+            self.require_bank_atr = false;
+            self.bank_data = true;
+            self.trace.atr(&frame.payload, self.ghsfvt_long);
+        } else {
+            self.trace.response(&frame.payload);
+            if self.trace.phase != Phase::Read {
+                self.pending_get_response = None;
+            }
+        }
+        self.trace.entries.clear();
+    }
+
+    fn get_response_size(&self) -> Option<usize> {
+        get_response_block(self.pending_get_response.as_deref().filter(|_| self.ghsfvt_long)?)
+    }
+}
+
+/// Card device end of one card leg.
+struct CardLeg {
+    connection: String,
+    peer: [u8; 16],
+    gateway_wire: u32,
+    tracker: DeliveryTracker,
+    hints: Hints,
+}
+
+/// This node's Node Link routes.
+struct Node {
+    table: RouteTable,
+    /// Owner end: card leg route id to the relay's route.
+    owned: HashMap<u64, u64>,
+    /// Card device end: card legs by route id.
+    legs: BTreeMap<u64, CardLeg>,
+}
+
 struct Adapter<'a, P: Port, C: Control> {
     control: &'a mut C,
     binding: &'a str,
@@ -121,6 +282,7 @@ struct Adapter<'a, P: Port, C: Control> {
     sides: [(&'a str, u32); 2],
     bank: Option<&'a P>,
     offsets: &'a VecDeque<(u64, u64)>,
+    card: Option<&'a RouteEndpoint>,
 }
 
 impl<P: Port, C: Control> Oracle for Adapter<'_, P, C> {
@@ -162,6 +324,9 @@ impl<P: Port, C: Control> Oracle for Adapter<'_, P, C> {
         if side != Side::Bank {
             return None;
         }
+        if let Some(card) = self.card {
+            return card.acknowledged_through(end);
+        }
         let at = self.offsets.binary_search_by(|(owner, _)| owner.cmp(&end)).ok()?;
         self.bank?.acknowledged(self.offsets[at].1)
     }
@@ -185,13 +350,35 @@ fn event(
     }
 }
 
-/// Sessions and routes of the local relay.
-pub struct Routes<P: Port, C: Control> {
+fn observations(delivery: [Option<bool>; 3]) -> Vec<(&'static str, Option<u16>)> {
+    let [reset, card, repeat] = delivery;
+    let mut observed = Vec::new();
+    if let Some(acked) = reset {
+        observed.push((if acked { "bank_reset_tcp_acked" } else { "bank_reset_tcp_unacked" }, None));
+    }
+    if let Some(acked) = card {
+        observed.push((if acked { "bank_card_tcp_acked" } else { "bank_card_tcp_unacked" }, Some(0)));
+    }
+    if let Some(acked) = repeat {
+        observed.push((if acked { "bank_card_repeat_tcp_acked" } else { "bank_card_repeat_tcp_unacked" }, Some(0)));
+    }
+    observed
+}
+
+/// The name of a card leg in the owner end's records, as `RelayPeerSession` names it.
+pub fn leg_name(route_id: u64, generation: u32) -> String {
+    format!("node-link:{route_id:x}:{generation}")
+}
+
+/// Sessions and routes of the relay.
+pub struct Routes<P: Port, C: Control, L: Link = NoLink> {
     pub control: C,
+    pub link: L,
     connections: HashMap<String, Connection<P>>,
     sessions: HashMap<(u16, u32), String>,
     routes: BTreeMap<u64, Route>,
     next_route: u64,
+    node: Node,
 }
 
 fn bank_close_reason(response_timeout: Option<&'static str>, reason: &str) -> String {
@@ -206,9 +393,25 @@ fn bank_close_reason(response_timeout: Option<&'static str>, reason: &str) -> St
     }
 }
 
-impl<P: Port, C: Control> Routes<P, C> {
+impl<P: Port, C: Control> Routes<P, C, NoLink> {
+    /// A relay for local routes only.
     pub fn new(control: C) -> Self {
-        Self { control, connections: HashMap::new(), sessions: HashMap::new(), routes: BTreeMap::new(), next_route: 0 }
+        Self::with_link(control, NoLink, 1)
+    }
+}
+
+impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
+    /// A relay with Node Link channels, running at node epoch `epoch` (NL-19).
+    pub fn with_link(control: C, link: L, epoch: u32) -> Self {
+        Self {
+            control,
+            link,
+            connections: HashMap::new(),
+            sessions: HashMap::new(),
+            routes: BTreeMap::new(),
+            next_route: 0,
+            node: Node { table: RouteTable::new(epoch), owned: HashMap::new(), legs: BTreeMap::new() },
+        }
     }
 
     /// A device connected; the relay writes to it through `port`.
@@ -219,6 +422,7 @@ impl<P: Port, C: Control> Routes<P, C> {
                 port,
                 session: None,
                 route: None,
+                leg: None,
                 bank_reset_dispatched: false,
                 response_timeout: None,
                 delivery: [None; 3],
@@ -235,17 +439,40 @@ impl<P: Port, C: Control> Routes<P, C> {
         self.routes.len()
     }
 
-    /// Open a route between the registered line and bank slot of `binding`; false when
-    /// either is missing or closing, or already has a route.
+    /// The plain TCP reader hints of card leg `route_id` at this end (NL-36): whether the bank's
+    /// ATR is awaited, and the size of a pending Long Command GET RESPONSE reply.
+    pub fn leg_hints(&self, route_id: u64) -> Option<(bool, Option<usize>)> {
+        if let Some(card) = self.node.legs.get(&route_id) {
+            return Some((!card.hints.bank_data, card.hints.get_response_size()));
+        }
+        let owner = &self.routes.get(self.node.owned.get(&route_id)?)?.owner;
+        Some((!owner.bank_data(), owner.get_response_size()))
+    }
+
+    /// Owner end: the card leg `route_id` was accepted and is still open.
+    pub fn leg_live(&self, route_id: u64) -> bool {
+        self.node.owned.contains_key(&route_id)
+            && self.node.table.routes.get(&route_id).is_some_and(RouteEndpoint::live)
+    }
+
+    /// Open a route for `binding`; false when the line or a local bank slot is missing or
+    /// closing, or already has a route. A remote binding sends `OPEN` to the bank slot's
+    /// node, whose refusal later drops the route without a close record.
     pub fn open(&mut self, binding: &Binding, now: f64) -> bool {
         let line = self.sessions.get(&(MODULE, binding.line_wire)).cloned();
-        let bank = self.sessions.get(&(BANK, binding.bank_wire)).cloned();
-        let (Some(line), Some(bank)) = (line, bank) else { return false };
-        let free =
-            |id: &str| self.connections.get(id).is_some_and(|item| !item.port.is_closing() && item.route.is_none());
-        if !free(&line) || !free(&bank) {
+        let Some(line) = line.filter(|id| self.connections.get(id).is_some_and(Connection::free)) else {
             return false;
-        }
+        };
+        let bank = match &binding.remote {
+            Some(remote) => leg_name(remote.route_id, remote.generation),
+            None => {
+                let bank = self.sessions.get(&(BANK, binding.bank_wire)).cloned();
+                let Some(bank) = bank.filter(|id| self.connections.get(id).is_some_and(Connection::free)) else {
+                    return false;
+                };
+                bank
+            }
+        };
         let config = Config {
             line_wire: binding.line_wire,
             bank_wire: binding.bank_wire,
@@ -253,16 +480,37 @@ impl<P: Port, C: Control> Routes<P, C> {
             require_bank_atr: binding.require_bank_atr,
             restart_after_peer: binding.restart_after_peer,
             authorized_until: if binding.authorized { now + ROUTE_AUTHORIZATION_SECONDS } else { 0.0 },
-            remote_bank: false,
+            remote_bank: binding.remote.is_some(),
         };
         let mut owner = Owner::new(&config, now);
         let id = self.next_route;
+        let remote = match &binding.remote {
+            Some(remote) => {
+                let peer = remote.descriptor.sim_node;
+                let Ok((envelopes, _)) =
+                    self.node.table.open(remote.route_id, remote.generation, &remote.descriptor, &remote.grant)
+                else {
+                    return false;
+                };
+                if !envelopes.into_iter().all(|envelope| self.link.submit(&peer, envelope)) {
+                    self.node.table.routes.remove(&remote.route_id);
+                    return false;
+                }
+                // The card device end reports startup ATRs itself (NL-35).
+                owner.set_bank_reset_dispatched();
+                self.node.owned.insert(remote.route_id, id);
+                Some((remote.route_id, peer))
+            }
+            None => {
+                let bank_item = self.connections.get_mut(&bank).unwrap();
+                if bank_item.bank_reset_dispatched {
+                    owner.set_bank_reset_dispatched();
+                }
+                bank_item.route = Some(id);
+                None
+            }
+        };
         self.next_route += 1;
-        let bank_item = self.connections.get_mut(&bank).unwrap();
-        if bank_item.bank_reset_dispatched {
-            owner.set_bank_reset_dispatched();
-        }
-        bank_item.route = Some(id);
         self.connections.get_mut(&line).unwrap().route = Some(id);
         self.routes.insert(
             id,
@@ -273,6 +521,7 @@ impl<P: Port, C: Control> Routes<P, C> {
                 bank,
                 line_wire: binding.line_wire,
                 bank_wire: binding.bank_wire,
+                remote,
                 bank_written: 0,
                 bank_offsets: VecDeque::new(),
             },
@@ -291,6 +540,38 @@ impl<P: Port, C: Control> Routes<P, C> {
         for id in ids {
             self.drive(id, |owner, oracle| owner.refresh_route(now, oracle));
         }
+        // A card leg that ended here, after an abort, ends the route as a lost bank slot does.
+        let table = &self.node.table;
+        let lost: Vec<u64> = (self.routes.iter())
+            .filter(|(_, route)| {
+                route.remote.is_some_and(|(leg, _)| table.routes.get(&leg).map_or(true, |card| card.closed.is_some()))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in lost {
+            self.drive(id, |owner, oracle| owner.close_route(Side::Bank, true, now, oracle));
+        }
+    }
+
+    /// Card device end: `DELIVERED` for every card leg whose bank acknowledged more (NL-21).
+    pub fn report(&mut self) {
+        let legs: Vec<u64> = self.node.legs.keys().copied().collect();
+        for leg in legs {
+            self.report_leg(leg);
+        }
+    }
+
+    /// An envelope arrived on the channel from node `peer`.
+    pub fn receive(&mut self, peer: &[u8; 16], envelope: &Envelope, now: f64) {
+        if envelope.kind == Type::Open {
+            self.accept_leg(peer, envelope);
+        } else if let Some(&id) = self.node.owned.get(&envelope.route_id) {
+            self.receive_owner(id, envelope, now);
+        } else if self.node.legs.contains_key(&envelope.route_id) {
+            self.receive_card(envelope);
+        } else if let Some(reply) = self.node.table.dispatch(envelope).reply {
+            self.link.submit(peer, reply);
+        }
     }
 
     fn current(&self, session: &Session) -> bool {
@@ -300,6 +581,11 @@ impl<P: Port, C: Control> Routes<P, C> {
     fn route_of(&self, session: &Session) -> Option<&Route> {
         let id = self.connections.get(&session.connection_id)?.route?;
         self.routes.get(&id)
+    }
+
+    fn leg_of(&self, session: &Session) -> Option<&CardLeg> {
+        let leg = self.connections.get(&session.connection_id)?.leg?;
+        self.node.legs.get(&leg)
     }
 
     fn side(route: &Route, session: &Session) -> Side {
@@ -325,23 +611,34 @@ impl<P: Port, C: Control> Routes<P, C> {
     fn drive(&mut self, id: u64, call: impl FnOnce(&mut Owner, &mut Adapter<'_, P, C>) -> Vec<Output>) {
         let Some(mut route) = self.routes.remove(&id) else { return };
         for side in [Side::Line, Side::Bank] {
-            if self.connections.get(route.connection(side)).map_or(true, |item| item.port.is_closing()) {
+            let lost = match (side, route.remote) {
+                (Side::Bank, Some((leg, _))) => {
+                    self.node.table.routes.get(&leg).map_or(true, |card| card.closed.is_some())
+                }
+                _ => self.connections.get(route.connection(side)).map_or(true, |item| item.port.is_closing()),
+            };
+            if lost {
                 route.owner.connection_lost(side);
             }
         }
-        let Route { owner, binding, line, bank, line_wire, bank_wire, bank_offsets, .. } = &mut route;
+        let Route { owner, binding, line, bank, line_wire, bank_wire, bank_offsets, remote, .. } = &mut route;
         let mut adapter = Adapter {
             control: &mut self.control,
             binding,
             sides: [(line.as_str(), *line_wire), (bank.as_str(), *bank_wire)],
             bank: self.connections.get(bank.as_str()).map(|item| &item.port),
             offsets: bank_offsets,
+            card: remote.and_then(|(leg, _)| self.node.table.routes.get(&leg)),
         };
         let outputs = call(owner, &mut adapter);
         self.apply(&mut route, outputs);
         if route.owner.is_open() {
             self.routes.insert(id, route);
             return;
+        }
+        if let Some((leg, _)) = route.remote {
+            self.node.owned.remove(&leg);
+            self.node.table.routes.remove(&leg);
         }
         let dispatched = route.owner.bank_reset_dispatched();
         for side in [Side::Line, Side::Bank] {
@@ -357,6 +654,20 @@ impl<P: Port, C: Control> Routes<P, C> {
     fn apply(&mut self, route: &mut Route, outputs: Vec<Output>) {
         for output in outputs {
             match output {
+                Output::Send(Side::Bank, frames) if route.remote.is_some() => {
+                    let (leg, peer) = route.remote.unwrap();
+                    let parts: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+                    let sent = self.node.table.route_mut(leg).map(|card| card.send(&parts));
+                    let delivered = match sent {
+                        Some(Ok(envelopes)) => envelopes.into_iter().all(|envelope| self.link.submit(&peer, envelope)),
+                        _ => false,
+                    };
+                    if !delivered {
+                        // The leg is gone; the route ends at the next tick.
+                        self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
+                        route.owner.connection_lost(Side::Bank);
+                    }
+                }
                 Output::Send(side, frames) => {
                     let Some(item) = self.connections.get_mut(route.connection(side)) else { continue };
                     let Connection { port, session, .. } = item;
@@ -375,11 +686,26 @@ impl<P: Port, C: Control> Routes<P, C> {
                 }
                 Output::Trace(entry) => self.control.record(Record::Trace { binding: route.binding.clone(), entry }),
                 // The authority heard of the close and of an idle bank slot through `route_closed`.
-                Output::Closed { .. } => {}
+                Output::Closed { .. } => {
+                    if let Some((leg, peer)) = route.remote {
+                        self.close_leg_end(leg, &peer, close_reason::NORMAL);
+                    }
+                }
                 Output::Aborted { reason, reset_acknowledged, card_acknowledged, card_repeat_acknowledged, .. } => {
-                    if let Some(item) = self.connections.get_mut(&route.bank) {
+                    let delivery = [reset_acknowledged, card_acknowledged, card_repeat_acknowledged];
+                    if let Some((leg, peer)) = route.remote {
+                        let generation = self.node.table.routes.get(&leg).map_or(0, |card| card.generation);
+                        self.control.record(Record::LegClosed {
+                            route_id: leg,
+                            generation,
+                            observed: observations(delivery),
+                            reason: Some(reason),
+                        });
+                        // The card device end closes the bank slot, as the relay does below.
+                        self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
+                    } else if let Some(item) = self.connections.get_mut(&route.bank) {
                         item.response_timeout = Some(reason);
-                        item.delivery = [reset_acknowledged, card_acknowledged, card_repeat_acknowledged];
+                        item.delivery = delivery;
                         // Unacknowledged data is discarded, not retransmitted after the route expired.
                         item.port.close();
                     }
@@ -396,7 +722,238 @@ impl<P: Port, C: Control> Routes<P, C> {
         }
     }
 
+    /// Close this node's end of card leg `leg` and tell the other end.
+    fn close_leg_end(&mut self, leg: u64, peer: &[u8; 16], reason: u16) {
+        let Some(card) = self.node.table.route_mut(leg) else { return };
+        if card.closed.is_some() {
+            return;
+        }
+        if let Ok(envelope) = card.close(reason) {
+            self.link.submit(peer, envelope);
+        }
+    }
+
+    /// Owner end: an envelope of card leg route `id`.
+    fn receive_owner(&mut self, id: u64, envelope: &Envelope, now: f64) {
+        let (leg, peer) = self.routes[&id].remote.unwrap();
+        let card = self.node.table.route_mut(leg).unwrap();
+        if envelope.kind == Type::OpenAck {
+            if card.opened(envelope).is_err() {
+                self.close_leg_end(leg, &peer, close_reason::NORMAL);
+                self.drop_route(id);
+            }
+            return;
+        }
+        let accepted = card.peer_epoch.is_some();
+        let outcome = card.receive(envelope);
+        if let Some(reply) = outcome.reply.clone() {
+            self.link.submit(&peer, reply);
+        }
+        match outcome.action {
+            Action::Deliver => {
+                let frame = SignedFrame::decode(outcome.frame.as_deref().unwrap()).expect("checked by the endpoint");
+                if BANK_REPORTS.contains(&frame.command) {
+                    if let Some(route) = self.routes.get_mut(&id) {
+                        route.owner.reset_authorization(now);
+                    }
+                }
+                if frame.command == 1 {
+                    self.drive(id, |owner, oracle| owner.receive(Side::Bank, &frame, now, oracle));
+                } else {
+                    self.drive(id, |owner, oracle| owner.handle_frame(Side::Bank, &frame, now, oracle));
+                }
+            }
+            Action::Close if !accepted => self.drop_route(id),
+            Action::Close => {
+                let notify_bank_loss = outcome.reason != Some(Reason::Close(close_reason::NORMAL));
+                if notify_bank_loss {
+                    // The bank slot is gone; what it had acknowledged is still known here.
+                    let mut delivery = [None; 3];
+                    self.drive(id, |owner, oracle| {
+                        delivery = owner.observe_delivery(oracle);
+                        Vec::new()
+                    });
+                    let observed = observations(delivery);
+                    if !observed.is_empty() {
+                        let generation = envelope.generation;
+                        self.control.record(Record::LegClosed { route_id: leg, generation, observed, reason: None });
+                    }
+                }
+                self.drive(id, |owner, oracle| owner.close_route(Side::Bank, notify_bank_loss, now, oracle));
+            }
+            _ => {}
+        }
+    }
+
+    /// Owner end: the card device end refused the leg before the route carried anything.
+    fn drop_route(&mut self, id: u64) {
+        let Some(route) = self.routes.remove(&id) else { return };
+        if let Some((leg, _)) = route.remote {
+            self.node.owned.remove(&leg);
+            self.node.table.routes.remove(&leg);
+        }
+        if let Some(item) = self.connections.get_mut(&route.line) {
+            item.route = None;
+        }
+    }
+
+    /// Card device end: attach an `OPEN`ed card leg to the registered bank slot.
+    fn accept_leg(&mut self, peer: &[u8; 16], envelope: &Envelope) {
+        let refuse = |routes: &mut Self, code: u16| {
+            if let Some(reply) = routes.node.table.refusal(envelope, code) {
+                routes.link.submit(peer, reply);
+            }
+        };
+        let Ok((descriptor, grant)) = read_open(envelope) else {
+            return refuse(self, error_code::MALFORMED);
+        };
+        let Some(profile) = self.control.leg_profile(&descriptor, &grant) else {
+            return refuse(self, error_code::GRANT_INVALID);
+        };
+        let bank = self.sessions.get(&(BANK, descriptor.sim_wire_id)).cloned();
+        let Some(bank) = bank.filter(|id| self.connections.get(id).is_some_and(Connection::free)) else {
+            return refuse(self, error_code::UNKNOWN_ROUTE);
+        };
+        let installed = match self.node.table.accept(envelope, delivery_mode::REPORTED) {
+            Ok(installed) => installed,
+            Err(err) => return refuse(self, err.code),
+        };
+        let (envelopes, previous) = installed;
+        if previous.is_some() {
+            if let Some(old) = self.node.legs.remove(&envelope.route_id) {
+                if let Some(item) = self.connections.get_mut(&old.connection) {
+                    item.leg = None;
+                }
+            }
+        }
+        for reply in envelopes {
+            self.link.submit(peer, reply);
+        }
+        let item = self.connections.get_mut(&bank).unwrap();
+        item.leg = Some(envelope.route_id);
+        let hints =
+            Hints { ghsfvt_long: profile.ghsfvt_long, require_bank_atr: profile.require_bank_atr, ..Hints::default() };
+        self.node.legs.insert(
+            envelope.route_id,
+            CardLeg {
+                connection: bank.clone(),
+                peer: *peer,
+                gateway_wire: descriptor.gateway_wire_id,
+                tracker: DeliveryTracker::default(),
+                hints,
+            },
+        );
+        self.control.record(Record::LegOpened {
+            connection: bank,
+            route_id: envelope.route_id,
+            generation: envelope.generation,
+        });
+    }
+
+    /// Card device end: an envelope of card leg `envelope.route_id`.
+    fn receive_card(&mut self, envelope: &Envelope) {
+        let leg = envelope.route_id;
+        let peer = self.node.legs[&leg].peer;
+        let outcome = self.node.table.route_mut(leg).unwrap().receive(envelope);
+        if let Some(reply) = outcome.reply.clone() {
+            self.link.submit(&peer, reply);
+        }
+        match outcome.action {
+            Action::Deliver | Action::Control => {
+                let raw = outcome.frame.as_deref().unwrap();
+                if !self.deliver(leg, outcome.action, raw) {
+                    self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
+                    self.detach(leg);
+                    return;
+                }
+                self.report_leg(leg);
+            }
+            Action::Close => {
+                let connection = self.detach(leg);
+                // The owner gave up on the bank slot's exchange (`Aborted`).
+                if outcome.reason == Some(Reason::Close(close_reason::CARD_LOST)) {
+                    if let Some(item) = connection.and_then(|id| self.connections.get_mut(&id)) {
+                        item.port.close();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Write a frame or control of card leg `leg` to its bank slot; false when it is gone.
+    fn deliver(&mut self, leg: u64, action: Action, raw: &[u8]) -> bool {
+        let card = self.node.legs.get_mut(&leg).unwrap();
+        let Some(item) = self.connections.get_mut(&card.connection) else { return false };
+        let Some(session) = item.session.as_mut() else { return false };
+        let local_wire = session.wire_id;
+        let (data, frame) = if action == Action::Deliver {
+            let frame = SignedFrame::decode(raw).expect("checked by the endpoint");
+            (frame.relay(local_wire), Some(frame))
+        } else {
+            let (_, command, aux) = wire::decode_control(raw).expect("checked by the endpoint");
+            (wire::control(local_wire, command, aux).expect("a valid local control").to_vec(), None)
+        };
+        if !session.send(&mut item.port, &[&data]) {
+            return false;
+        }
+        card.tracker.delivered(data.len() as u64, item.port.written());
+        if let Some(frame) = frame {
+            card.hints.delivered(&frame);
+            if frame.command == 50 {
+                item.bank_reset_dispatched = true;
+            }
+        }
+        true
+    }
+
+    /// Card device end: forward a frame of the bank slot to the owner end.
+    fn forward(&mut self, leg: u64, frame: &SignedFrame) {
+        let card = &self.node.legs[&leg];
+        let (peer, raw) = (card.peer, frame.relay(card.gateway_wire));
+        let sent = self.node.table.route_mut(leg).map(|endpoint| endpoint.send(&[&raw]));
+        let delivered = match sent {
+            Some(Ok(envelopes)) => envelopes.into_iter().all(|envelope| self.link.submit(&peer, envelope)),
+            _ => false,
+        };
+        if !delivered {
+            self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
+            self.detach(leg);
+        }
+    }
+
+    fn report_leg(&mut self, leg: u64) {
+        let Some(card) = self.node.legs.get_mut(&leg) else { return };
+        let Some(item) = self.connections.get(&card.connection) else { return };
+        let Some(endpoint) = self.node.table.routes.get_mut(&leg) else { return };
+        if endpoint.delivery != delivery_mode::REPORTED || !endpoint.live() {
+            return;
+        }
+        let Some(offset) = card.tracker.advance(|end| item.port.acknowledged(end)) else { return };
+        if let Ok(envelope) = endpoint.delivered(Some(offset)) {
+            let peer = card.peer;
+            self.link.submit(&peer, envelope);
+        }
+    }
+
+    /// Card device end: forget card leg `leg`; the bank slot's connection id.
+    fn detach(&mut self, leg: u64) -> Option<String> {
+        let card = self.node.legs.remove(&leg)?;
+        self.node.table.routes.remove(&leg);
+        if let Some(item) = self.connections.get_mut(&card.connection) {
+            item.leg = None;
+        }
+        Some(card.connection)
+    }
+
     fn close_route(&mut self, session: &Session, notify_bank_loss: bool, now: f64) {
+        if let Some(leg) = self.connections.get(&session.connection_id).and_then(|item| item.leg) {
+            let peer = self.node.legs[&leg].peer;
+            let reason = if notify_bank_loss { close_reason::CARD_LOST } else { close_reason::NORMAL };
+            self.close_leg_end(leg, &peer, reason);
+            self.detach(leg);
+            return;
+        }
         let Some(route) = self.route_of(session) else { return };
         let side = Self::side(route, session);
         let id = self.connections[&session.connection_id].route.unwrap();
@@ -405,24 +962,13 @@ impl<P: Port, C: Control> Routes<P, C> {
 
     fn closed_record(&self, session: &Session, reason: &str) -> Record {
         let item = &self.connections[&session.connection_id];
-        let mut observed = Vec::new();
-        let reason = if session.role == BANK {
-            let [reset, card, repeat] = item.delivery;
-            if let Some(acked) = reset {
-                observed.push((if acked { "bank_reset_tcp_acked" } else { "bank_reset_tcp_unacked" }, None));
-            }
-            if let Some(acked) = card {
-                observed.push((if acked { "bank_card_tcp_acked" } else { "bank_card_tcp_unacked" }, Some(0)));
-            }
-            if let Some(acked) = repeat {
-                observed
-                    .push((if acked { "bank_card_repeat_tcp_acked" } else { "bank_card_repeat_tcp_unacked" }, Some(0)));
-            }
-            bank_close_reason(item.response_timeout, reason)
+        let (observed, reason) = if session.role == BANK {
+            (observations(item.delivery), bank_close_reason(item.response_timeout, reason))
         } else {
-            reason.to_string()
+            (Vec::new(), reason.to_string())
         };
         Record::Closed {
+            connection: session.connection_id.clone(),
             generation: session.generation.clone(),
             device_id: session.device_id.clone(),
             ordinal: session.ordinal,
@@ -434,9 +980,12 @@ impl<P: Port, C: Control> Routes<P, C> {
     }
 }
 
-impl<P: Port, C: Control> listener::Relay for Routes<P, C> {
+impl<P: Port, C: Control, L: Link> listener::Relay for Routes<P, C, L> {
     fn expects_bank_atr(&self, session: Option<&Session>) -> bool {
         let Some(session) = session else { return true };
+        if let Some(leg) = self.leg_of(session) {
+            return !leg.hints.bank_data;
+        }
         match self.route_of(session) {
             None => true,
             Some(route) => route.bank == session.connection_id && !route.owner.bank_data(),
@@ -445,15 +994,19 @@ impl<P: Port, C: Control> listener::Relay for Routes<P, C> {
 
     fn get_response_size(&self, session: Option<&Session>) -> Option<usize> {
         let session = session?;
+        if let Some(leg) = self.leg_of(session) {
+            return leg.hints.get_response_size();
+        }
         let route = self.route_of(session).filter(|route| route.bank == session.connection_id)?;
         route.owner.get_response_size()
     }
 
     fn physical_route(&self, session: &Session) -> bool {
-        self.route_of(session).is_some()
+        self.route_of(session).is_some() || self.leg_of(session).is_some()
     }
 
     fn reset_authorization(&mut self, session: &Session, now: f64) {
+        // Behind a card leg the owner end does this when the report arrives.
         let Some(id) = self.connections.get(&session.connection_id).and_then(|item| item.route) else { return };
         if let Some(route) = self.routes.get_mut(&id) {
             route.owner.reset_authorization(now);
@@ -474,9 +1027,12 @@ impl<P: Port, C: Control> listener::Relay for Routes<P, C> {
             self.drive(id, |owner, oracle| owner.receive(side, frame, now, oracle));
             return true;
         }
-        let Connection { port, session: own, .. } = item;
+        let Connection { port, session: own, leg, .. } = item;
         let echoed = own.as_mut().is_some_and(|own| own.send(port, &[&frame.encode()]));
-        if echoed {
+        if let Some(leg) = *leg {
+            // Answered here and forwarded, so that the owner end sees the bank alive (NL-34).
+            self.forward(leg, frame);
+        } else if echoed {
             // The Python relay plans a route after the A1 reply; here the authority does.
             self.event(session, Some(1), "route_attach_requested", "pending");
         }
@@ -488,7 +1044,10 @@ impl<P: Port, C: Control> listener::Relay for Routes<P, C> {
         if item.port.is_closing() {
             return;
         }
-        if let Some(id) = item.route.filter(|id| self.routes[id].bank == session.connection_id) {
+        if let Some(leg) = item.leg {
+            // The owner end observes delivery from the last report when the leg closes.
+            self.report_leg(leg);
+        } else if let Some(id) = item.route.filter(|id| self.routes[id].bank == session.connection_id) {
             let mut delivery = [None; 3];
             self.drive(id, |owner, oracle| {
                 delivery = owner.observe_delivery(oracle);
@@ -529,10 +1088,20 @@ impl<P: Port, C: Control> listener::Relay for Routes<P, C> {
             self.drive(id, |owner, oracle| owner.handle_frame(side, frame, now, oracle));
             return;
         }
+        let dispatched = item.bank_reset_dispatched;
+        if let Some(leg) = item.leg {
+            if frame.command == 0 && !dispatched {
+                // No reset crossed this bank's legs: a startup ATR stays on this node (NL-35).
+                self.event(session, Some(0), "startup_atr_observed", "observed");
+                return;
+            }
+            self.node.legs.get_mut(&leg).unwrap().hints.forwarded(frame);
+            self.forward(leg, frame);
+            return;
+        }
         if !self.current(session) {
             return;
         }
-        let dispatched = self.connections[&session.connection_id].bank_reset_dispatched;
         if session.role == BANK && frame.command == 0 && !dispatched {
             self.event(session, Some(0), "startup_atr_observed", "observed");
             return;

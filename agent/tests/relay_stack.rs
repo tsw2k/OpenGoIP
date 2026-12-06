@@ -1,22 +1,37 @@
 //! Full-stack route vectors generated from `goipcontrol/remote_sim_listener.py` and
 //! `goipcontrol/native_sim_relay.py` (`tools/stack_vectors.py`): a line and a bank slot
-//! connection, each served by `listener::Connection` on its own thread, share one
-//! `relay::Routes`.
+//! connection, each served by `listener::Connection` on its own thread.
 //!
 //! The threads run one at a time on a virtual clock, as tasks of the reference's event
 //! loop do: a connection runs until its socket read must wait, then the scheduler moves
 //! the clock to the next arrival, read deadline or timer and hands the turn on.
+//!
+//! Locally, both connections share one `relay::Routes`. Remotely (placement (c), NL-31),
+//! the lines connect to a gateway node and the bank slots to a SIM node, and every route
+//! has a card leg between the two. Envelopes cross at once and in order: an envelope goes
+//! to the other node as soon as that node is not busy, so a zero-latency channel. The
+//! records of both nodes go to one log; the owner end's card leg names map to the bank
+//! slot's connection, and its leg close joins the bank slot's close record. Both runs
+//! must give the Python log of the local relay. Acknowledgement crosses as `DELIVERED`, so
+//! it can only grow: a scenario whose scripted acknowledgement shrinks or becomes unknown
+//! has no Node Link equivalent, and is skipped when its log differs. When a bank slot goes
+//! away by itself, the owner end still knows what it had acknowledged, while the local
+//! relay's socket has lost it; those observations are counted, not compared. After every
+//! step the reader hints of both ends of each card leg are compared (NL-36); where the owner
+//! holds or drops a bank frame that the card device end forwarded, they can differ, and
+//! such steps are counted too.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use opengoip_agent::admission::{Endpoint, Registry, Store};
 use opengoip_agent::listener::{self, Connection, Session, Sink, StartupIdentities};
+use opengoip_agent::node_link::{Envelope, RouteDescriptor};
 use opengoip_agent::owner::Check;
 use opengoip_agent::plain_tcp::{Input, Source};
-use opengoip_agent::relay::{Binding, Control, Port, Record, Routes};
+use opengoip_agent::relay::{leg_name, Binding, Control, Link, Port, Profile, Record, Remote, Routes};
 use opengoip_agent::transport::Transport;
 use opengoip_agent::wire::SignedFrame;
 use serde_json::{json, Value};
@@ -90,12 +105,27 @@ struct Wire {
     done: bool,
 }
 
+type Observed = Vec<(&'static str, Option<u16>)>;
+
 struct World {
     now: f64,
     /// The connection that runs; None while the scheduler decides.
     turn: Option<usize>,
     wires: Vec<Wire>,
     log: Vec<Value>,
+    /// Card leg names of the owner end to bank slot connections.
+    legs: HashMap<String, String>,
+    /// Leg closes of the owner end that join the bank slot's next close record.
+    pending: HashMap<String, (Observed, Option<&'static str>)>,
+    /// The scripted acknowledgement shrank or became unknown.
+    inexpressible: bool,
+}
+
+impl World {
+    fn name(&self, connection: &str) -> String {
+        let connection = self.legs.get(connection).map_or(connection, String::as_str);
+        connection.trim_end_matches("-conn").to_string()
+    }
 }
 
 type Shared = Arc<(Mutex<World>, Condvar)>;
@@ -215,6 +245,8 @@ impl Oracle {
 struct Scripted {
     oracle: Oracle,
     shared: Shared,
+    /// The binding profile that the SIM node gets for the next OPEN.
+    profile: Option<Profile>,
 }
 
 impl Control for Scripted {
@@ -235,18 +267,18 @@ impl Control for Scripted {
         notify_bank_loss && self.oracle.notify
     }
 
+    fn leg_profile(&mut self, _descriptor: &RouteDescriptor, grant: &[u8]) -> Option<Profile> {
+        assert_eq!(grant, GRANT);
+        self.profile.clone()
+    }
+
     fn record(&mut self, record: Record) {
         let mut world = lock(&self.shared);
         match record {
-            Record::Event { connection, role, wire_id, command, reason, result } => world.log.push(json!([
-                "event",
-                connection.trim_end_matches("-conn"),
-                command,
-                reason,
-                result,
-                role,
-                wire_id
-            ])),
+            Record::Event { connection, role, wire_id, command, reason, result } => {
+                let name = world.name(&connection);
+                world.log.push(json!(["event", name, command, reason, result, role, wire_id]))
+            }
             Record::Trace { entry, .. } => world.log.push(json!([
                 "trace",
                 entry.direction,
@@ -255,68 +287,165 @@ impl Control for Scripted {
                 entry.code,
                 entry.wire.as_deref().map(hex)
             ])),
-            Record::Closed { device_id, ordinal, observed, reason, .. } => {
+            Record::Closed { connection, device_id, ordinal, mut observed, mut reason, .. } => {
+                if let Some((leg_observed, leg_reason)) = world.pending.remove(&connection) {
+                    assert!(observed.is_empty());
+                    if leg_reason.is_none() && reason != "bank_slot_idle_timeout" {
+                        // The bank slot went away by itself: the local relay's socket lost what the
+                        // owner end still knows from DELIVERED. Kept apart from the comparison.
+                        for (observation, command) in leg_observed {
+                            world.log.push(json!(["leg_observed", device_id, ordinal, observation, command]));
+                        }
+                    } else {
+                        observed = leg_observed;
+                        reason = leg_reason.map_or(reason, String::from);
+                    }
+                }
                 for (observation, command) in observed {
                     world.log.push(json!(["connection", "observed", device_id, ordinal, observation, command]));
                 }
                 world.log.push(json!(["connection", "closed", device_id, ordinal, reason, null]));
             }
+            Record::LegOpened { connection, route_id, generation } => {
+                world.legs.insert(leg_name(route_id, generation), connection);
+            }
+            Record::LegClosed { route_id, generation, observed, reason } => {
+                let bank = world.legs[&leg_name(route_id, generation)].clone();
+                world.pending.insert(bank, (observed, reason));
+            }
         }
     }
 }
 
-type Relay = Arc<Mutex<Routes<End, Scripted>>>;
+const GRANT: &[u8] = b"scripted grant";
+/// The gateway node (lines) and the SIM node (bank slots).
+const NODES: [[u8; 16]; 2] = [[0x11; 16], [0x22; 16]];
 
-fn relay_lock(relay: &Relay) -> MutexGuard<'_, Routes<End, Scripted>> {
+type Relay = Arc<Mutex<Routes<End, Scripted, Peer>>>;
+
+fn relay_lock(relay: &Relay) -> MutexGuard<'_, Routes<End, Scripted, Peer>> {
     relay.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Both nodes, and the envelopes that wait for a busy node, in channel order.
+#[derive(Clone)]
+struct Fabric {
+    shared: Shared,
+    nodes: Arc<OnceLock<Vec<Relay>>>,
+    queue: Arc<Mutex<VecDeque<(usize, usize, Envelope)>>>,
+    /// Card legs opened so far, numbered from 1.
+    legs: Arc<Mutex<u64>>,
+}
+
+impl Fabric {
+    /// Deliver what waited for a node that was busy, then compare the reader hints of
+    /// both ends of every card leg (NL-36).
+    fn pump(&self) {
+        let nodes = self.nodes.get().unwrap();
+        loop {
+            let Some((from, to, envelope)) = self.queue.lock().unwrap().pop_front() else { break };
+            let now = lock(&self.shared).now;
+            relay_lock(&nodes[to]).receive(&NODES[from], &envelope, now);
+        }
+        if nodes.len() < 2 {
+            return;
+        }
+        let legs = *self.legs.lock().unwrap();
+        for leg in 1..=legs {
+            let owner = relay_lock(&nodes[0]).leg_hints(leg);
+            let card = relay_lock(&nodes[1]).leg_hints(leg);
+            if let (Some(owner), Some(card)) = (owner, card) {
+                if owner != card {
+                    let mut world = lock(&self.shared);
+                    let now = world.now;
+                    world.log.push(json!(["hints_differ", now, leg, owner, card]));
+                }
+            }
+        }
+    }
+}
+
+/// The channel of one node to the other.
+struct Peer {
+    fabric: Fabric,
+    me: usize,
+}
+
+impl Link for Peer {
+    fn submit(&mut self, peer: &[u8; 16], envelope: Envelope) -> bool {
+        let to = NODES.iter().position(|node| node == peer).unwrap();
+        let mut queue = self.fabric.queue.lock().unwrap();
+        // Order is kept: nothing overtakes an envelope that waits.
+        if queue.iter().all(|(_, target, _)| *target != to) {
+            if let Ok(mut node) = self.fabric.nodes.get().unwrap()[to].try_lock() {
+                drop(queue);
+                let now = lock(&self.fabric.shared).now;
+                node.receive(&NODES[self.me], &envelope, now);
+                return true;
+            }
+        }
+        queue.push_back((self.me, to, envelope));
+        true
+    }
+}
+
 /// The relay as one connection loop sees it.
-struct Handle(Relay);
+struct Handle {
+    relay: Relay,
+    fabric: Fabric,
+}
+
+impl Handle {
+    fn with<T>(&self, call: impl FnOnce(&mut Routes<End, Scripted, Peer>) -> T) -> T {
+        let result = call(&mut relay_lock(&self.relay));
+        self.fabric.pump();
+        result
+    }
+}
 
 impl listener::Relay for Handle {
     fn expects_bank_atr(&self, session: Option<&Session>) -> bool {
-        relay_lock(&self.0).expects_bank_atr(session)
+        relay_lock(&self.relay).expects_bank_atr(session)
     }
 
     fn get_response_size(&self, session: Option<&Session>) -> Option<usize> {
-        relay_lock(&self.0).get_response_size(session)
+        relay_lock(&self.relay).get_response_size(session)
     }
 
     fn physical_route(&self, session: &Session) -> bool {
-        relay_lock(&self.0).physical_route(session)
+        relay_lock(&self.relay).physical_route(session)
     }
 
     fn reset_authorization(&mut self, session: &Session, now: f64) {
-        relay_lock(&self.0).reset_authorization(session, now)
+        self.with(|relay| relay.reset_authorization(session, now))
     }
 
     fn keepalive(&mut self, session: &mut Session, frame: &SignedFrame, sink: &mut dyn Sink, now: f64) -> bool {
-        relay_lock(&self.0).keepalive(session, frame, sink, now)
+        self.with(|relay| relay.keepalive(session, frame, sink, now))
     }
 
     fn expire(&mut self, session: &Session, now: f64) {
-        relay_lock(&self.0).expire(session, now)
+        self.with(|relay| relay.expire(session, now))
     }
 
     fn note(&mut self, session: &Session, command: Option<u16>, reason: &'static str) {
-        relay_lock(&self.0).note(session, command, reason)
+        self.with(|relay| relay.note(session, command, reason))
     }
 
     fn register(&mut self, session: &mut Session, now: f64) {
-        relay_lock(&self.0).register(session, now)
+        self.with(|relay| relay.register(session, now))
     }
 
     fn control_event(&mut self, session: &Session, command: u16, reason: &'static str) {
-        relay_lock(&self.0).control_event(session, command, reason)
+        self.with(|relay| relay.control_event(session, command, reason))
     }
 
     fn handle(&mut self, session: &mut Session, frame: &SignedFrame, sink: &mut dyn Sink, now: f64) {
-        relay_lock(&self.0).handle(session, frame, sink, now)
+        self.with(|relay| relay.handle(session, frame, sink, now))
     }
 
     fn disconnect(&mut self, session: &Session, reason: &str, now: f64) {
-        relay_lock(&self.0).disconnect(session, reason, now)
+        self.with(|relay| relay.disconnect(session, reason, now))
     }
 }
 
@@ -407,7 +536,8 @@ impl Store for Table {
 
 const DEVICES: [(&str, [u32; 2]); 2] = [("tcp", [101, 202]), ("tcp_rc4", [401, 501])];
 
-fn binding(mode: &str, config: &Value) -> Binding {
+/// The authority's binding; `route_id` gives it a card leg to the SIM node.
+fn binding(mode: &str, config: &Value, route_id: Option<u64>) -> Binding {
     let wires = DEVICES.iter().find(|(name, _)| *name == mode).unwrap().1;
     let flag = |key: &str| config[key].as_bool().unwrap();
     Binding {
@@ -418,12 +548,27 @@ fn binding(mode: &str, config: &Value) -> Binding {
         require_bank_atr: flag("require_bank_atr"),
         restart_after_peer: flag("restart_after_peer"),
         authorized: flag("authorized"),
+        remote: route_id.map(|route_id| Remote {
+            route_id,
+            generation: 1,
+            descriptor: RouteDescriptor {
+                gateway_node: NODES[0],
+                gateway_line: [0x33; 16],
+                gateway_wire_id: wires[0],
+                sim_node: NODES[1],
+                sim_source: [0x44; 16],
+                sim_wire_id: wires[1],
+                source_kind: 1,
+                transit_node: None,
+            },
+            grant: GRANT.to_vec(),
+        }),
     }
 }
 
 fn serve(
     shared: Shared,
-    relay: Relay,
+    handle: Handle,
     registry: Arc<Registry>,
     credentials: Arc<Mutex<Credentials>>,
     index: usize,
@@ -437,7 +582,8 @@ fn serve(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut socket = End { shared: shared.clone(), index };
         let mut store = Table { credentials, shared: shared.clone() };
-        let mut handle = Handle(relay.clone());
+        let relay = handle.relay.clone();
+        let mut handle = handle;
         Connection {
             registry: &registry,
             store: &mut store,
@@ -506,7 +652,8 @@ fn next(world: &World, timers: &VecDeque<(f64, String, Value)>) -> Option<(f64, 
     best
 }
 
-fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
+/// The log of one run, and whether its acknowledgement shrank across Node Link.
+fn replay(registry: &Arc<Registry>, scenario: &Value, remote: bool) -> (Vec<Value>, bool) {
     let mode_name = scenario["mode"].as_str().unwrap();
     let mode = Transport::parse(mode_name).unwrap();
     let wires: Vec<Wire> = scenario["connections"]
@@ -534,14 +681,37 @@ fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
         .collect();
     let count = wires.len();
     let names: Vec<String> = wires.iter().map(|wire| wire.name.clone()).collect();
-    let shared: Shared = Arc::new((Mutex::new(World { now: 0.0, turn: None, wires, log: Vec::new() }), Condvar::new()));
-    let mut oracle = Oracle { check: Check::Ready, card_started: true, reset_saved: true, notify: true };
-    for (key, value) in scenario["oracle"].as_object().unwrap() {
-        oracle.set(key, value);
-    }
-    let relay: Relay = Arc::new(Mutex::new(Routes::new(Scripted { oracle, shared: shared.clone() })));
+    let world = World {
+        now: 0.0,
+        turn: None,
+        wires,
+        log: Vec::new(),
+        legs: HashMap::new(),
+        pending: HashMap::new(),
+        inexpressible: false,
+    };
+    let shared: Shared = Arc::new((Mutex::new(world), Condvar::new()));
+    let fabric = Fabric {
+        shared: shared.clone(),
+        nodes: Arc::new(OnceLock::new()),
+        queue: Arc::default(),
+        legs: Arc::default(),
+    };
+    let node = |me: usize| -> Relay {
+        let mut oracle = Oracle { check: Check::Ready, card_started: true, reset_saved: true, notify: true };
+        for (key, value) in scenario["oracle"].as_object().unwrap() {
+            oracle.set(key, value);
+        }
+        let control = Scripted { oracle, shared: shared.clone(), profile: None };
+        Arc::new(Mutex::new(Routes::with_link(control, Peer { fabric: fabric.clone(), me }, 7 + me as u32)))
+    };
+    let nodes: Vec<Relay> = if remote { vec![node(0), node(1)] } else { vec![node(0)] };
+    let _ = fabric.nodes.set(nodes.clone());
+    // Lines connect to the gateway node, bank slots to the SIM node.
+    let node_of = |name: &str| usize::from(remote && name.starts_with("bank"));
+    let gateway = nodes[0].clone();
     for (index, name) in names.iter().enumerate() {
-        relay_lock(&relay).accept(&format!("{name}-conn"), End { shared: shared.clone(), index });
+        relay_lock(&nodes[node_of(name)]).accept(&format!("{name}-conn"), End { shared: shared.clone(), index });
     }
     let mut timers: VecDeque<(f64, String, Value)> = scenario["timers"]
         .as_array()
@@ -552,9 +722,9 @@ fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
     let credentials = Arc::new(Mutex::new(Credentials::default()));
     let threads: Vec<_> = (0..count)
         .map(|index| {
-            let (shared, relay, registry, credentials) =
-                (shared.clone(), relay.clone(), registry.clone(), credentials.clone());
-            std::thread::spawn(move || serve(shared, relay, registry, credentials, index, mode))
+            let handle = Handle { relay: nodes[node_of(&names[index])].clone(), fabric: fabric.clone() };
+            let (shared, registry, credentials) = (shared.clone(), registry.clone(), credentials.clone());
+            std::thread::spawn(move || serve(shared, handle, registry, credentials, index, mode))
         })
         .collect();
     // The loops that start at time zero run first, in order.
@@ -605,23 +775,57 @@ fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
             Next::Timer => {
                 let (_, kind, value) = timers.pop_front().unwrap();
                 drop(world);
-                let mut routes = relay_lock(&relay);
                 match kind.as_str() {
                     "open" => {
-                        let opened = routes.open(&binding(mode_name, &value), at);
-                        drop(routes);
+                        let leg = remote.then(|| {
+                            let mut legs = fabric.legs.lock().unwrap();
+                            *legs += 1;
+                            *legs
+                        });
+                        let binding = binding(mode_name, &value, leg);
+                        if remote {
+                            let profile = Profile {
+                                ghsfvt_long: binding.ghsfvt_long,
+                                require_bank_atr: binding.require_bank_atr,
+                            };
+                            relay_lock(&nodes[1]).control.profile = Some(profile);
+                        }
+                        let sent = relay_lock(&gateway).open(&binding, at);
+                        fabric.pump();
+                        let opened = sent && leg.map_or(true, |leg| relay_lock(&gateway).leg_live(leg));
                         lock(&shared).log.push(json!(["open", opened]));
                     }
-                    "tick" => routes.tick(at),
+                    "tick" => {
+                        relay_lock(&gateway).tick(at);
+                        fabric.pump();
+                    }
                     "ack" => {
-                        drop(routes);
                         let mut world = lock(&shared);
                         for (name, rule) in value.as_object().unwrap() {
                             let wire = world.wires.iter_mut().find(|wire| &wire.name == name).unwrap();
-                            wire.ack = Ack::parse(rule);
+                            let rule = Ack::parse(rule);
+                            // Bytes already acknowledged cannot become unacknowledged across Node Link.
+                            let before = match wire.ack {
+                                Ack::All => Some(wire.written),
+                                Ack::Through(acked) => Some(acked.min(wire.written)),
+                                Ack::Unknown => None,
+                            };
+                            let shrinks = match rule {
+                                Ack::All => false,
+                                Ack::Unknown => true,
+                                Ack::Through(acked) => before.map_or(true, |before| acked < before),
+                            };
+                            wire.ack = rule;
+                            world.inexpressible |= shrinks;
+                        }
+                        drop(world);
+                        if remote {
+                            relay_lock(&nodes[1]).report();
+                            fabric.pump();
                         }
                     }
                     "oracle" => {
+                        let mut routes = relay_lock(&gateway);
                         for (key, rule) in value.as_object().unwrap() {
                             routes.control.oracle.set(key, rule);
                         }
@@ -652,8 +856,8 @@ fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
     for thread in threads {
         thread.join().unwrap();
     }
-    let log = lock(&shared).log.clone();
-    log
+    let world = lock(&shared);
+    (world.log.clone(), remote && world.inexpressible)
 }
 
 const TIMED: [&str; 3] = ["write", "close", "end"];
@@ -671,30 +875,41 @@ fn same(actual: &Value, expected: &Value) -> bool {
         })
 }
 
-#[test]
-fn routes_match_the_reference_stack() {
+fn compare(remote: bool) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/stack.json");
     let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let registry = Arc::new(registry(&document));
     let scenarios = document["scenarios"].as_array().unwrap();
     let mut failures = Vec::new();
+    let (mut skipped, mut extra, mut scenarios_with_extra) = (0, 0, 0);
+    let (mut hint_steps, mut scenarios_with_lag) = (0, 0);
     let only = std::env::var("STACK_SCENARIO").ok();
     for scenario in scenarios {
         if only.as_deref().is_some_and(|name| scenario["name"] != name) {
             continue;
         }
-        let actual = replay(&registry, scenario);
+        let (actual, inexpressible) = replay(&registry, scenario, remote);
         if only.is_some() {
             for entry in &actual {
                 println!("{entry}");
             }
         }
+        let count = |kind: &str| actual.iter().filter(|entry| entry[0] == kind).count();
+        let (kept, lagging) = (count("leg_observed"), count("hints_differ"));
+        extra += kept;
+        scenarios_with_extra += usize::from(kept > 0);
+        hint_steps += lagging;
+        scenarios_with_lag += usize::from(lagging > 0);
+        let actual: Vec<Value> =
+            actual.into_iter().filter(|entry| entry[0] != "leg_observed" && entry[0] != "hints_differ").collect();
         let expected = scenario["expect"].as_array().unwrap();
         let first = (0..expected.len().max(actual.len())).find(|&i| match (actual.get(i), expected.get(i)) {
             (Some(a), Some(e)) => !same(a, e),
             _ => true,
         });
-        if let Some(step) = first {
+        if first.is_some() && inexpressible {
+            skipped += 1;
+        } else if let Some(step) = first {
             failures.push(format!(
                 "{} ({}) entry {step}:\n  before   {}\n  expected {}\n  actual   {}",
                 scenario["name"],
@@ -707,10 +922,29 @@ fn routes_match_the_reference_stack() {
     }
     assert!(
         failures.is_empty(),
-        "{} of {} scenarios differ:\n{}",
+        "{} of {} scenarios differ ({skipped} skipped):\n{}",
         failures.len(),
         scenarios.len(),
         failures.join("\n")
     );
-    assert!(only.is_some() || scenarios.len() >= 250);
+    if only.is_none() {
+        println!(
+            "{} scenarios match, {skipped} have no Node Link equivalent; {extra} observations in \
+             {scenarios_with_extra} scenarios exceed the local relay; reader hints of the card device \
+             end lag the owner after {hint_steps} steps in {scenarios_with_lag} scenarios",
+            scenarios.len() - skipped
+        );
+        assert!(scenarios.len() >= 250);
+        assert!(skipped * 5 < scenarios.len(), "{skipped} scenarios skipped");
+    }
+}
+
+#[test]
+fn routes_match_the_reference_stack() {
+    compare(false);
+}
+
+#[test]
+fn remote_card_legs_match_the_local_reference() {
+    compare(true);
 }

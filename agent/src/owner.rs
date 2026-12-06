@@ -22,6 +22,12 @@ pub const ROUTE_AUTHORIZATION_SECONDS: f64 = 10.0;
 pub const ROUTE_CHECK_INTERVAL_SECONDS: f64 = 2.0;
 const ROUTE_DISCOVERY: [u16; 6] = [1, 3, 101, 10, 76, 77];
 
+/// Size of the bank's reply to the Long Command GET RESPONSE `command`: the procedure
+/// byte, the requested bytes (P3, where 0 means 256) and the status word.
+pub fn get_response_block(command: &[u8]) -> Option<usize> {
+    command.get(4).map(|&size| (if size == 0 { 256 } else { size as usize }) + 3)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Line,
@@ -260,8 +266,7 @@ impl Owner {
     /// Size of the bank's reply to a pending GHSFVT Long Command GET RESPONSE: the
     /// procedure byte, the requested bytes (P3, where 0 means 256) and the status word.
     pub fn get_response_size(&self) -> Option<usize> {
-        let pending = self.pending_get_response.as_deref().filter(|_| self.ghsfvt_long)?;
-        pending.get(4).map(|&size| (if size == 0 { 256 } else { size as usize }) + 3)
+        get_response_block(self.pending_get_response.as_deref().filter(|_| self.ghsfvt_long)?)
     }
 
     /// A bank state report arrived: the next card frame checks the route again.
