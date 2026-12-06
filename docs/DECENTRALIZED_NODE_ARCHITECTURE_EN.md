@@ -72,7 +72,25 @@ Connectivity follows reachability. Nodes with a public, stable address accept in
 
 NODE-20. **Transport constraint (binding on all legs).** All inter-node traffic runs over network paths the operator controls, as standard, openly identifiable encrypted transport. The design does not include, and this project does not build, traffic obfuscation, protocol mimicry (for example disguising the tunnel as ordinary web traffic) or any mechanism whose purpose is to defeat deep packet inspection on a third party's network. This is both a project boundary and a sound engineering choice: mimicry adds latency and failure modes that the T=0 relay in Section 5 cannot absorb.
 
-## 8. Migration phases (minimal change to current code)
+## 8. Site agent
+
+NODE-23. **Purpose.** A site may run a *site agent* instead of a full node. The agent is one compact process written in Rust, built as a single static binary for 64-bit and 32-bit ARM Linux (Raspberry Pi class hardware) and for x86-64. It has no portal, no API, no job engine and no PostgreSQL. It attaches local devices to Node Link. Its advantages are size, no database on removable storage, one binary without runtime dependencies and a small attack surface; throughput is not the reason. A full Python node on a Raspberry Pi 4 or 5 remains a valid alternative.
+
+NODE-24. **Owner end and device end.** Every cross-site route has exactly one *owner end*, which runs the route state machine (Section 4, NODE-11), and one or two *device ends*, which attach a device and forward its frames. Revision 0.2 places the owner end on the gateway node. A site agent is a device end; in its first version it never runs the route state machine. It has two placements:
+- **SIM site (card device end).** The agent runs the bank listener, optional PC/SC readers through pcsc-lite, and the card side of Node Link. This is exactly the SIM node role of Section 4, which already has no route state machine.
+- **Gateway site (line device end).** The GoIP's native SIM connection terminates on the agent over the LAN. The agent answers registration and keepalives locally and forwards line frames to the route owner over Node Link. The route owner is then a separate node with two legs: one to the line agent and one to the SIM side, local or remote. The wire rules are in `NODE_LINK_PROTOCOL_SPEC_EN.md` Section 13.
+
+NODE-25. **Latency of a gateway-site agent.** With an owner end that is separate from both device ends, a cross-site exchange crosses two WAN legs (line agent to owner, owner to SIM side), as in the current central deployment. The agent adds LAN termination: no inbound port and no PPTP at the gateway site, registration and keepalives answered locally, one outbound Node Link channel per site. It does not shorten the path. Place the owner node near the SIM side to keep the path close to one WAN leg. One WAN leg between two agents needs the owner role inside the gateway-site agent (NODE-28).
+
+NODE-26. **Outside the agent.** The route state machine (until NODE-28), SoftSIM (Ki/OPc and the rollback-protected SQN do not belong on removable storage in a physically exposed box), the authority role, the portal, API, jobs and policy, and SMS/USSD processing. In version 1 a gateway-site agent carries only the native SIM protocol; SMS, USSD and RADMIN keep their existing paths to a full node.
+
+NODE-27. **State and identity.** The agent keeps its node UUID and epoch in local files. It increments the epoch by writing a temporary file, calling fsync, renaming it over the old file and calling fsync on the directory, before it accepts or dials any channel (NL-19). Device keys and the authority's grant public keys are in configuration files that only the agent's user can read; the authority delivers them in phase 3, and they are provisioned manually before that. Apart from configuration changes, the agent writes to storage only at startup. It registers with the authority like any node, usually with reachability `nat`. It projects observations (slot inventory, identity reads, connection events) to the authority with provenance (NODE-17); a bounded memory queue holds them while the authority is unreachable, and the agent reports how many it dropped.
+
+NODE-28. **Owner role in a gateway-site agent (later).** Running the route state machine inside the gateway-site agent gives one WAN leg between two agents. It is a second implementation of the physical path of `NativeRelay`, whose behavior comes from bench evidence: GHSFVT Long Command, ATR hold, PPS, GET RESPONSE repeats and SMBT32 startup. It is allowed only after a differential trace harness exists. The harness replays recorded exchanges (timed inbound frames from the line and the bank) against the Python relay as the reference and against the agent; the outbound frames, close decisions and timer firings must match. Until then the owner end stays in Python.
+
+NODE-29. **Conformance.** The specifications define wire behavior; neither implementation does. Shared vectors are generated from `goipcore/node_link.py` (encoding, decoding, fencing outcomes, delivery tracking), taken from `tools/protocol_reference_v0_13` for the native SIM wire, and, for NODE-28, from the relay traces. The Python and Rust test suites both run them, and a change to either implementation requires both to pass. The agent lives in its own crate outside the Python packages; it does not change the portal stack of `AGENTS.md` item 2.
+
+## 9. Migration phases (minimal change to current code)
 
 NODE-21. The phases keep the running single-node install working at every step.
 
@@ -83,8 +101,9 @@ NODE-21. The phases keep the running single-node install working at every step.
 | 2 | Inter-node SIM tunnel service and listener (analogous to `remote_sim_listener.py`, node-to-node), frame-transparent per NODE-10, fenced per NODE-12, with reachability-based dialling and transit per the Node Link spec | Medium; new transport module and failure handling |
 | 3 | Authority federation API: node registration/heartbeat, catalogue projection, authoritative binding/lease/generation, policy and observation projection | Medium; control-plane surface and scopes |
 | 4 | Admission by measured path quality (NODE-14), degraded/refused states, cross-site recovery per NODE-15 | Medium; depends on real-path measurement |
+| 5 | Site agent (Rust) as a device end, needs the phase 2 channel: SIM site (bank listener, optional PC/SC, card side) and gateway site (line termination and forwarding to a separate owner), shared vectors (NODE-29). The owner role inside the agent only after the trace harness (NODE-28) | Medium; second implementation of the wire protocols |
 
-## 9. Acceptance scenarios
+## 10. Acceptance scenarios
 
 | ID | Scenario and expected outcome |
 |---|---|
@@ -97,7 +116,11 @@ NODE-21. The phases keep the running single-node install working at every step.
 | NODE-T07 | With the authority unreachable, a node keeps serving and recovering its existing local bindings but refuses to create or modify a cross-node binding. |
 | NODE-T08 | Observations projected to the authority keep source node, epoch, generation and received_at; an out-of-order or empty-keepalive projection neither rolls back state nor erases a confirmed value. |
 | NODE-T09 | No inter-node leg uses traffic obfuscation or DPI-evasion; all legs are standard mutually-authenticated encrypted transport over operator-controlled paths. |
+| NODE-T10 | The site agent and the Python implementation pass the same Node Link and native SIM wire vectors; a deliberately altered vector fails in both. |
+| NODE-T11 | A restarted site agent uses a higher epoch, writes to storage only at startup, and peers drop frames that carry its previous epoch. |
+| NODE-T12 | A SIM-site agent with a local bank produces the same envelopes as the Python card side for the same recorded exchange. |
+| NODE-T13 | A GoIP behind a gateway-site agent registers and keeps alive over the LAN with no inbound port at the site; its card exchanges cross the owner node; loss of the agent closes both legs without replaying unknown-outcome exchanges. |
 
-## 10. Boundaries
+## 11. Boundaries
 
 NODE-22. This document specifies topology, the inter-node relay mechanism, federation and the migration path. It does not fix the transport (Section 7), does not add voice/SIP/RTP, and does not claim hardware compatibility. Protocol evidence and limits remain in `NATIVE_SIM_PROTOCOL_SPEC_EN.md`, `SMS_WIRE_PROTOCOL_SPEC_EN.md`, `RADMIN_WIRE_PROTOCOL_SPEC_EN.md` and `COMPATIBILITY_AUDIT_EN.md`. The latency limit in Section 5 is physical and is not closed by any later revision.

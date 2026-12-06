@@ -18,7 +18,7 @@ NL-03. Magic separation. The outer envelope uses its own `NODE_LINK_MAGIC`, dist
 
 ## 2. Roles and trust model
 
-NL-04. **Route owner.** For a cross-site binding, the relay state machine (`NativeRelay` `Route`: reset tracking, GET RESPONSE repeat, PPS, ATR hold, timers, card diagnostics) runs on the **gateway node** — the node that owns the module/line. It is the route owner. The **SIM node** runs the card endpoint: the bank listener and admission, SIM identity observation, and — for `pcsc` and `softsim` sources — the card engine presented to the route as a bank-like endpoint. The SIM node forwards; it does not run a second copy of the route state machine.
+NL-04. **Route owner.** For a cross-site binding, the relay state machine (`NativeRelay` `Route`: reset tracking, GET RESPONSE repeat, PPS, ATR hold, timers, card diagnostics) runs on the **gateway node** in the default placement (NL-31) — the node that owns the module/line. It is the route owner. The **SIM node** runs the card endpoint: the bank listener and admission, SIM identity observation, and — for `pcsc` and `softsim` sources — the card engine presented to the route as a bank-like endpoint. The SIM node forwards; it does not run a second copy of the route state machine.
 
 NL-05. **Authority.** Exactly one node holds the authority role: it owns the binding ledger, assigns `route_id`, increments `generation`, and signs route grants (NL-17). The authority MUST be a public node (NL-08) so that every node can reach it. In a small fleet the authority is simply one of the site nodes; a dedicated authority host is optional. Nothing else in this spec depends on fleet size.
 
@@ -194,6 +194,22 @@ Channel loss never replays traffic: the route closes, and reuse requires a new g
 | NL-T13 | Revoking a binding at the authority reaches a NAT node as `CLOSE` over its existing channel. |
 | NL-T14 | No channel uses obfuscation or DPI-evasion; envelopes are identifiable by `NODE_LINK_MAGIC`; all legs are standard mutually-authenticated encrypted transport over operator-controlled paths. |
 
-## 13. Boundaries
+## 13. Owner end and device end
+
+NL-30. Every route has one **owner end**, which runs the route state machine, and **device ends**, which attach one device each and forward its frames. A *leg* connects the owner end to one device end, and each leg is one Node Link route with its own `route_id`, generation and grant. The direction bit keeps its device meaning: toward the line or toward the card. The rules that earlier sections state for the gateway node apply to the owner end, and the rules for the SIM node apply to any device end:
+- `OPEN`, `GRANT` and `CONTROL` travel from the owner end to a device end;
+- `OPEN_ACK` and `DELIVERED` travel from a device end to the owner end;
+- `FRAME` travels in both directions under the role rule of NL-14.
+
+NL-31. Placements:
+- **(a) Owner with the line** (default of revision 0.2): the gateway node is the owner end and holds the GoIP line locally; one leg goes to the card device end.
+- **(b) Separate owner:** a site agent next to the GoIP is the line device end (`DECENTRALIZED_NODE_ARCHITECTURE_EN.md` NODE-24). The owner node holds a line leg to that agent and a card leg to the SIM side, and joins them in one relay route with a peer session for each side. On the line leg, `CONTROL` carries the controls that the owner addresses to the GoIP (for example 90, 91, 40); the line device end rewrites the recipient to the GoIP's local wire id. `DELIVERED` from the line device end keeps the owner's `tcp_acknowledged` checks for the line valid, as NL-21 does for the card.
+- A route never has two owner ends. Moving the owner role into a gateway-site agent (one WAN leg between two agents) is architecture item NODE-28 and needs its trace harness first.
+
+NL-32. The phase 1 code (`goipcore/node_link.py`) implements placement (a): its LINE endpoint is the owner end. Placement (b) needs an owner flag on the route endpoint that is separate from the direction and a peer session that stands in for the line; this belongs to the site agent work (architecture phase 5).
+
+NL-33. **Conformance.** Every implementation of an owner end or a device end, including the Rust site agent, must pass the shared vectors of architecture item NODE-29. The vectors are generated from the reference implementation `goipcore/node_link.py`; the wire behavior is the one this specification states.
+
+## 14. Boundaries
 
 NL-29. This spec fixes the envelope, connectivity, transit, fencing, grants, delivery acknowledgement and lifecycle. It keeps the inner device protocol unchanged and leaves the concrete channel choice (mutual TLS or WireGuard) to deployment, under the constraint of `NODE-20`. The WAN latency limit in `DECENTRALIZED_NODE_ARCHITECTURE_EN.md` Section 5 is physical and is not closed by this protocol. Inner-frame grammar and limits remain defined in `NATIVE_SIM_PROTOCOL_SPEC_EN.md` and `goipcore/sim_transport.py`.
