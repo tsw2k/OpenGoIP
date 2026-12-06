@@ -280,8 +280,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 15277,
-      "sha256": "e04312a91ab7ffe7a52106fcae5bb92446ffa878fc18754e4bb88afb33ab9ddd"
+      "bytes": 21010,
+      "sha256": "43ba404c179b25fd58d9f58c56da0d8462bf18eba6d168c2e540a4fd007c7976"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -420,8 +420,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 22892,
-      "sha256": "ba89613c2adca0f735d877d45ebe63e9745bcc944e9cf8471def1d8d659c7178"
+      "bytes": 25251,
+      "sha256": "5fbb779c9c53146d2dc48832fd584cd9c66a13b9fee7e8a7be1209ef5b118b19"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
