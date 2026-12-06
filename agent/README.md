@@ -19,6 +19,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `plain_tcp` | `goipcontrol/remote_sim_listener.py` `PlainTcpPackets` | Plain TCP frame splitting by authenticated headers, ATR and Long Command layouts and receive gaps; header recovery |
 | `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
 | `listener` | `goipcontrol/remote_sim_listener.py` `SimConnections.handle` | Connection loop for `tcp` and `tcp_rc4`: idle and frame deadlines, rejection limit and header recovery, registration echo, SMBT32 slot enable, bank startup identities, hand-off to the route owner through `Relay` |
+| `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core for local routes (line and bank slot on this node): session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control` |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
@@ -26,7 +27,8 @@ outputs (frames to send, relay events, card trace entries, close or abort). Auth
 persistence fences and TCP delivery state come from an `owner::Oracle`; `link::OwnerLink`
 supplies the card leg's delivery state from `DELIVERED`. `plain_tcp` reads from a
 `Source`, a socket with read deadlines; `listener::Connection` serves one device connection
-over a `Source` and a `Sink`. Sockets and the accept loop, the UDP registration path and the
+over a `Source` and a `Sink`; `relay::Routes` joins those connections to owner cores
+when the authority opens a binding. Sockets and the accept loop, the UDP registration path and the
 channel (TLS or WireGuard) are not part of this revision.
 
 ## Conformance
@@ -55,6 +57,12 @@ cd agent && cargo test --locked
   virtual clock); admission of packets against a scripted credential table; device
   connections served by the unchanged `SimConnections.handle` with a recording route owner,
   as one ordered log of socket writes, owner calls and store writes.
+- `vectors/stack.json`: a line and a bank slot connection (and sometimes a second one of
+  each) served together by the unchanged `SimConnections.handle` and `NativeRelay` on the
+  virtual clock, with scripted authority answers and TCP acknowledgement; one ordered log
+  of socket writes and closes, relay events, card trace entries, route opens and closes,
+  and connection observations. The relay traces in both transports, hand-written route
+  cases and seeded mutations.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.

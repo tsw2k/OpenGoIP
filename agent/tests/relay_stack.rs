@@ -1,0 +1,716 @@
+//! Full-stack route vectors generated from `goipcontrol/remote_sim_listener.py` and
+//! `goipcontrol/native_sim_relay.py` (`tools/stack_vectors.py`): a line and a bank slot
+//! connection, each served by `listener::Connection` on its own thread, share one
+//! `relay::Routes`.
+//!
+//! The threads run one at a time on a virtual clock, as tasks of the reference's event
+//! loop do: a connection runs until its socket read must wait, then the scheduler moves
+//! the clock to the next arrival, read deadline or timer and hands the turn on.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+use opengoip_agent::admission::{Endpoint, Registry, Store};
+use opengoip_agent::listener::{self, Connection, Session, Sink, StartupIdentities};
+use opengoip_agent::owner::Check;
+use opengoip_agent::plain_tcp::{Input, Source};
+use opengoip_agent::relay::{Binding, Control, Port, Record, Routes};
+use opengoip_agent::transport::Transport;
+use opengoip_agent::wire::SignedFrame;
+use serde_json::{json, Value};
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(value: &Value) -> Vec<u8> {
+    let text = value.as_str().unwrap();
+    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect()
+}
+
+fn registry(document: &Value) -> Registry {
+    let endpoints = document["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| Endpoint {
+            generation: entry["generation"].as_str().unwrap().into(),
+            device_id: entry["device_id"].as_str().unwrap().into(),
+            ordinal: entry["ordinal"].as_u64().unwrap() as u32,
+            role: entry["role"].as_u64().unwrap() as u16,
+            wire_id: entry["wire_id"].as_u64().unwrap() as u32,
+            transport: Transport::parse(entry["transport"].as_str().unwrap()).unwrap(),
+            source_ip: entry["source_ip"].as_str().map(String::from),
+            credentials: entry["readable"].as_bool().unwrap().then(|| {
+                (
+                    entry["password"].as_str().unwrap().as_bytes().to_vec(),
+                    entry["cipher"].as_str().unwrap().as_bytes().to_vec(),
+                )
+            }),
+        })
+        .collect();
+    Registry { endpoints }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Ack {
+    #[default]
+    All,
+    Unknown,
+    Through(u64),
+}
+
+impl Ack {
+    fn parse(value: &Value) -> Ack {
+        match value {
+            Value::Null => Ack::Unknown,
+            Value::String(all) if all == "all" => Ack::All,
+            value => Ack::Through(value.as_u64().unwrap()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Wire {
+    name: String,
+    /// When the connection is accepted; its loop starts then.
+    start: f64,
+    started: bool,
+    ack: Ack,
+    arrivals: VecDeque<(f64, Option<Vec<u8>>)>,
+    buffer: Vec<u8>,
+    eof: bool,
+    closing: bool,
+    written: u64,
+    /// Blocked in a read, with its deadline.
+    waiting: Option<Option<f64>>,
+    timed_out: bool,
+    done: bool,
+}
+
+struct World {
+    now: f64,
+    /// The connection that runs; None while the scheduler decides.
+    turn: Option<usize>,
+    wires: Vec<Wire>,
+    log: Vec<Value>,
+}
+
+type Shared = Arc<(Mutex<World>, Condvar)>;
+
+fn lock(shared: &Shared) -> MutexGuard<'_, World> {
+    shared.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One side of a socket: the listener reads and writes it, the relay writes it as a `Port`.
+struct End {
+    shared: Shared,
+    index: usize,
+}
+
+impl Source for End {
+    fn now(&self) -> f64 {
+        lock(&self.shared).now
+    }
+
+    fn read(&mut self, max: usize, deadline: Option<f64>) -> Input {
+        let mut world = lock(&self.shared);
+        loop {
+            let wire = &mut world.wires[self.index];
+            if !wire.buffer.is_empty() {
+                let size = max.min(wire.buffer.len());
+                return Input::Data(wire.buffer.drain(..size).collect());
+            }
+            if wire.eof {
+                return Input::Eof;
+            }
+            if std::mem::take(&mut wire.timed_out) {
+                return Input::Timeout;
+            }
+            wire.waiting = Some(deadline);
+            world.turn = None;
+            self.shared.1.notify_all();
+            world = self.shared.1.wait_while(world, |world| world.turn != Some(self.index)).unwrap();
+            world.wires[self.index].waiting = None;
+        }
+    }
+}
+
+impl Sink for End {
+    fn write(&mut self, data: &[u8]) {
+        let mut world = lock(&self.shared);
+        let now = world.now;
+        let wire = &mut world.wires[self.index];
+        wire.written += data.len() as u64;
+        let name = wire.name.clone();
+        world.log.push(json!(["write", now, name, hex(data)]));
+    }
+
+    fn close(&mut self) {
+        let mut world = lock(&self.shared);
+        let now = world.now;
+        let wire = &mut world.wires[self.index];
+        let first = !wire.closing;
+        // The transport stops reading; bytes already received stay readable.
+        wire.closing = true;
+        wire.eof = true;
+        if first {
+            let name = wire.name.clone();
+            world.log.push(json!(["close", now, name]));
+        }
+    }
+
+    fn is_closing(&self) -> bool {
+        lock(&self.shared).wires[self.index].closing
+    }
+
+    fn buffered(&self) -> usize {
+        0
+    }
+}
+
+impl Port for End {
+    fn written(&self) -> u64 {
+        lock(&self.shared).wires[self.index].written
+    }
+
+    fn acknowledged(&self, end: u64) -> Option<bool> {
+        match lock(&self.shared).wires[self.index].ack {
+            Ack::All => Some(true),
+            Ack::Unknown => None,
+            Ack::Through(acked) => Some(acked >= end),
+        }
+    }
+}
+
+struct Oracle {
+    check: Check,
+    card_started: bool,
+    reset_saved: bool,
+    notify: bool,
+}
+
+impl Oracle {
+    fn set(&mut self, key: &str, value: &Value) {
+        match key {
+            "check" => {
+                self.check = match value.as_str() {
+                    Some("ready") => Check::Ready,
+                    Some("identity_pending") => Check::IdentityPending,
+                    None => Check::Revoked,
+                    Some(other) => panic!("unknown check {other}"),
+                }
+            }
+            "card_started" => self.card_started = value.as_bool().unwrap(),
+            "reset_saved" => self.reset_saved = value.as_bool().unwrap(),
+            "notify" => self.notify = value.as_bool().unwrap(),
+            other => panic!("unknown oracle key {other}"),
+        }
+    }
+}
+
+/// Scripted authority answers; records go to the shared log.
+struct Scripted {
+    oracle: Oracle,
+    shared: Shared,
+}
+
+impl Control for Scripted {
+    fn check(&mut self, _binding: &str) -> Check {
+        self.oracle.check
+    }
+
+    fn card_started(&mut self, _binding: &str) -> bool {
+        self.oracle.card_started
+    }
+
+    fn reset_saved(&mut self, _binding: &str) -> bool {
+        self.oracle.reset_saved
+    }
+
+    fn route_closed(&mut self, _binding: &str, notify_bank_loss: bool, idle_binding: bool) -> bool {
+        lock(&self.shared).log.push(json!(["closed", notify_bank_loss, idle_binding]));
+        notify_bank_loss && self.oracle.notify
+    }
+
+    fn record(&mut self, record: Record) {
+        let mut world = lock(&self.shared);
+        match record {
+            Record::Event { connection, role, wire_id, command, reason, result } => world.log.push(json!([
+                "event",
+                connection.trim_end_matches("-conn"),
+                command,
+                reason,
+                result,
+                role,
+                wire_id
+            ])),
+            Record::Trace { entry, .. } => world.log.push(json!([
+                "trace",
+                entry.direction,
+                entry.kind,
+                entry.size,
+                entry.code,
+                entry.wire.as_deref().map(hex)
+            ])),
+            Record::Closed { device_id, ordinal, observed, reason, .. } => {
+                for (observation, command) in observed {
+                    world.log.push(json!(["connection", "observed", device_id, ordinal, observation, command]));
+                }
+                world.log.push(json!(["connection", "closed", device_id, ordinal, reason, null]));
+            }
+        }
+    }
+}
+
+type Relay = Arc<Mutex<Routes<End, Scripted>>>;
+
+fn relay_lock(relay: &Relay) -> MutexGuard<'_, Routes<End, Scripted>> {
+    relay.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The relay as one connection loop sees it.
+struct Handle(Relay);
+
+impl listener::Relay for Handle {
+    fn expects_bank_atr(&self, session: Option<&Session>) -> bool {
+        relay_lock(&self.0).expects_bank_atr(session)
+    }
+
+    fn get_response_size(&self, session: Option<&Session>) -> Option<usize> {
+        relay_lock(&self.0).get_response_size(session)
+    }
+
+    fn physical_route(&self, session: &Session) -> bool {
+        relay_lock(&self.0).physical_route(session)
+    }
+
+    fn reset_authorization(&mut self, session: &Session, now: f64) {
+        relay_lock(&self.0).reset_authorization(session, now)
+    }
+
+    fn keepalive(&mut self, session: &mut Session, frame: &SignedFrame, sink: &mut dyn Sink, now: f64) -> bool {
+        relay_lock(&self.0).keepalive(session, frame, sink, now)
+    }
+
+    fn expire(&mut self, session: &Session, now: f64) {
+        relay_lock(&self.0).expire(session, now)
+    }
+
+    fn note(&mut self, session: &Session, command: Option<u16>, reason: &'static str) {
+        relay_lock(&self.0).note(session, command, reason)
+    }
+
+    fn register(&mut self, session: &mut Session, now: f64) {
+        relay_lock(&self.0).register(session, now)
+    }
+
+    fn control_event(&mut self, session: &Session, command: u16, reason: &'static str) {
+        relay_lock(&self.0).control_event(session, command, reason)
+    }
+
+    fn handle(&mut self, session: &mut Session, frame: &SignedFrame, sink: &mut dyn Sink, now: f64) {
+        relay_lock(&self.0).handle(session, frame, sink, now)
+    }
+
+    fn disconnect(&mut self, session: &Session, reason: &str, now: f64) {
+        relay_lock(&self.0).disconnect(session, reason, now)
+    }
+}
+
+#[derive(Default)]
+struct Credentials {
+    connections: BTreeMap<String, Option<String>>,
+    recent: BTreeSet<String>,
+}
+
+/// The listener's credential table, shared by both connections.
+struct Table {
+    credentials: Arc<Mutex<Credentials>>,
+    shared: Shared,
+}
+
+impl Table {
+    fn log(&self, entry: Value) {
+        lock(&self.shared).log.push(entry);
+    }
+}
+
+impl Store for Table {
+    fn current(&self, _generation: &str) -> bool {
+        true
+    }
+
+    fn tcp_connection(&self, generation: &str) -> Option<String> {
+        self.credentials.lock().unwrap().connections.get(generation).cloned().flatten()
+    }
+
+    fn recently_seen(&self, generation: &str) -> bool {
+        self.credentials.lock().unwrap().recent.contains(generation)
+    }
+
+    fn smbt32(&self, _device_id: &str) -> bool {
+        false
+    }
+
+    fn bank_record(
+        &mut self,
+        endpoint: &Endpoint,
+        frame: &SignedFrame,
+        _connection: Option<&str>,
+        _established: bool,
+    ) -> bool {
+        self.log(json!(["bank", endpoint.generation, frame.command]));
+        true
+    }
+
+    fn seen(&mut self, generation: &str, command: u16, connection: Option<&str>) {
+        self.log(json!(["seen", generation, command, connection]));
+        let mut credentials = self.credentials.lock().unwrap();
+        credentials.connections.insert(generation.to_string(), connection.map(String::from));
+        credentials.recent.insert(generation.to_string());
+    }
+
+    fn observe(
+        &mut self,
+        status: &'static str,
+        device_id: &str,
+        ordinal: u32,
+        reason: Option<&'static str>,
+        command: Option<u16>,
+    ) {
+        self.log(json!(["connection", status, device_id, ordinal, reason, command]));
+    }
+
+    fn save_imei(&mut self, endpoint: &Endpoint, value: &str) {
+        self.log(json!(["imei", endpoint.device_id, endpoint.ordinal, value]));
+    }
+
+    fn rejected(&mut self, reason: &'static str, wire_id: Option<u32>, role: Option<u16>, command: Option<u16>) {
+        self.log(json!(["rejected", reason, wire_id, role, command]));
+    }
+
+    fn startup_identities(&mut self, generation: &str, identities: &StartupIdentities) {
+        let keys: Vec<&str> = [
+            ("atr", identities.atr.is_some()),
+            ("iccid", identities.iccid.is_some()),
+            ("imsi", identities.imsi.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, present)| present.then_some(name))
+        .collect();
+        self.log(json!(["startup_identities", generation, keys]));
+    }
+}
+
+const DEVICES: [(&str, [u32; 2]); 2] = [("tcp", [101, 202]), ("tcp_rc4", [401, 501])];
+
+fn binding(mode: &str, config: &Value) -> Binding {
+    let wires = DEVICES.iter().find(|(name, _)| *name == mode).unwrap().1;
+    let flag = |key: &str| config[key].as_bool().unwrap();
+    Binding {
+        id: "binding-1".into(),
+        line_wire: wires[0],
+        bank_wire: wires[1],
+        ghsfvt_long: flag("ghsfvt_long"),
+        require_bank_atr: flag("require_bank_atr"),
+        restart_after_peer: flag("restart_after_peer"),
+        authorized: flag("authorized"),
+    }
+}
+
+fn serve(
+    shared: Shared,
+    relay: Relay,
+    registry: Arc<Registry>,
+    credentials: Arc<Mutex<Credentials>>,
+    index: usize,
+    mode: Transport,
+) {
+    {
+        let world = lock(&shared);
+        drop(shared.1.wait_while(world, |world| world.turn != Some(index)).unwrap());
+    }
+    let connection = format!("{}-conn", lock(&shared).wires[index].name);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let mut socket = End { shared: shared.clone(), index };
+        let mut store = Table { credentials, shared: shared.clone() };
+        let mut handle = Handle(relay.clone());
+        Connection {
+            registry: &registry,
+            store: &mut store,
+            relay: &mut handle,
+            mode,
+            source_ip: "192.0.2.20",
+            connection_id: &connection,
+        }
+        .serve(&mut socket);
+        relay_lock(&relay).release(&connection);
+    }));
+    let mut world = lock(&shared);
+    let now = world.now;
+    let name = world.wires[index].name.clone();
+    match outcome {
+        Ok(()) => world.log.push(json!(["end", now, name])),
+        Err(_) => world.log.push(json!(["panic", now, name])),
+    }
+    world.wires[index].done = true;
+    world.wires[index].waiting = None;
+    world.turn = None;
+    shared.1.notify_all();
+}
+
+enum Next {
+    Start(usize),
+    Run(usize),
+    Arrival(usize),
+    Deadline(usize),
+    Timer,
+}
+
+fn next(world: &World, timers: &VecDeque<(f64, String, Value)>) -> Option<(f64, Next)> {
+    // A connection whose socket has input or closed runs at the current time.
+    for (index, wire) in world.wires.iter().enumerate() {
+        if wire.waiting.is_some() && (!wire.buffer.is_empty() || wire.eof) {
+            return Some((world.now, Next::Run(index)));
+        }
+    }
+    let mut best: Option<(f64, Next)> = None;
+    let mut consider = |at: f64, next: Next| {
+        if best.as_ref().map_or(true, |(time, _)| at < *time) {
+            best = Some((at, next));
+        }
+    };
+    if let Some((at, _, _)) = timers.front() {
+        consider(*at, Next::Timer);
+    }
+    for (index, wire) in world.wires.iter().enumerate() {
+        if wire.done {
+            continue;
+        }
+        if !wire.started {
+            consider(wire.start, Next::Start(index));
+        }
+        if let Some((at, _)) = wire.arrivals.front() {
+            consider(*at, Next::Arrival(index));
+        }
+        if let Some(Some(deadline)) = wire.waiting {
+            // Received bytes win a tie with the read deadline.
+            if wire.arrivals.front().map_or(true, |(at, _)| deadline < *at) {
+                consider(deadline, Next::Deadline(index));
+            }
+        }
+    }
+    best
+}
+
+fn replay(registry: &Arc<Registry>, scenario: &Value) -> Vec<Value> {
+    let mode_name = scenario["mode"].as_str().unwrap();
+    let mode = Transport::parse(mode_name).unwrap();
+    let wires: Vec<Wire> = scenario["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let mut arrivals: VecDeque<(f64, Option<Vec<u8>>)> = item["chunks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|chunk| (chunk[0].as_f64().unwrap(), Some(unhex(&chunk[1]))))
+                .collect();
+            if let Some(at) = item["eof"].as_f64() {
+                let position = arrivals.iter().position(|(time, _)| *time > at).unwrap_or(arrivals.len());
+                arrivals.insert(position, (at, None));
+            }
+            Wire {
+                name: item["name"].as_str().unwrap().to_string(),
+                start: item["start"].as_f64().unwrap(),
+                arrivals,
+                ..Wire::default()
+            }
+        })
+        .collect();
+    let count = wires.len();
+    let names: Vec<String> = wires.iter().map(|wire| wire.name.clone()).collect();
+    let shared: Shared = Arc::new((Mutex::new(World { now: 0.0, turn: None, wires, log: Vec::new() }), Condvar::new()));
+    let mut oracle = Oracle { check: Check::Ready, card_started: true, reset_saved: true, notify: true };
+    for (key, value) in scenario["oracle"].as_object().unwrap() {
+        oracle.set(key, value);
+    }
+    let relay: Relay = Arc::new(Mutex::new(Routes::new(Scripted { oracle, shared: shared.clone() })));
+    for (index, name) in names.iter().enumerate() {
+        relay_lock(&relay).accept(&format!("{name}-conn"), End { shared: shared.clone(), index });
+    }
+    let mut timers: VecDeque<(f64, String, Value)> = scenario["timers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|timer| (timer[0].as_f64().unwrap(), timer[1].as_str().unwrap().to_string(), timer[2].clone()))
+        .collect();
+    let credentials = Arc::new(Mutex::new(Credentials::default()));
+    let threads: Vec<_> = (0..count)
+        .map(|index| {
+            let (shared, relay, registry, credentials) =
+                (shared.clone(), relay.clone(), registry.clone(), credentials.clone());
+            std::thread::spawn(move || serve(shared, relay, registry, credentials, index, mode))
+        })
+        .collect();
+    // The loops that start at time zero run first, in order.
+    for index in 0..count {
+        let mut world = lock(&shared);
+        if world.wires[index].start != 0.0 {
+            continue;
+        }
+        world.wires[index].started = true;
+        world.turn = Some(index);
+        shared.1.notify_all();
+        drop(shared.1.wait_while(world, |world| world.turn.is_some()).unwrap());
+    }
+    loop {
+        let mut world = shared.1.wait_while(lock(&shared), |world| world.turn.is_some()).unwrap();
+        if world.wires.iter().all(|wire| wire.done) {
+            break;
+        }
+        let Some((at, step)) = next(&world, &timers) else {
+            let now = world.now;
+            world.log.push(json!(["stalled", now]));
+            break;
+        };
+        world.now = at;
+        match step {
+            Next::Start(index) => {
+                world.wires[index].started = true;
+                world.turn = Some(index);
+            }
+            Next::Run(index) => world.turn = Some(index),
+            Next::Arrival(index) => {
+                let wire = &mut world.wires[index];
+                let (_, data) = wire.arrivals.pop_front().unwrap();
+                if !wire.eof {
+                    match data {
+                        Some(data) => wire.buffer.extend_from_slice(&data),
+                        None => wire.eof = true,
+                    }
+                }
+                if wire.waiting.is_some() {
+                    world.turn = Some(index);
+                }
+            }
+            Next::Deadline(index) => {
+                world.wires[index].timed_out = true;
+                world.turn = Some(index);
+            }
+            Next::Timer => {
+                let (_, kind, value) = timers.pop_front().unwrap();
+                drop(world);
+                let mut routes = relay_lock(&relay);
+                match kind.as_str() {
+                    "open" => {
+                        let opened = routes.open(&binding(mode_name, &value), at);
+                        drop(routes);
+                        lock(&shared).log.push(json!(["open", opened]));
+                    }
+                    "tick" => routes.tick(at),
+                    "ack" => {
+                        drop(routes);
+                        let mut world = lock(&shared);
+                        for (name, rule) in value.as_object().unwrap() {
+                            let wire = world.wires.iter_mut().find(|wire| &wire.name == name).unwrap();
+                            wire.ack = Ack::parse(rule);
+                        }
+                    }
+                    "oracle" => {
+                        for (key, rule) in value.as_object().unwrap() {
+                            routes.control.oracle.set(key, rule);
+                        }
+                    }
+                    other => panic!("unknown timer {other}"),
+                }
+                continue;
+            }
+        }
+        shared.1.notify_all();
+    }
+    if lock(&shared).wires.iter().any(|wire| !wire.done) {
+        // A stalled run: release the threads by closing their sockets.
+        let mut world = lock(&shared);
+        for wire in world.wires.iter_mut() {
+            wire.eof = true;
+        }
+        drop(world);
+        for index in 0..count {
+            let mut world = lock(&shared);
+            if !world.wires[index].done {
+                world.turn = Some(index);
+                shared.1.notify_all();
+                drop(shared.1.wait_while(world, |world| world.turn.is_some()).unwrap());
+            }
+        }
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let log = lock(&shared).log.clone();
+    log
+}
+
+const TIMED: [&str; 3] = ["write", "close", "end"];
+
+fn same(actual: &Value, expected: &Value) -> bool {
+    let (Some(actual), Some(expected)) = (actual.as_array(), expected.as_array()) else { return false };
+    let timed = TIMED.contains(&expected[0].as_str().unwrap_or(""));
+    actual.len() == expected.len()
+        && actual.iter().zip(expected).enumerate().all(|(index, (a, e))| {
+            if timed && index == 1 {
+                (a.as_f64().unwrap() - e.as_f64().unwrap()).abs() < 2e-6
+            } else {
+                a == e
+            }
+        })
+}
+
+#[test]
+fn routes_match_the_reference_stack() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/stack.json");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let registry = Arc::new(registry(&document));
+    let scenarios = document["scenarios"].as_array().unwrap();
+    let mut failures = Vec::new();
+    let only = std::env::var("STACK_SCENARIO").ok();
+    for scenario in scenarios {
+        if only.as_deref().is_some_and(|name| scenario["name"] != name) {
+            continue;
+        }
+        let actual = replay(&registry, scenario);
+        if only.is_some() {
+            for entry in &actual {
+                println!("{entry}");
+            }
+        }
+        let expected = scenario["expect"].as_array().unwrap();
+        let first = (0..expected.len().max(actual.len())).find(|&i| match (actual.get(i), expected.get(i)) {
+            (Some(a), Some(e)) => !same(a, e),
+            _ => true,
+        });
+        if let Some(step) = first {
+            failures.push(format!(
+                "{} ({}) entry {step}:\n  before   {}\n  expected {}\n  actual   {}",
+                scenario["name"],
+                scenario["mode"],
+                step.checked_sub(1).and_then(|i| expected.get(i)).unwrap_or(&Value::Null),
+                expected.get(step).unwrap_or(&Value::Null),
+                actual.get(step).unwrap_or(&Value::Null)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} scenarios differ:\n{}",
+        failures.len(),
+        scenarios.len(),
+        failures.join("\n")
+    );
+    assert!(only.is_some() || scenarios.len() >= 250);
+}

@@ -104,7 +104,7 @@ pub trait Relay {
     fn expire(&mut self, session: &Session, now: f64);
     /// A rejected frame that the connection survives.
     fn note(&mut self, session: &Session, command: Option<u16>, reason: &'static str);
-    fn register(&mut self, session: &mut Session);
+    fn register(&mut self, session: &mut Session, now: f64);
     fn control_event(&mut self, session: &Session, command: u16, reason: &'static str);
     fn handle(&mut self, session: &mut Session, frame: &SignedFrame, sink: &mut dyn Sink, now: f64);
     fn disconnect(&mut self, session: &Session, reason: &str, now: f64);
@@ -362,7 +362,7 @@ impl<St: Store, R: Relay> Connection<'_, St, R> {
                         idle_binding: None,
                     };
                     let item = relay_session.insert(created);
-                    self.relay.register(item);
+                    self.relay.register(item, socket.now());
                     if result.smbt32 {
                         let enable =
                             wire::control(result.identity.wire_id, SMBT32_SLOT_ENABLE, 0).expect("a valid control");
@@ -408,10 +408,12 @@ impl<St: Store, R: Relay> Connection<'_, St, R> {
     ) -> Step {
         let read = match plaintext.as_mut() {
             Some(reader) => {
+                let relay = &*self.relay;
+                let current = relay_session.as_ref();
                 let context = ReadContext {
                     established,
-                    expecting_bank_atr: self.relay.expects_bank_atr(relay_session.as_ref()),
-                    get_response_size: self.relay.get_response_size(relay_session.as_ref()),
+                    expecting_bank_atr: &|| relay.expects_bank_atr(current),
+                    get_response_size: &|| relay.get_response_size(current),
                     idle_deadline: deadline,
                 };
                 let registry = self.registry;

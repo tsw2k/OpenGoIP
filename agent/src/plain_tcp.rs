@@ -45,14 +45,16 @@ pub enum ReadError {
 
 pub type Result<T> = std::result::Result<T, ReadError>;
 
-/// The context of one `read`, supplied by the session and the route owner.
-#[derive(Debug, Clone, Copy)]
-pub struct ReadContext {
+/// The context of one `read`, supplied by the session and the route owner. The owner's
+/// answers are asked when a bank card frame's header arrived, since the other side of the
+/// route can change them while the read waits.
+#[derive(Clone, Copy)]
+pub struct ReadContext<'a> {
     pub established: bool,
     /// The owner still waits for the bank's ATR (`NativeRelay.expects_bank_atr`).
-    pub expecting_bank_atr: bool,
+    pub expecting_bank_atr: &'a dyn Fn() -> bool,
     /// Size of a pending Long Command GET RESPONSE block (`bank_get_response_size`).
-    pub get_response_size: Option<usize>,
+    pub get_response_size: &'a dyn Fn() -> Option<usize>,
     /// The caller's idle deadline.
     pub idle_deadline: f64,
 }
@@ -148,7 +150,7 @@ impl PlainTcpPackets {
         source: &mut S,
         session: Option<&Identity>,
         startup: &mut dyn FnMut(&[u8]) -> Option<Identity>,
-        context: ReadContext,
+        context: ReadContext<'_>,
     ) -> Result<Vec<u8>> {
         self.command = None;
         self.bad_header = None;
@@ -192,8 +194,8 @@ impl PlainTcpPackets {
             Some(77) => self.iccid_body(source, session.unwrap(), outer),
             Some(value) if value == 0 || MODULE_TEXT_REPORTS.contains(&value) => {
                 let bank = command == 0 && role == BANK;
-                let bank_atr = bank && (!context.established || context.expecting_bank_atr);
-                let read_size = if bank { context.get_response_size } else { None };
+                let bank_atr = bank && (!context.established || (context.expecting_bank_atr)());
+                let read_size = if bank { (context.get_response_size)() } else { None };
                 self.variable_body(source, session.unwrap(), command, bank_atr, read_size, outer)
             }
             _ => {

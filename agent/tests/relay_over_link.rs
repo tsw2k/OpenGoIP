@@ -120,7 +120,9 @@ impl Pair {
                     }
                     self.report();
                 }
-                LinkOutput::Owner(Output::Send(side, data)) => self.out.push(json!([side.name(), hex(&data)])),
+                LinkOutput::Owner(Output::Send(side, frames)) => {
+                    self.out.push(json!([side.name(), hex(&frames.concat())]))
+                }
                 LinkOutput::Owner(Output::Event { side, command, reason, result }) => {
                     self.events.push(json!([side.name(), command, reason, result]))
                 }

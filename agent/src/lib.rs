@@ -15,5 +15,6 @@ pub mod listener;
 pub mod node_link;
 pub mod owner;
 pub mod plain_tcp;
+pub mod relay;
 pub mod transport;
 pub mod wire;

@@ -184,3 +184,5 @@ Site agent device listener: the Rust agent ports the device transports (MD5 sign
 PostgreSQL suites on the lab VM for stages 16 to 19: 159 of 163 passed, including all Node Link schema and relay peer session tests; the 4 failures occur unchanged on the upstream base (PC/SC fixture CA rejected by Python 3.14, one `gsm_state` assertion in `test_sim_control`).
 
 Site agent listener connection loop: the Rust agent ports `SimConnections.handle` for `tcp` and `tcp_rc4`. The unchanged Python loop runs on the virtual clock with a recording route owner; 420 device connections give the same ordered log of socket writes, owner calls and store writes in both. [Stage 20 report](stage_reports/20_RESULT_EN.md)
+
+Site agent relay over the owner core: the Rust agent implements the listener's `Relay` for local routes, with the line and bank slot on one node. The unchanged Python listener and `NativeRelay` serve both connections on the virtual clock; 298 scenarios give the same ordered log of socket writes, relay events, trace entries, route closes and connection observations in both. [Stage 21 report](stage_reports/21_RESULT_EN.md)

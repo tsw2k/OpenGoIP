@@ -12,6 +12,10 @@ relay logic runs unchanged.
 Wire vectors (``agent/vectors/wire.json``) are decoding results of the reference
 ``SignedFrame``, ``ControlFrame`` and ``ATR`` parsers for valid and invalid input.
 
+Node Link, device listener and full-stack route vectors (``node_link.json``,
+``listener.json``, ``stack.json``) come from ``tools/node_link_vectors.py``,
+``tools/listener_vectors.py`` and ``tools/stack_vectors.py``.
+
     python tools/agent_vectors.py --write   regenerate agent/vectors
     python tools/agent_vectors.py --check   fail if the stored vectors differ
 
@@ -369,6 +373,11 @@ GAPS = (0.0, 0.05, 0.3, 1.0, 2.1, 5.2, 10.5, 36.0)
 
 
 def mutant(rng, bases, index):
+    return trim(mutate(rng, bases, index))
+
+
+def mutate(rng, bases, index):
+    """A random variant of a base scenario: steps removed, repeated and added, new timing."""
     base = rng.choice(bases)
     steps = [dict(step) for step in base['steps']]
     sequence = 50000 + index * 1000
@@ -409,8 +418,7 @@ def mutant(rng, bases, index):
     for key in ROUTE_KEYS:
         if rng.random() < 0.15:
             route[key] = not route.get(key, key in ('ghsfvt_long', 'authorized'))
-    scenario = {'name': f'fuzz_{index:03d}', 'route': route, 'steps': steps}
-    return trim(scenario)
+    return {'name': f'fuzz_{index:03d}', 'route': route, 'steps': steps}
 
 
 def trim(scenario):
@@ -501,15 +509,18 @@ def layout_ok(raw):
 
 
 def generate():
+    import stack_vectors  # imports this module
+
     bases = handwritten()
     return {'relay/handwritten.json': {'format': FORMAT, 'scenarios': bases},
             'relay/fuzz.json': {'format': FORMAT, 'seed': FUZZ_SEED, 'scenarios': fuzzed(bases)},
             'wire.json': wire_vectors(),
             'node_link.json': node_link_vectors.generate(),
-            'listener.json': listener_vectors.generate()}
+            'listener.json': listener_vectors.generate(),
+            'stack.json': stack_vectors.generate(bases)}
 
 
-COMPACT = {'node_link.json', 'listener.json'}
+COMPACT = {'node_link.json', 'listener.json', 'stack.json'}
 
 
 def render(document, name=None):

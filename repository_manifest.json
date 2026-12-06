@@ -80,8 +80,8 @@
     },
     {
       "path": "agent/README.md",
-      "bytes": 4650,
-      "sha256": "0b2b2d6d56b8821d81f728b54a26c8f19cdcbff26f435ddb0eef173f007b88aa"
+      "bytes": 5556,
+      "sha256": "4f986771d5e2f8ac7bc787abb96f2e194da1334154cf6ae057d397eda30241ea"
     },
     {
       "path": "agent/rustfmt.toml",
@@ -105,18 +105,18 @@
     },
     {
       "path": "agent/src/lib.rs",
-      "bytes": 705,
-      "sha256": "f19095757b4056c23dc4e1f7da98874ea07a736f31a652baeaa547ef8ec32cc2"
+      "bytes": 720,
+      "sha256": "a76186dc3fe37eb32e7e67cb27bc84c1b9e3aa739a33f1952e5fac4c4723f18f"
     },
     {
       "path": "agent/src/link.rs",
-      "bytes": 9159,
-      "sha256": "0de3a0c3098c23a6ea072171903558fa8d683c90e82200d49f41863fec6d2716"
+      "bytes": 9269,
+      "sha256": "df9dfcdf297c43683814570479a4507691374310401a20f9804fcaefbf5e4da1"
     },
     {
       "path": "agent/src/listener.rs",
-      "bytes": 22677,
-      "sha256": "641aab32299ef188574436ebacc79e3a93de22ce42078280e37eaea4d8f72400"
+      "bytes": 22765,
+      "sha256": "11f3a6e6d4fd673b562e4932105737de067bc54c31a63d67a2b280cdcd00b7a3"
     },
     {
       "path": "agent/src/node_link.rs",
@@ -125,13 +125,18 @@
     },
     {
       "path": "agent/src/owner.rs",
-      "bytes": 29953,
-      "sha256": "97a3245c6343b2c46783b3192c656cf3d764728cea77fda31e0e9c6fac490dd9"
+      "bytes": 34205,
+      "sha256": "78eebe3eb8ebfb726b635a6c38b4efd7d9c2735d8eaa012654398538ebee1b9d"
     },
     {
       "path": "agent/src/plain_tcp.rs",
-      "bytes": 15120,
-      "sha256": "2a740fc3cdb90918097573db8cf0d8238a360a2a1680cabb5abde1efb8b16ad8"
+      "bytes": 15312,
+      "sha256": "86e3486abd7d538f0521e2f5d9986375f7d9832157c018c9f4d7c615e892dfe9"
+    },
+    {
+      "path": "agent/src/relay.rs",
+      "bytes": 21969,
+      "sha256": "c51f5434c695b43ec716a0dc3c4d28969459addc9605009487c2fec2a1c2ce28"
     },
     {
       "path": "agent/src/transport.rs",
@@ -150,13 +155,13 @@
     },
     {
       "path": "agent/tests/listener_sessions.rs",
-      "bytes": 13050,
-      "sha256": "22bee7ee8b7c51a20a7d1b2fa57f89a9f19df08ac1155f5e703f2a6709e3803d"
+      "bytes": 13061,
+      "sha256": "0917c39616c981fc6081d17a1dd1f682869956c0d163a706dfad6133bdb13097"
     },
     {
       "path": "agent/tests/listener_vectors.rs",
-      "bytes": 17984,
-      "sha256": "425c7a8c70484b424371e6b9584e2e2ebe7d0d8bd3e08860f9645d7c4ac5ded8"
+      "bytes": 17992,
+      "sha256": "ed8ecda0cfb562d3d8026243b2b2f48dfdbbd131ab706135cfa3281c71088600"
     },
     {
       "path": "agent/tests/node_link_vectors.rs",
@@ -165,13 +170,18 @@
     },
     {
       "path": "agent/tests/relay_over_link.rs",
-      "bytes": 11896,
-      "sha256": "c4c65e1041663e96399877006118122e318373fa25444fe7df0003d9e9d65715"
+      "bytes": 11948,
+      "sha256": "f52f4880edfc05512138ea76cd6e4cc98c96d9b2bdab102cf9bab604010c0ed3"
+    },
+    {
+      "path": "agent/tests/relay_stack.rs",
+      "bytes": 24486,
+      "sha256": "26fac5bb36feb763eaa567ec7d15c5e2ded508e50b8c57475a800105d3b6acac"
     },
     {
       "path": "agent/tests/relay_vectors.rs",
-      "bytes": 7194,
-      "sha256": "5d7ce97bc91b916bfd2a796a8e2ea4d6bec448024f87f1cc6062e8e960f630f1"
+      "bytes": 7207,
+      "sha256": "ad84f255c63af70c15506a8fe2744b28f126e752c6eab9924e97af682b93afe7"
     },
     {
       "path": "agent/tests/wire_vectors.rs",
@@ -197,6 +207,11 @@
       "path": "agent/vectors/relay/handwritten.json",
       "bytes": 79639,
       "sha256": "a8fc6c3283a3be476ef9349fc6f0f56d845a53122a035cb09b1ecdf802659d43"
+    },
+    {
+      "path": "agent/vectors/stack.json",
+      "bytes": 1489808,
+      "sha256": "79b604f4de160272012aa35d01f8dcb75d2f463e6719612da6781c9b85173f93"
     },
     {
       "path": "agent/vectors/wire.json",
@@ -420,8 +435,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 22781,
-      "sha256": "a5a91ea6cb66ef97a16c1d08a2a059a7fabd58bd5ffe8cf3e80f1e39afbbfd7b"
+      "bytes": 22938,
+      "sha256": "d81aed66e1f17cea7553036f57a1760e4d78a3979a444d0d0f8c3239259b5a69"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -430,8 +445,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 30453,
-      "sha256": "c01c83b78cb942ba7316c97ba1ca34d3c0977bc1aad9999c2149ff49f0582aaf"
+      "bytes": 30879,
+      "sha256": "39aab431ff508781daaa37a72248da6e3579787a7815df3b3a0aa40a11a46262"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -510,8 +525,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 27223,
-      "sha256": "90ceb0e724fc770c82b89818584dfdb5360a46728f8d8b05961c835e4169bfa2"
+      "bytes": 27486,
+      "sha256": "d7582ff0da335d590a3a499ba9e9092c7a5868063bee532e19e3b4dffac6951e"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -897,6 +912,11 @@
       "path": "docs/stage_reports/20_RESULT_EN.md",
       "bytes": 4467,
       "sha256": "eac55ff0e77e0d7f23b0f7107306fb42448317291969b61f06b7f642611b36d1"
+    },
+    {
+      "path": "docs/stage_reports/21_RESULT_EN.md",
+      "bytes": 6803,
+      "sha256": "4083f518288262ea8fca9f1ddef199c4f197190daf34ebdc8ebfd5e31a1ad8f1"
     },
     {
       "path": "docs/summary_dashboard_references.json",
@@ -131275,8 +131295,8 @@
     },
     {
       "path": "tests/test_agent_vectors.py",
-      "bytes": 3596,
-      "sha256": "84abe7be71df11b5ea24785237ac0f197f590ab804b671672e144b37e85f895b"
+      "bytes": 5279,
+      "sha256": "c4d3749de21db794025daa41daf930c4d6aea0335e1575c179b978871d6f247d"
     },
     {
       "path": "tests/test_card_transport.py",
@@ -131450,8 +131470,8 @@
     },
     {
       "path": "tools/agent_vectors.py",
-      "bytes": 23926,
-      "sha256": "61f02e7a6f5860f3e0db31f0bc4c11d2dad530c989cc26d3367b700271233a9d"
+      "bytes": 24403,
+      "sha256": "21c7077e318c713324af54251ec0437e9677787c2ac30520aa58bc5f60300914"
     },
     {
       "path": "tools/audit_compatibility.py",
@@ -131612,6 +131632,11 @@
       "path": "tools/smoke_english_ui.mjs",
       "bytes": 17354,
       "sha256": "333ccaed5c4d38e1a1b9c1c726755a53472628da34d3c14792227ce2041dc56a"
+    },
+    {
+      "path": "tools/stack_vectors.py",
+      "bytes": 24305,
+      "sha256": "ffaaf925de667221372fd00a34ec653c675a9a1d2a186bb811f7d6e3ce2b9531"
     },
     {
       "path": "tools/test_noc_browser.mjs",

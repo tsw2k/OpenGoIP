@@ -119,13 +119,15 @@ impl OwnerLink {
         let mut result = Vec::with_capacity(outputs.len());
         for output in outputs {
             match output {
-                Output::Send(Side::Bank, data) => match self.card.send(&[&data]) {
-                    Ok(envelopes) => result.extend(envelopes.into_iter().map(LinkOutput::Envelope)),
-                    Err(err) => {
-                        self.owner.connection_lost(Side::Bank);
-                        result.push(LinkOutput::LegClosed(Reason::Error(err.code)));
+                Output::Send(Side::Bank, frames) => {
+                    match self.card.send(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>()) {
+                        Ok(envelopes) => result.extend(envelopes.into_iter().map(LinkOutput::Envelope)),
+                        Err(err) => {
+                            self.owner.connection_lost(Side::Bank);
+                            result.push(LinkOutput::LegClosed(Reason::Error(err.code)));
+                        }
                     }
-                },
+                }
                 Output::Closed { .. } | Output::Aborted { .. } => {
                     let reason = if matches!(output, Output::Closed { .. }) {
                         close_reason::NORMAL

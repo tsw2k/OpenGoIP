@@ -202,3 +202,5 @@ Stage 18 added the agent's Node Link endpoint and the owner-to-card link, checke
 Stage 19 added the agent's device transports, plain TCP reader and admission, checked against vectors from the Python listener. The agent still has no listener connection loop, sockets or channel, and no hardware or WAN test is claimed.
 
 Stage 20 added the agent's listener connection loop, checked against the Python listener. The agent still has no sockets, UDP path or channel, and no hardware or WAN test is claimed.
+
+Stage 21 added the agent's relay over the owner core for local routes, checked end to end against the Python listener and relay. Remote placement through Node Link, sockets, the UDP path and the channel are still pending, and no hardware or WAN test is claimed.

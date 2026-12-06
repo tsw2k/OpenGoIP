@@ -224,8 +224,8 @@ fn replay_plain(registry: &Registry, scenario: &Value) -> (Vec<Value>, String) {
         let idle_deadline = source.now + context["idle"].as_f64().unwrap();
         let read = ReadContext {
             established: context["established"].as_bool().unwrap(),
-            expecting_bank_atr: context["bank_atr"].as_bool().unwrap(),
-            get_response_size: context["read_size"].as_u64().map(|size| size as usize),
+            expecting_bank_atr: &|| context["bank_atr"].as_bool().unwrap(),
+            get_response_size: &|| context["read_size"].as_u64().map(|size| size as usize),
             idle_deadline,
         };
         let mut startup = |header: &[u8]| registry.plain_startup_identity(SOURCE, header);

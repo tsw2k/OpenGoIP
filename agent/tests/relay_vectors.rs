@@ -83,7 +83,7 @@ fn render(outputs: Vec<Output>) -> Value {
     let mut result = Map::new();
     for output in outputs {
         match output {
-            Output::Send(side, data) => sent.push(json!([side.name(), hex(&data)])),
+            Output::Send(side, frames) => sent.push(json!([side.name(), hex(&frames.concat())])),
             Output::Event { side, command, reason, result } => {
                 events.push(json!([side.name(), command, reason, result]))
             }

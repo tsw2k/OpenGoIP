@@ -61,13 +61,19 @@ pub trait Oracle {
     fn reset_saved(&mut self) -> bool;
     /// Close the route record; true when the line should hear about the loss.
     fn route_closed(&mut self, notify_bank_loss: bool, idle_binding: bool) -> bool;
+    /// Outputs produced before the route record closes; returns those still to be returned.
+    /// A caller that records events as the authority does may take the leading ones here.
+    fn before_close(&mut self, outputs: Vec<Output>) -> Vec<Output> {
+        outputs
+    }
     /// Has the side acknowledged its byte stream up to `end`? None when unknown.
     fn acknowledged(&mut self, side: Side, end: u64) -> Option<bool>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
-    Send(Side, Vec<u8>),
+    /// Frames for one write to `side`, in order.
+    Send(Side, Vec<Vec<u8>>),
     Event {
         side: Side,
         command: u16,
@@ -246,6 +252,86 @@ impl Owner {
         std::mem::take(&mut self.card_reported)
     }
 
+    /// Has the bank answered the reset? Until then its card data starts with an ATR.
+    pub fn bank_data(&self) -> bool {
+        self.bank_data
+    }
+
+    /// Size of the bank's reply to a pending GHSFVT Long Command GET RESPONSE: the
+    /// procedure byte, the requested bytes (P3, where 0 means 256) and the status word.
+    pub fn get_response_size(&self) -> Option<usize> {
+        let pending = self.pending_get_response.as_deref().filter(|_| self.ghsfvt_long)?;
+        pending.get(4).map(|&size| (if size == 0 { 256 } else { size as usize }) + 3)
+    }
+
+    /// A bank state report arrived: the next card frame checks the route again.
+    pub fn reset_authorization(&mut self, now: f64) {
+        self.authorized_until = -now;
+    }
+
+    /// Has a reset reached the bank slot on its current connection? It outlives the route.
+    pub fn bank_reset_dispatched(&self) -> bool {
+        self.bank.bank_reset_dispatched
+    }
+
+    /// The bank connection already carried a reset for an earlier route.
+    pub fn set_bank_reset_dispatched(&mut self) {
+        self.bank.bank_reset_dispatched = true;
+    }
+
+    /// Offsets of unacknowledged bank writes the route still tracks, in its own byte count.
+    pub fn tracked_bank_ends(&self) -> [Option<u64>; 3] {
+        [self.bank_reset_end, self.bank_card_end, self.bank_card_repeat_end]
+    }
+
+    /// Read the bank's TCP acknowledgement of the tracked writes, as before an abort
+    /// (`observe_pending_delivery`): reset, card command and repeated card command.
+    pub fn observe_delivery<O: Oracle>(&mut self, oracle: &mut O) -> [Option<bool>; 3] {
+        self.observe_bank_delivery(oracle);
+        [self.bank.reset_acknowledged, self.bank.card_acknowledged, self.bank.card_repeat_acknowledged]
+    }
+
+    /// A frame that is not answered as a keepalive, even A1 (a bank registering again).
+    pub fn handle_frame<O: Oracle>(
+        &mut self,
+        side: Side,
+        frame: &SignedFrame,
+        now: f64,
+        oracle: &mut O,
+    ) -> Vec<Output> {
+        let mut step = Step { now, oracle, out: Vec::new() };
+        self.handle(&mut step, side, frame);
+        self.finish(step)
+    }
+
+    /// Close the route because `side` disconnected or was replaced (`close_route`); a lost
+    /// bank asks the authority whether the line hears about it.
+    pub fn close_route<O: Oracle>(
+        &mut self,
+        side: Side,
+        notify_bank_loss: bool,
+        now: f64,
+        oracle: &mut O,
+    ) -> Vec<Output> {
+        let mut step = Step { now, oracle, out: Vec::new() };
+        self.close(&mut step, side, None, notify_bank_loss);
+        self.finish(step)
+    }
+
+    /// The silence and revocation half of `tick` (`expire_routes`).
+    pub fn expire_route<O: Oracle>(&mut self, now: f64, oracle: &mut O) -> Vec<Output> {
+        let mut step = Step { now, oracle, out: Vec::new() };
+        self.expire(&mut step);
+        self.finish(step)
+    }
+
+    /// The authorization half of `tick` (`refresh_route_authorizations`).
+    pub fn refresh_route<O: Oracle>(&mut self, now: f64, oracle: &mut O) -> Vec<Output> {
+        let mut step = Step { now, oracle, out: Vec::new() };
+        self.refresh_authorization(&mut step);
+        self.finish(step)
+    }
+
     fn endpoint(&mut self, side: Side) -> &mut Endpoint {
         match side {
             Side::Line => &mut self.line,
@@ -261,9 +347,13 @@ impl Owner {
     }
 
     fn finish<O: Oracle>(&mut self, step: Step<'_, O>) -> Vec<Output> {
-        let mut out = step.out;
-        out.extend(self.trace.entries.drain(..).map(Output::Trace));
-        out
+        debug_assert!(self.trace.entries.is_empty());
+        step.out
+    }
+
+    /// Card trace entries take their place among the outputs as they are written.
+    fn traced<O: Oracle>(&mut self, step: &mut Step<'_, O>) {
+        step.out.extend(self.trace.entries.drain(..).map(Output::Trace));
     }
 
     /// A frame from the line (role MODULE) or the bank (role BANK), already authenticated.
@@ -291,9 +381,8 @@ impl Owner {
             endpoint.closing = true;
             return false;
         }
-        let data = frames.concat();
-        endpoint.bytes_written += data.len() as u64;
-        step.out.push(Output::Send(side, data));
+        endpoint.bytes_written += frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
+        step.out.push(Output::Send(side, frames.iter().map(|frame| frame.to_vec()).collect()));
         true
     }
 
@@ -335,7 +424,7 @@ impl Owner {
         }
         if self.open {
             if side == Side::Bank && frame.command == 11 {
-                self.close(step, side, Some(frame));
+                self.close(step, side, Some(frame), false);
                 return;
             }
             if side == Side::Bank && self.bank_wait_since.is_some() {
@@ -362,7 +451,7 @@ impl Owner {
                 return;
             }
             if state == Check::Revoked {
-                self.close(step, side, None);
+                self.close(step, side, None, false);
             }
         }
         if !self.open {
@@ -388,7 +477,7 @@ impl Owner {
                 return;
             }
             if !self.restart_after_peer && !self.relay_to(step, Side::Line, frame) {
-                self.close(step, side, None);
+                self.close(step, side, None, false);
             }
         }
     }
@@ -471,7 +560,7 @@ impl Owner {
                 if self.send(step, Side::Line, &[&cached.reply]) {
                     step.event(side, 0, "card_get_response_cached_relay", "observed");
                 } else {
-                    self.close(step, side, None);
+                    self.close(step, side, None, false);
                 }
                 return;
             }
@@ -492,7 +581,7 @@ impl Owner {
         }
         let other = side.other();
         if !self.relay_to(step, other, frame) {
-            self.close(step, side, None);
+            self.close(step, side, None, false);
             return;
         }
         let mut response_kind = None;
@@ -500,6 +589,7 @@ impl Owner {
             if side == Side::Line {
                 let repeated_pps = self.trace.phase == crate::card_trace::Phase::Pps && frame.payload == DEFAULT_PPS;
                 self.trace.command(&frame.payload);
+                self.traced(step);
                 self.bank_card_pending = true;
                 if repeated_pps {
                     self.bank_card_repeat_end = Some(self.bank.bytes_written);
@@ -520,6 +610,7 @@ impl Owner {
             } else {
                 self.get_response_repeat_after = None;
                 let kind = self.trace.response(&frame.payload);
+                self.traced(step);
                 response_kind = Some(kind);
                 if self.trace.phase != crate::card_trace::Phase::Read {
                     if kind == Response::Status && self.pending_get_response.is_some() && self.trace.show_response {
@@ -624,6 +715,7 @@ impl Owner {
             self.bank_wait_since = Some(step.now);
         }
         self.trace.reset();
+        self.traced(step);
         let reason = if repeated { "card_reset_repeat_relay" } else { "card_reset_relay" };
         step.event(side, 50, reason, "observed");
     }
@@ -644,12 +736,13 @@ impl Owner {
             }
         }
         if !self.relay_to(step, Side::Bank, frame) {
-            self.close(step, side, None);
+            self.close(step, side, None, false);
             return;
         }
         self.get_response_repeat_after = None;
         self.bank_card_repeat_end = Some(self.bank.bytes_written);
         self.trace.add("to_card", "repeat", frame.payload.len(), Some(hex_bytes(&frame.payload)), None);
+        self.traced(step);
         step.event(side, 0, "card_get_response_repeat_relay", "observed");
     }
 
@@ -667,6 +760,7 @@ impl Owner {
         self.bank_reset_since = None;
         self.bank_reset_end = None;
         self.trace.atr(&frame.payload, self.ghsfvt_long);
+        self.traced(step);
         if !self.peer_pending {
             self.bank_wait_since = None;
         }
@@ -683,7 +777,7 @@ impl Owner {
         }
         let parts: Vec<&[u8]> = controls.iter().map(Vec::as_slice).collect();
         if !self.send(step, Side::Line, &parts) {
-            self.close(step, side, None);
+            self.close(step, side, None, false);
             return;
         }
         step.event(side, frame.command, "peer_type_relay", "observed");
@@ -692,7 +786,7 @@ impl Owner {
         }
     }
 
-    fn close<O: Oracle>(&mut self, step: &mut Step<'_, O>, side: Side, removal: Option<&SignedFrame>) {
+    fn close<O: Oracle>(&mut self, step: &mut Step<'_, O>, side: Side, removal: Option<&SignedFrame>, notify: bool) {
         if !self.open {
             return;
         }
@@ -710,8 +804,10 @@ impl Owner {
             self.bank.idle_binding = true;
         }
         self.open = false;
-        let notify_bank_loss = removal.is_some();
+        let notify_bank_loss = notify || removal.is_some();
         let idle_binding = self.bank.idle_binding;
+        let pending = std::mem::take(&mut step.out);
+        step.out = step.oracle.before_close(pending);
         step.out.push(Output::Closed { notify_bank_loss, idle_binding });
         if !step.oracle.route_closed(notify_bank_loss, idle_binding) {
             return;
@@ -734,7 +830,7 @@ impl Owner {
             return;
         }
         if self.revoked {
-            self.close(step, Side::Line, None);
+            self.close(step, Side::Line, None, false);
             return;
         }
         let reset_since = self.bank_reset_since;
@@ -748,15 +844,19 @@ impl Owner {
         }
     }
 
-    fn abort_bank<O: Oracle>(&mut self, step: &mut Step<'_, O>) {
+    fn observe_bank_delivery<O: Oracle>(&mut self, oracle: &mut O) {
         if let Some(end) = self.bank_reset_end {
-            self.bank.reset_acknowledged = step.oracle.acknowledged(Side::Bank, end);
+            self.bank.reset_acknowledged = oracle.acknowledged(Side::Bank, end);
         } else if let Some(end) = self.bank_card_end {
-            self.bank.card_acknowledged = step.oracle.acknowledged(Side::Bank, end);
+            self.bank.card_acknowledged = oracle.acknowledged(Side::Bank, end);
             if let Some(end) = self.bank_card_repeat_end {
-                self.bank.card_repeat_acknowledged = step.oracle.acknowledged(Side::Bank, end);
+                self.bank.card_repeat_acknowledged = oracle.acknowledged(Side::Bank, end);
             }
         }
+    }
+
+    fn abort_bank<O: Oracle>(&mut self, step: &mut Step<'_, O>) {
+        self.observe_bank_delivery(step.oracle);
         // Unacknowledged data is discarded, not retransmitted after the route expired.
         self.bank.closing = true;
         step.out.push(Output::Aborted {

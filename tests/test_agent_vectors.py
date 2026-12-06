@@ -67,6 +67,27 @@ class AgentVectorTests(unittest.TestCase):
         self.assertTrue(any('rejected' not in result and result['reply'] for result in results))
         self.assertGreaterEqual(len({result.get('rejected') for result in results}), 12)
 
+    def test_stack_vectors_cover_route_outcomes(self):
+        document = json.loads((agent_vectors.VECTORS / 'stack.json').read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(document['scenarios']), 250)
+        self.assertEqual({item['mode'] for item in document['scenarios']}, {'tcp', 'tcp_rc4'})
+        entries = [entry for item in document['scenarios'] for entry in item['expect']]
+        self.assertEqual({tuple(entry[1:]) for entry in entries if entry[0] == 'closed'},
+                         {(False, False), (False, True), (True, False)})
+        self.assertEqual({entry[1] for entry in entries if entry[0] == 'open'}, {True, False})
+        closed = {entry[4] for entry in entries if entry[:2] == ['connection', 'closed']}
+        self.assertLessEqual({'bank_slot_reset_timeout', 'bank_slot_response_timeout', 'bank_slot_idle_timeout',
+                              'bank_slot_frame_rejected', 'gateway_sim_disconnected'}, closed)
+        observed = {entry[4] for entry in entries if entry[:2] == ['connection', 'observed']}
+        for kind in ('bank_card_tcp', 'bank_card_repeat_tcp'):
+            self.assertLessEqual({kind + '_acked', kind + '_unacked'}, observed)
+        reasons = {entry[3] for entry in entries if entry[0] == 'event'}
+        self.assertLessEqual({'bank_binding_lost_sent', 'bank_identity_refresh', 'startup_atr_observed',
+                              'route_attach_requested', 'modem_restart_after_peer_type'}, reasons)
+        names = {item['name'] for item in document['scenarios']}
+        for name in ('line_reconnects_tcp', 'bank_reconnects_tcp_rc4', 'route_reopens_after_revocation'):
+            self.assertIn(name, names)
+
 
 if __name__ == '__main__':
     unittest.main()

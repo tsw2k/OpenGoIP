@@ -250,7 +250,7 @@ impl Relay for StubRelay {
         self.log.borrow_mut().push(json!(["note", command, reason, "rejected"]));
     }
 
-    fn register(&mut self, session: &mut Session) {
+    fn register(&mut self, session: &mut Session, _now: f64) {
         self.registered = true;
         session.idle_binding = Some("binding".into());
         self.log.borrow_mut().push(json!([
