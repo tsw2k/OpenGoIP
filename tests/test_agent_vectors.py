@@ -26,7 +26,7 @@ class AgentVectorTests(unittest.TestCase):
         for name, document in agent_vectors.generate().items():
             with self.subTest(name=name):
                 stored = (agent_vectors.VECTORS / name).read_text(encoding='utf-8')
-                self.assertEqual(stored, agent_vectors.render(document),
+                self.assertEqual(stored, agent_vectors.render(document, name),
                                  'Run python tools/agent_vectors.py --write and cargo test in agent')
 
     def test_relay_traces_follow_relay_timers(self):

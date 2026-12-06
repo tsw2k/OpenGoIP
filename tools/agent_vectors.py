@@ -29,12 +29,14 @@ import sys
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for path in (ROOT, ROOT / 'tools'):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from goipcontrol import card_diagnostics, native_sim_relay as relay  # noqa: E402
 from goipcore import sim_transport as wire  # noqa: E402
 from goipcore.card_transport import ATR  # noqa: E402
+import node_link_vectors  # noqa: E402
 
 
 FORMAT = 1
@@ -501,10 +503,16 @@ def generate():
     bases = handwritten()
     return {'relay/handwritten.json': {'format': FORMAT, 'scenarios': bases},
             'relay/fuzz.json': {'format': FORMAT, 'seed': FUZZ_SEED, 'scenarios': fuzzed(bases)},
-            'wire.json': wire_vectors()}
+            'wire.json': wire_vectors(),
+            'node_link.json': node_link_vectors.generate()}
 
 
-def render(document):
+COMPACT = {'node_link.json'}
+
+
+def render(document, name=None):
+    if name in COMPACT:
+        return json.dumps(document, sort_keys=True, separators=(',', ':')) + '\n'
     return json.dumps(document, indent=1, sort_keys=True) + '\n'
 
 
@@ -518,11 +526,11 @@ def main(argv=None):
     if args.write:
         for name, document in documents.items():
             (VECTORS / name).parent.mkdir(parents=True, exist_ok=True)
-            (VECTORS / name).write_text(render(document), encoding='utf-8')
+            (VECTORS / name).write_text(render(document, name), encoding='utf-8')
         print(f'Wrote {", ".join(documents)} to {VECTORS}')
         return 0
     stale = [name for name, document in documents.items()
-             if not (VECTORS / name).is_file() or (VECTORS / name).read_text(encoding='utf-8') != render(document)]
+             if not (VECTORS / name).is_file() or (VECTORS / name).read_text(encoding='utf-8') != render(document, name)]
     if stale:
         print('Agent vectors differ from the Python reference: ' + ', '.join(stale), file=sys.stderr)
         return 1

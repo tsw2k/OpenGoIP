@@ -8,5 +8,7 @@
 
 pub mod atr;
 pub mod card_trace;
+pub mod link;
+pub mod node_link;
 pub mod owner;
 pub mod wire;

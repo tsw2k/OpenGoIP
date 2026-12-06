@@ -125,6 +125,7 @@ fn replay(scenario: &Value) -> Vec<Value> {
         require_bank_atr: flag("require_bank_atr", false),
         restart_after_peer: flag("restart_after_peer", false),
         authorized_until: if flag("authorized", true) { START + 10.0 } else { 0.0 },
+        remote_bank: false,
     };
     let mut oracle =
         Scripted { check: Check::Ready, card_started: true, reset_saved: true, notify: true, ack: Ack::All };

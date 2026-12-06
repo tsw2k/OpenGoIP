@@ -211,6 +211,8 @@ NL-32. The phase 1 code (`goipcore/node_link.py`) implements placement (a): its 
 
 NL-33. **Conformance.** Every implementation of an owner end or a device end, including the Rust site agent, must pass the shared vectors of architecture item NODE-29. The vectors are generated from the reference implementation `goipcore/node_link.py`; the wire behavior is the one this specification states.
 
+NL-34. **Bank keepalives on a remote card leg.** A keepalive (command 1) from the bank is answered by the card device end, locally, with the same frame, as the relay answers a local bank. The card device end then forwards the keepalive as a `FRAME`, so the owner end still sees the bank alive and keeps its response wait running (`bank_wait_since`). The owner end does not answer a forwarded keepalive: its reply would be a bank-role frame toward the card, which NL-14 forbids, and its bytes would shift the inner-byte offsets that `DELIVERED` acknowledges. The Rust site agent implements this rule (`agent/src/link.rs`); the Python channel service of phase 2 must follow it for `RelayPeerSession`.
+
 ## 14. Boundaries
 
 NL-29. This spec fixes the envelope, connectivity, transit, fencing, grants, delivery acknowledgement and lifecycle. It keeps the inner device protocol unchanged and leaves the concrete channel choice (mutual TLS or WireGuard) to deployment, under the constraint of `NODE-20`. The WAN latency limit in `DECENTRALIZED_NODE_ARCHITECTURE_EN.md` Section 5 is physical and is not closed by this protocol. Inner-frame grammar and limits remain defined in `NATIVE_SIM_PROTOCOL_SPEC_EN.md` and `goipcore/sim_transport.py`.

@@ -96,6 +96,8 @@ pub struct Config {
     pub require_bank_atr: bool,
     pub restart_after_peer: bool,
     pub authorized_until: f64,
+    /// The bank is behind a Node Link card device end, which answers its keepalives (NL-34).
+    pub remote_bank: bool,
 }
 
 /// A GET RESPONSE that completed: request payload and sequence, relayed reply, expiry.
@@ -145,6 +147,7 @@ pub struct Owner {
     line: Endpoint,
     bank: Endpoint,
     open: bool,
+    remote_bank: bool,
     ghsfvt_long: bool,
     reset_sent: bool,
     bank_data: bool,
@@ -191,6 +194,7 @@ impl Owner {
             line: Endpoint::new(config.line_wire, now),
             bank: Endpoint::new(config.bank_wire, now),
             open: true,
+            remote_bank: config.remote_bank,
             ghsfvt_long: config.ghsfvt_long,
             reset_sent: false,
             bank_data: false,
@@ -225,8 +229,17 @@ impl Owner {
         self.open && !self.line.closing && !self.bank.closing
     }
 
+    pub fn remote_bank(&self) -> bool {
+        self.remote_bank
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The connection to `side` closed (Python: the session writer closed).
+    pub fn connection_lost(&mut self, side: Side) {
+        self.endpoint(side).closing = true;
     }
 
     pub fn card_reported(&mut self) -> bool {
@@ -293,7 +306,9 @@ impl Owner {
         if self.endpoint(side).closing {
             return;
         }
-        if self.send(step, side, &[&frame.encode()]) {
+        // A remote bank's keepalive was answered at the card device end; only its liveness counts here.
+        let answered = side == Side::Bank && self.remote_bank;
+        if answered || self.send(step, side, &[&frame.encode()]) {
             self.endpoint(side).last_received_at = step.now;
             if self.open && side == Side::Bank && self.bank_wait_since.is_some() {
                 self.bank_wait_since = Some(step.now);
