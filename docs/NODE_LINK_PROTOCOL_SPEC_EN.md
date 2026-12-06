@@ -52,12 +52,12 @@ struct NodeLinkHeader {       // little-endian, 32 bytes
     u32 magic;                // NODE_LINK_MAGIC
     u8  version;              // this spec = 1
     u8  type;                 // EnvelopeType (NL-13)
-    u8  flags;                // bit0 direction: 0 = toward line (gateway), 1 = toward card (SIM)
+    u8  flags;                // bit0 direction: 0 = toward line (gateway), 1 = toward card (SIM); other bits zero
     u8  hops;                 // 0 at the origin; a transit node increments; receiver rejects > 1
     u64 route_id;             // authority-assigned route, 0 for channel-scoped types
     u32 generation;           // binding generation (fencing)
     u32 epoch;                // originating node epoch (fencing, NL-19)
-    u32 seq;                  // per route and direction, +1 per data envelope; 0 for channel-scoped types
+    u32 seq;                  // per route and direction, +1 per FRAME or CONTROL starting at 1; 0 for other types
     u32 length;               // payload bytes, 0..MAX_NL_PAYLOAD
 }
 // followed by `length` bytes of payload
@@ -74,7 +74,7 @@ NL-13. Version 1 types:
 | 1 | `HELLO` | channel | node UUID, reachability, version range, features, nonce |
 | 2 | `HELLO_ACK` | channel | selected version, features, nonce echo |
 | 3 | `OPEN` | route | route descriptor + signed route grant (NL-16) |
-| 4 | `OPEN_ACK` | route | accepting node epoch |
+| 4 | `OPEN_ACK` | route | delivery mode: 0 unknown, 1 reported (NL-21); the header carries the accepting node epoch |
 | 5 | `FRAME` | route | one inner `SignedFrame`, verbatim |
 | 6 | `CONTROL` | route | one inner `ControlFrame` the route owner addresses to the remote device, verbatim |
 | 7 | `DELIVERED` | route | cumulative delivered inner-byte offset, or unknown (NL-20) |
@@ -84,7 +84,7 @@ NL-13. Version 1 types:
 | 11 | `CLOSE` | channel or route | reason code + text (NL-24) |
 | 12 | `ERROR` | channel or route | error code + context (NL-25) |
 
-NL-14. **FRAME.** The payload is the exact output of `SignedFrame.encode()`. The direction bit MUST agree with the inner `source_role`: frames with role `MODULE` travel toward the card, frames with role `BANK` toward the line. Otherwise the receiver answers `ERROR(role_mismatch)` and does not deliver. The receiver delivers the frame to its local device with `frame.relay(local_wire_id)` and the device's own transport codec.
+NL-14. **FRAME.** The payload is the exact output of `SignedFrame.encode()`. The direction bit MUST agree with the inner `source_role`: frames with role `MODULE` travel toward the card, frames with role `BANK` toward the line. Otherwise the receiver does not deliver the frame and closes the route with `ERROR(role_mismatch)`: skipping one frame of an ordered card exchange would corrupt the exchange. `FRAME` and `CONTROL` carry `seq` equal to the previous value plus one; a gap or a repeat closes the route with `ERROR(sequence_gap)` for the same reason. The receiver delivers the frame to its local device with `frame.relay(local_wire_id)` and the device's own transport codec.
 
 NL-15. **CONTROL.** `ControlFrame` has a recipient and no source role, so the role rule of NL-14 does not apply. Most controls (90, 91, 40) go from the route owner to its *local* line and never cross Node Link. `CONTROL` carries only controls the route owner addresses to the **remote** device; the direction bit names that device's side, and the receiver rewrites the recipient to its local wire id before delivery. A `CONTROL` whose direction points at the sender's own side is rejected with `ERROR(role_mismatch)`.
 
@@ -138,9 +138,9 @@ NL-24. **Head-of-line blocking.** TCP blocks a route behind its own lost segment
 
 ## 9. Close and errors
 
-NL-25. **CLOSE reasons:** `normal`, `rebind`, `grant_expired`, `grant_revoked`, `policy_revoked`, `path_degraded`, `line_lost`, `card_lost`, `duplicate_channel` (channel scope). A route `CLOSE` runs the local `end_route` semantics: the last network observation stays **stale**, not "denied"; no APDU/SMS/USSD with unknown outcome is replayed; the next use needs a new `OPEN` with a new generation (`DIST-07`, NODE-15). A transit node that loses either channel closes the route towards the other side.
+NL-25. **CLOSE reasons:** `normal`, `rebind`, `grant_expired`, `grant_revoked`, `policy_revoked`, `path_degraded`, `line_lost`, `card_lost`, `peer_restarted`, `duplicate_channel` (channel scope). A route endpoint that receives an envelope of a newer generation closes with `rebind`; one that receives a newer peer epoch closes with `peer_restarted`. A route `CLOSE` runs the local `end_route` semantics: the last network observation stays **stale**, not "denied"; no APDU/SMS/USSD with unknown outcome is replayed; the next use needs a new `OPEN` with a new generation (`DIST-07`, NODE-15). A transit node that loses either channel closes the route towards the other side.
 
-NL-26. **ERROR codes:** `unknown_route`, `stale_generation`, `stale_epoch`, `role_mismatch`, `grant_invalid`, `grant_expired`, `unsupported_version`, `overload`, `malformed`. A route-scoped `ERROR` fails that route only; a channel-scoped `ERROR` closes the channel.
+NL-26. **ERROR codes:** `unknown_route`, `stale_generation`, `stale_epoch`, `role_mismatch`, `grant_invalid`, `grant_expired`, `unsupported_version`, `overload`, `malformed`, `sequence_gap`. A route-scoped `ERROR` fails that route only; a channel-scoped `ERROR` closes the channel. A dropped envelope is reported with one `ERROR` per code and route. `CLOSE` and `ERROR` never get a reply, so two nodes cannot exchange errors without end; an `ERROR` that answers an `OPEN` closes the pending route on the gateway node.
 
 ## 10. Control plane (node ↔ authority)
 

@@ -79,8 +79,8 @@ NODE-21. The phases keep the running single-node install working at every step.
 | Phase | Deliverable | Risk |
 |---|---|---|
 | 0 | Current single server declared authority + node in one process; no wire change | None; definitional |
-| 1 | Add `node_id` to catalogue identity; implement the relay peer session behind the existing `Session` interface with generation/epoch tags; local bindings unaffected | Low; isolated behind an interface the relay already uses |
-| 2 | Inter-node SIM tunnel service and listener (analogous to `remote_sim_listener.py`, node-to-node), frame-transparent per NODE-10, fenced per NODE-12, with reachability-based dialling and transit per the Node Link spec | Medium; new transport module and failure handling |
+| 1 | Node UUID and persisted epochs (schema 44); Node Link envelope codec, route endpoint and fencing; relay peer session behind the existing `Session` interface and the card-side delivery adapter; local bindings unaffected. Catalogue rows stay implicitly local until phase 3 stores remote objects | Low; isolated behind an interface the relay already uses |
+| 2 | Channel service and listener (analogous to `remote_sim_listener.py`, node-to-node): mutual TLS or WireGuard, HELLO, reachability-based dialling and transit forwarding; relay registration and lifecycle records of peer sessions; route liveness by `PING` | Medium; new transport module and failure handling |
 | 3 | Authority federation API: node registration/heartbeat, catalogue projection, authoritative binding/lease/generation, policy and observation projection | Medium; control-plane surface and scopes |
 | 4 | Admission by measured path quality (NODE-14), degraded/refused states, cross-site recovery per NODE-15 | Medium; depends on real-path measurement |
 
