@@ -164,6 +164,8 @@ class FakeDb:
         if sql.startswith('UPDATE remote_sim_credentials SET last_seen='):
             command, connection, generation = params
             state['observed'].append(['seen', generation, command, connection])
+            state['connections'][generation] = connection
+            state['recent'].add(generation)
             return FakeRows([{'last_seen': 'registered'}])
         if sql.startswith('SELECT 1 FROM devices d LEFT JOIN device_setup'):
             return FakeRows([{'1': 1}] if params[0] in state['smbt32'] else [])
@@ -527,11 +529,12 @@ def admitted_vector(result):
 
 
 def register_case(name, state, packet, source, transport, generation=None, connection_id=None, established=False):
+    before = state_vector(state)
     with scripted(state) as connect:
         result = listener.register(None, None, packet, source, transport, generation, port=40001,
                                    connection_id=connection_id, established=established, startup_identities={},
                                    connect=connect)
-    return {'name': name, 'state': state_vector(state), 'packet': packet.hex(), 'source': source,
+    return {'name': name, 'state': before, 'packet': packet.hex(), 'source': source,
             'transport': transport, 'generation': generation, 'connection_id': connection_id,
             'established': established, 'expect': admitted_vector(result), 'observed': state['observed']}
 
@@ -705,4 +708,299 @@ def admission_vectors():
 
 def generate():
     return {'format': 1, 'endpoints': endpoint_vectors(), 'transport': transport_vectors(), 'plain': plain_vectors(),
-            'admission': admission_vectors()}
+            'admission': admission_vectors(), 'sessions': session_vectors()}
+
+
+# Connection loop ------------------------------------------------------------------------
+#
+# ``SimConnections.handle`` runs unchanged on the virtual clock. The route owner behind it
+# is a stub that records every call; it answers ``keepalive`` as ``NativeRelay`` does
+# (refused while the bank must register again, else echoed) and reports a physical route
+# when the scenario has one. Database writes are recorded through the scripted credential
+# table. One ordered log holds socket writes, relay calls and database writes.
+
+PEER = (SOURCE, 40001)
+SESSION_SEED = 20261211
+SESSION_FUZZ_COUNT = 400
+
+
+class Allowed:
+    def __contains__(self, address):
+        return str(address).startswith('192.0.2.')
+
+
+class StubRoute:
+    def __init__(self, log, loop):
+        self.log, self.loop = log, loop
+
+    def __setattr__(self, name, value):
+        if name == 'authorized_until':
+            self.log.append(['authorization_reset', at(self.loop)])
+        super().__setattr__(name, value)
+
+
+class StubRelay:
+    def __init__(self, scenario, log, loop):
+        self.scenario, self.log, self.loop = scenario, log, loop
+        self.registered = None
+        self.route = StubRoute(log, loop)
+
+    def expects_bank_atr(self, session):
+        return self.scenario['bank_atr']
+
+    def bank_get_response_size(self, session):
+        return self.scenario['read_size']
+
+    def physical_route(self, session):
+        return self.route if self.scenario['route'] and session is self.registered else None
+
+    def keepalive(self, session, frame, peer):
+        self.log.append(['keepalive', at(self.loop), frame.encode().hex()])
+        if session.bank_requires_registration:
+            return False
+        session.send(frame.encode())
+        return True
+
+    def expire_tcp_socket(self, session):
+        self.log.append(['expire', at(self.loop)])
+
+    def note_event(self, session, peer, command, size, reason, *, at=None, result='observed'):
+        self.log.append(['note', command, reason, result])
+
+    async def register(self, session):
+        self.registered = session
+        # A binding waiting for an idle bank slot; card traffic from the slot clears it.
+        session.idle_binding = ('binding', 1)
+        self.log.append(['register', session.generation, session.wire_id, session.role, session.smbt32,
+                         session.registered_at is not None])
+
+    def control_event(self, session, command, reason):
+        self.log.append(['control', command, reason])
+
+    async def handle(self, session, frame, peer):
+        self.log.append(['handle', at(self.loop), frame.encode().hex(), session.bank_requires_registration,
+                         session.idle_binding is None])
+        session.idle_binding = ('binding', 1)
+
+    async def disconnect(self, session, peer, reason):
+        self.log.append(['disconnect', at(self.loop), reason])
+
+
+class StubWriter:
+    def __init__(self, log, loop):
+        self.log, self.loop = log, loop
+        self.closing = False
+        self.transport = self
+
+    def get_extra_info(self, name):
+        return PEER if name == 'peername' else None
+
+    def get_write_buffer_size(self):
+        return 0
+
+    def write(self, data):
+        self.log.append(['write', at(self.loop), data.hex()])
+
+    async def drain(self):
+        return None
+
+    def is_closing(self):
+        return self.closing
+
+    def close(self):
+        if not self.closing:
+            self.log.append(['close', at(self.loop)])
+        self.closing = True
+
+
+async def run_now(function, *args, **kwargs):
+    return function(*args, **kwargs)
+
+
+def session_run(scenario):
+    state = new_state(**scenario['state'])
+    log = state['observed']
+    errors = []
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        for when, data in scenario['chunks']:
+            loop.call_at(when, reader.feed_data, bytes.fromhex(data))
+        if scenario['eof'] is not None:
+            loop.call_at(scenario['eof'], reader.feed_eof)
+        if scenario.get('disable') is not None:
+            when, generation = scenario['disable']
+            loop.call_at(when, state['disabled'].add, generation)
+        with scripted(state) as connect:
+            connections = object.__new__(listener.SimConnections)
+            connections.settings = connections.key = None
+            connections.allowed = Allowed()
+            connections.clients = 0
+            connections.connect = connect
+            connections.relay = StubRelay(scenario, log, loop)
+
+            def rejected(_settings, _service, _transport, _peer, *, reason='', wire_id=None, role=None, command=None):
+                log.append(['rejected', reason, wire_id, role, command])
+
+            def observe_atr(_db, generation, identities):
+                log.append(['startup_identities', generation, sorted(identities)])
+
+            with patch.object(device_connections, 'rejected', rejected), \
+                    patch.object(native_simbank, 'observe_atr_before_registration', observe_atr), \
+                    patch.object(listener, 'keep_socket_alive', lambda writer: None), \
+                    patch.object(listener, 'uid', lambda: 'conn-1'), \
+                    patch.object(listener.asyncio, 'to_thread', run_now), \
+                    patch.object(listener.LOG, 'error', lambda message, *args: errors.append(message)):
+                await connections.handle(reader, StubWriter(log, loop), scenario['mode'])
+        log.append(['end', at(loop)])
+
+    run_virtual(main)
+    if errors:
+        raise AssertionError(f'{scenario["name"]}: {errors}')
+    return {**scenario, 'expect': log}
+
+
+SESSION_DEVICES = {'tcp': (101, 202), 'tcp_rc4': (401, 501)}
+
+
+def session_frame(rng, entry, command, sequence):
+    _, _, _, role, wire_id, transport, _, password, cipher = entry
+    flaw = rng.random()
+    frame_password, frame_wire = password, wire_id
+    if flaw < 0.04:
+        frame_password = b'wrongpw'
+    elif flaw < 0.06:
+        frame_wire = rng.choice((101, 202, 401, 501, 999))
+    raw = raw_frame(frame_wire, command, role, sequence, frame_password, body(rng, role, command))
+    if flaw > 0.985:
+        raw = raw[:rng.randrange(1, len(raw))]
+    data = tcp_rc4(raw, cipher) if transport == 'tcp_rc4' else raw
+    if flaw > 0.97 and transport == 'tcp_rc4':
+        data = bytearray(data)
+        data[rng.randrange(len(data))] ^= 0x40
+        data = bytes(data)
+    return data
+
+
+SESSION_GAPS = (0.0, 0.004, 0.019, 0.021, 0.099, 0.101, 0.3, 1.0, 4.9, 5.1, 19.0, 24.0, 26.0, 34.0, 36.0, 61.0)
+
+
+def session_fuzz(rng, index):
+    mode = rng.choice(('tcp', 'tcp', 'tcp_rc4'))
+    wire_id = rng.choice(SESSION_DEVICES[mode])
+    entry = BY_WIRE[wire_id]
+    role = entry[3]
+    sequence = rng.randrange(1, 5000)
+    commands = []
+    if rng.random() < 0.4:
+        early = (0, 76, 77, 77, 0) if role == wire.BANK else (72, 31, 71, 50)
+        commands += [rng.choice(early) for _ in range(rng.randrange(1, 4))]
+    if rng.random() < 0.92:
+        commands.append(1 if role == wire.BANK else rng.choice((1, 1, 3, 101)))
+    pool = BANK_COMMANDS + (1, 1, 11, 93, 0) if role == wire.BANK else MODULE_COMMANDS + (1, 1, 50, 0, 72)
+    commands += [rng.choice(pool) for _ in range(rng.randrange(0, 7))]
+    now = 0.5 + rng.random() * 1e-3
+    chunks = []
+    for command in commands:
+        sequence += 1
+        data = session_frame(rng, entry, command, sequence)
+        cuts = sorted(rng.sample(range(1, len(data)), min(len(data) - 1, rng.choice((0, 0, 0, 1, 2)))))
+        for start, end in zip([0, *cuts], [*cuts, len(data)]):
+            chunks.append([round(now, 7), data[start:end].hex()])
+            now += rng.choice((0.0, 0.0, 0.001, 0.03)) + 1e-5 + rng.random() * 1e-4
+        now += rng.choice(SESSION_GAPS) + 1e-5 + rng.random() * 1e-4
+    if rng.random() < 0.04:
+        chunks.insert(0, [round(0.5 - 1e-4, 7), rng.randbytes(rng.randrange(1, 9)).hex()])
+    eof = round(now + rng.choice(SESSION_GAPS) + 1e-5, 7) if rng.random() < 0.5 else None
+    generations = [item[0] for item in ENDPOINTS]
+    state = {'smbt32': [item[1] for item in ENDPOINTS if rng.random() < 0.5],
+             'stale_bank': [entry[0]] if rng.random() < 0.05 else [],
+             'disabled': [entry[0]] if rng.random() < 0.03 else [],
+             'connections': {}, 'recent': [name for name in generations if rng.random() < 0.3]}
+    sizes = [len(bytes.fromhex(chunk[1])) for chunk in chunks]
+    return {'name': f'fuzz_{index:03d}', 'mode': mode, 'state': state, 'chunks': chunks, 'eof': eof,
+            'bank_atr': rng.random() < 0.6, 'read_size': rng.choice((None, None, 10, 259)) if sizes else None,
+            'route': rng.random() < 0.5}
+
+
+def session_case(name, mode, steps, *, eof=None, route=False, bank_atr=True, read_size=None, disable=None, **state):
+    now = 0.5003
+    chunks = []
+    for gap, data in steps:
+        now += gap
+        chunks.append([round(now, 7), data.hex()])
+    values = {'smbt32': [], 'stale_bank': [], 'disabled': [], 'connections': {}, 'recent': []}
+    values.update(state)
+    return session_run({'name': name, 'mode': mode, 'state': values, 'chunks': chunks,
+                        'eof': None if eof is None else round(now + eof, 7), 'bank_atr': bank_atr,
+                        'read_size': read_size, 'route': route,
+                        'disable': None if disable is None else [round(0.5003 + disable[0], 7), disable[1]]})
+
+
+def session_handwritten():
+    def plain(wire_id, command, sequence, payload=b'', password=None):
+        entry = BY_WIRE[wire_id]
+        return raw_frame(wire_id, command, entry[3], sequence, password or entry[7], payload)
+
+    def rc4(wire_id, command, sequence, payload=b''):
+        return tcp_rc4(plain(wire_id, command, sequence, payload), BY_WIRE[wire_id][8])
+
+    bad_imsi = b'XXXXXXXXXXXXXXX'
+    atr_raw = bytes.fromhex('3b02aabb')
+    cases = [
+        session_case('three_invalid_reports_close', 'tcp', [(0, plain(202, 1, 1))] +
+                     [(0.5, plain(202, 76, 2 + index, bad_imsi)) for index in range(3)], eof=1.0),
+        session_case('keepalive_resets_rejections', 'tcp', [(0, plain(202, 1, 1)), (0.5, plain(202, 76, 2, bad_imsi)),
+                                                            (0.5, plain(202, 76, 3, bad_imsi)), (0.5, plain(202, 1, 4)),
+                                                            (0.5, plain(202, 76, 5, bad_imsi)), (0.5, plain(202, 76, 6, bad_imsi))],
+                     eof=1.0),
+        session_case('frame_resets_rejections', 'tcp', [(0, plain(202, 1, 1)), (0.5, plain(202, 76, 2, bad_imsi)),
+                                                        (0.5, plain(202, 76, 3, bad_imsi)), (0.5, plain(202, 76, 4, b'250990123456789')),
+                                                        (0.5, plain(202, 76, 5, bad_imsi)), (0.5, plain(202, 76, 6, bad_imsi))],
+                     eof=1.0),
+        session_case('eof_inside_a_header', 'tcp', [(0, plain(101, 1, 1)), (0.5, plain(101, 1, 2)[:10])], eof=0.5),
+        session_case('eof_between_frames', 'tcp', [(0, plain(101, 1, 1))], eof=0.5),
+        session_case('stalled_header', 'tcp', [(0, plain(101, 1, 1)), (0.5, plain(101, 1, 2)[:10])]),
+        session_case('rc4_stalled_frame', 'tcp_rc4', [(0, rc4(401, 1, 1)), (0.5, rc4(401, 1, 2)[:4])]),
+        session_case('rc4_eof_after_one_byte', 'tcp_rc4', [(0, rc4(401, 1, 1)), (0.5, rc4(401, 1, 2)[:1])], eof=0.5),
+        session_case('bank_identities_before_registration', 'tcp',
+                     [(0, plain(202, 0, 1, atr_raw)), (0.2, plain(202, 76, 2, b'250990123456789')),
+                      (0.2, plain(202, 77, 3, b'8970101234567890123F')), (0.2, plain(202, 1, 4))], eof=1.0),
+        session_case('bank_identity_changes_before_registration', 'tcp',
+                     [(0, plain(202, 0, 1, atr_raw)), (0.2, plain(202, 77, 2, b'8970101234567890123F')),
+                      (0.2, plain(202, 77, 3, b'8970101234567890999F')), (0.2, plain(202, 76, 4, b'250990123456789')),
+                      (0.2, plain(202, 11, 5)), (0.2, plain(202, 0, 6, atr_raw)), (0.2, plain(202, 76, 7, b'250990123456789')),
+                      (0.2, plain(202, 77, 8, b'8970101234567890123F'))], eof=1.0),
+        session_case('bank_reports_after_registration', 'tcp',
+                     [(0, plain(202, 1, 1)), (0.2, plain(202, 0, 2, atr_raw)), (0.2, plain(202, 76, 3, b'250990123456789')),
+                      (0.2, plain(202, 77, 4, b'8970101234567890123F')), (0.2, plain(202, 1, 5))], eof=1.0),
+        session_case('bank_startup_window_expires', 'tcp', [(0, plain(202, 77, 1, b'8970101234567890123F'))]),
+        session_case('smbt32_slot_enable', 'tcp_rc4', [(0, rc4(501, 1, 1)), (0.3, rc4(501, 11, 2)), (0.3, rc4(501, 1, 3)),
+                                                       (0.3, rc4(501, 1, 4))], eof=1.0, smbt32=['bank-3'], route=True),
+        session_case('rc4_invalid_frames_continue', 'tcp_rc4',
+                     [(0, rc4(401, 1, 1)), (0.3, tcp_rc4(plain(401, 1, 2, password=b'wrong'), BY_WIRE[401][8])),
+                      (0.3, rc4(401, 1, 3))], eof=1.0),
+        session_case('bank_enable_report_clears_identities', 'tcp',
+                     [(0, plain(202, 0, 1, atr_raw)), (0.2, plain(202, 76, 2, b'250990123456789')), (0.2, plain(202, 93, 3)),
+                      (0.2, plain(202, 77, 4, b'8970101234567890123F'))], eof=1.0),
+        session_case('bank_registers_again_after_a11', 'tcp',
+                     [(0, plain(202, 1, 1)), (0.2, plain(202, 11, 2)), (0.2, plain(202, 1, 3)), (0.2, plain(202, 1, 4))], eof=1.0),
+        session_case('line_disabled_while_connected', 'tcp',
+                     [(0, plain(101, 1, 1)), (0.3, plain(101, 0, 2, b'\xa0\xa4\x00\x00\x02')), (0.3, plain(101, 72, 3, b'356938035643809')),
+                      (0.3, plain(101, 0, 4, b'\xa0\xa4\x00\x00\x02'))], eof=1.0, disable=(0.5, 'gen-line-1')),
+        session_case('bank_older_iccid_ignored', 'tcp',
+                     [(0, plain(202, 0, 1, atr_raw)), (0.2, plain(202, 77, 5, b'8970101234567890123F')),
+                      (0.2, plain(202, 77, 4, b'8970101234567890999F')), (0.2, plain(202, 76, 6, b'250990123456789'))], eof=1.0),
+        session_case('bank_zero_imsi_ignored', 'tcp',
+                     [(0, plain(202, 0, 1, atr_raw)), (0.2, plain(202, 76, 2, b'000000000000000')),
+                      (0.2, plain(202, 77, 3, b'8970101234567890123F'))], eof=1.0),
+        session_case('line_relay_with_route', 'tcp', [(0, plain(101, 1, 1)), (0.3, plain(101, 50, 2)),
+                                                      (0.3, plain(101, 0, 3, b'\xa0\xa4\x00\x00\x02'))], eof=1.0, route=True),
+    ]
+    return cases
+
+
+def session_vectors():
+    rng = random.Random(SESSION_SEED)
+    return session_handwritten() + [session_run(session_fuzz(rng, index)) for index in range(SESSION_FUZZ_COUNT)]

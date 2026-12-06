@@ -134,9 +134,20 @@ pub trait Store {
     ) -> bool;
     /// A registration frame was seen.
     fn seen(&mut self, generation: &str, command: u16, connection: Option<&str>);
-    /// A connection observation (`device_connections.write`).
-    fn observe(&mut self, status: &'static str, endpoint: &Endpoint, reason: Option<&'static str>, command: u16);
+    /// A connection observation of a configured endpoint (`device_connections.write`).
+    fn observe(
+        &mut self,
+        status: &'static str,
+        device_id: &str,
+        ordinal: u32,
+        reason: Option<&'static str>,
+        command: Option<u16>,
+    );
     fn save_imei(&mut self, endpoint: &Endpoint, value: &str);
+    /// A packet that admitted no endpoint (`device_connections.rejected`).
+    fn rejected(&mut self, reason: &'static str, wire_id: Option<u32>, role: Option<u16>, command: Option<u16>);
+    /// ATR, ICCID and IMSI that a bank slot reported before it registered.
+    fn startup_identities(&mut self, generation: &str, identities: &crate::listener::StartupIdentities);
 }
 
 /// One received packet and where it came from.
@@ -409,7 +420,7 @@ fn accepted<S: Store>(
         }
         if observation.is_some() || (path.is_some() && !tcp) {
             let status = if path.is_some() { "pending" } else { "observed" };
-            store.observe(status, entry, path.or(observation), command);
+            store.observe(status, &entry.device_id, entry.ordinal, path.or(observation), Some(command));
         }
         if command == MODULE_IMEI && (packet.established || !tcp) {
             store.save_imei(entry, &ascii_replace(&frame.payload));
@@ -420,7 +431,7 @@ fn accepted<S: Store>(
     }
     if frame.source_role == BANK {
         if let Some(report) = bank_state_report(command) {
-            store.observe("observed", entry, Some(report), command);
+            store.observe("observed", &entry.device_id, entry.ordinal, Some(report), Some(command));
         }
     }
     if registration {
@@ -431,7 +442,7 @@ fn accepted<S: Store>(
                 smbt32 = store.smbt32(&entry.device_id);
             }
         }
-        store.observe("accepted", entry, None, command);
+        store.observe("accepted", &entry.device_id, entry.ordinal, None, Some(command));
     }
     let reply = if !registration {
         None

@@ -182,3 +182,5 @@ Site agent Node Link endpoint: the Rust agent ports the Node Link codec, route e
 Site agent device listener: the Rust agent ports the device transports (MD5 signature, RC4, `tcp_rc4` and `udp_rc4` framing), the plain TCP packet reader and device admission against a local credential table. Vectors come from the unchanged Python listener; its plain TCP reader runs on a virtual clock so that receive gaps and deadlines are compared too. [Stage 19 report](stage_reports/19_RESULT_EN.md)
 
 PostgreSQL suites on the lab VM for stages 16 to 19: 159 of 163 passed, including all Node Link schema and relay peer session tests; the 4 failures occur unchanged on the upstream base (PC/SC fixture CA rejected by Python 3.14, one `gsm_state` assertion in `test_sim_control`).
+
+Site agent listener connection loop: the Rust agent ports `SimConnections.handle` for `tcp` and `tcp_rc4`. The unchanged Python loop runs on the virtual clock with a recording route owner; 420 device connections give the same ordered log of socket writes, owner calls and store writes in both. [Stage 20 report](stage_reports/20_RESULT_EN.md)

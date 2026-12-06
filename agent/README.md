@@ -18,14 +18,16 @@ This revision holds the parts that must behave exactly like the Python reference
 | `transport` | `goipcore/sim_transport.py`, `goipcore/sim.py` | MD5 frame signature, RC4, `udp_rc4` and `tcp_rc4` framing |
 | `plain_tcp` | `goipcontrol/remote_sim_listener.py` `PlainTcpPackets` | Plain TCP frame splitting by authenticated headers, ATR and Long Command layouts and receive gaps; header recovery |
 | `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
+| `listener` | `goipcontrol/remote_sim_listener.py` `SimConnections.handle` | Connection loop for `tcp` and `tcp_rc4`: idle and frame deadlines, rejection limit and header recovery, registration echo, SMBT32 slot enable, bank startup identities, hand-off to the route owner through `Relay` |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
 outputs (frames to send, relay events, card trace entries, close or abort). Authorization,
 persistence fences and TCP delivery state come from an `owner::Oracle`; `link::OwnerLink`
 supplies the card leg's delivery state from `DELIVERED`. `plain_tcp` reads from a
-`Source`, a socket with read deadlines. Sockets, the connection loop of the device listener
-and the channel (TLS or WireGuard) are not part of this revision.
+`Source`, a socket with read deadlines; `listener::Connection` serves one device connection
+over a `Source` and a `Sink`. Sockets and the accept loop, the UDP registration path and the
+channel (TLS or WireGuard) are not part of this revision.
 
 ## Conformance
 
@@ -50,7 +52,9 @@ cd agent && cargo test --locked
   step, delivery tracking.
 - `vectors/listener.json`: signatures, RC4 and encrypted framing; plain TCP byte streams
   with arrival times and every read result (the Python reader runs on an event loop with a
-  virtual clock); admission of packets against a scripted credential table.
+  virtual clock); admission of packets against a scripted credential table; device
+  connections served by the unchanged `SimConnections.handle` with a recording route owner,
+  as one ordered log of socket writes, owner calls and store writes.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.

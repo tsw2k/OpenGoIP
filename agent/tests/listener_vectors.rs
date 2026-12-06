@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use opengoip_agent::admission::{established_frame, Endpoint, Identity, Packet, Registry, Store};
+use opengoip_agent::listener::StartupIdentities;
 use opengoip_agent::plain_tcp::{Input, PlainTcpPackets, ReadContext, ReadError, Source};
 use opengoip_agent::transport::{self, EncryptedFrames, Rc4, Transport};
 use opengoip_agent::wire::SignedFrame;
@@ -360,10 +361,35 @@ impl Store for Scripted {
 
     fn seen(&mut self, generation: &str, command: u16, connection: Option<&str>) {
         self.observed.push(json!(["seen", generation, command, connection]));
+        self.connections.insert(generation.to_string(), connection.map(String::from));
+        self.recent.insert(generation.to_string());
     }
 
-    fn observe(&mut self, status: &'static str, endpoint: &Endpoint, reason: Option<&'static str>, command: u16) {
-        self.observed.push(json!(["connection", status, endpoint.device_id, endpoint.ordinal, reason, command]));
+    fn observe(
+        &mut self,
+        status: &'static str,
+        device_id: &str,
+        ordinal: u32,
+        reason: Option<&'static str>,
+        command: Option<u16>,
+    ) {
+        self.observed.push(json!(["connection", status, device_id, ordinal, reason, command]));
+    }
+
+    fn rejected(&mut self, reason: &'static str, wire_id: Option<u32>, role: Option<u16>, command: Option<u16>) {
+        self.observed.push(json!(["rejected", reason, wire_id, role, command]));
+    }
+
+    fn startup_identities(&mut self, generation: &str, identities: &StartupIdentities) {
+        let keys: Vec<&str> = [
+            ("atr", identities.atr.is_some()),
+            ("iccid", identities.iccid.is_some()),
+            ("imsi", identities.imsi.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, present)| present.then_some(name))
+        .collect();
+        self.observed.push(json!(["startup_identities", generation, keys]));
     }
 
     fn save_imei(&mut self, endpoint: &Endpoint, value: &str) {
