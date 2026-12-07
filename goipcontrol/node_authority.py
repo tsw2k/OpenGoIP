@@ -96,19 +96,24 @@ def enroll(db, node, tunnel_address):
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
-                require_bank_atr=False, source_kind=SourceKind.BANK):
+                require_bank_atr=False, source_kind=SourceKind.BANK, transit_node=None):
+    """Create a binding. `transit_node` names the public node that carries the routes of two
+    NAT nodes (NL-10); the grant signs it with the rest of the descriptor."""
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise AuthorityError(400, 'A binding name has 1 to 64 letters, digits, dots, dashes or underscores')
     gateway, sim = node_uuid(gateway_node), node_uuid(sim_node)
     if gateway == sim:
         raise AuthorityError(400, 'A cross-site binding needs two different nodes')
+    transit = None if transit_node is None else node_uuid(transit_node)
+    if transit in (gateway, sim):
+        raise AuthorityError(400, 'The transit node is neither the gateway node nor the SIM node')
     u32(gateway_wire_id, 'gateway_wire_id')
     u32(sim_wire_id, 'sim_wire_id')
     kind = SourceKind(source_kind)
     with db.write_transaction():
         known = {row['node_id'] for row in db.execute(
-            'SELECT node_id FROM node_link_nodes WHERE node_id IN (?, ?)', (gateway, sim)).fetchall()}
-        for node in (gateway, sim):
+            'SELECT node_id FROM node_link_nodes WHERE node_id IN (?, ?, ?)', (gateway, sim, transit)).fetchall()}
+        for node in (gateway, sim) + ((transit,) if transit else ()):
             if node not in known:
                 raise AuthorityError(404, f'Node {node} is not enrolled')
         for column, node, value, what in (('name', gateway, name, 'name'),
@@ -120,9 +125,9 @@ def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_i
                 raise AuthorityError(409, f'A live binding already uses this {what}')
         row = db.execute(
             'INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, source_kind, '
-            'ghsfvt_long, require_bank_atr) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING route_id',
+            'ghsfvt_long, require_bank_atr, transit_node) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING route_id',
             (name, gateway, gateway_wire_id, sim, sim_wire_id, int(kind), bool(ghsfvt_long),
-             bool(require_bank_atr))).fetchone()
+             bool(require_bank_atr), transit)).fetchone()
     return row['route_id']
 
 
@@ -247,12 +252,12 @@ def grant_keys(db, address, now):
 
 
 BINDING_COLUMNS = ('route_id, name, gateway_node, gateway_line, gateway_wire_id, sim_node, sim_source, sim_wire_id, '
-                   'source_kind, ghsfvt_long, require_bank_atr, generation')
+                   'source_kind, ghsfvt_long, require_bank_atr, transit_node, generation')
 
 
 def descriptor(row):
     return RouteDescriptor(row['gateway_node'], row['gateway_line'], row['gateway_wire_id'], row['sim_node'],
-                           row['sim_source'], row['sim_wire_id'], row['source_kind'])
+                           row['sim_source'], row['sim_wire_id'], row['source_kind'], row['transit_node'])
 
 
 def bindings(db, node, address):
@@ -263,20 +268,29 @@ def bindings(db, node, address):
         'route_id': item['route_id'], 'name': item['name'], 'gateway_line': str(item['gateway_line']),
         'gateway_wire_id': item['gateway_wire_id'], 'sim_node': str(item['sim_node']),
         'sim_source': str(item['sim_source']), 'sim_wire_id': item['sim_wire_id'],
-        'source_kind': item['source_kind'], 'transit_node': None, 'ghsfvt_long': item['ghsfvt_long'],
+        'source_kind': item['source_kind'],
+        'transit_node': None if item['transit_node'] is None else str(item['transit_node']),
+        'ghsfvt_long': item['ghsfvt_long'],
         'require_bank_atr': item['require_bank_atr'],
     } for item in rows]}
 
 
 def peers(db, node, address):
-    """The nodes that share a live binding with `node`, as it must hold channels to them: each
-    with its tunnel address and, once it registered as `public`, its listen port."""
+    """The nodes that `node` must hold channels to for its live bindings: the other end of a
+    direct binding, the transit node of a binding through a transit node, and both ends of a
+    binding that `node` carries as transit node. Each with its tunnel address and, once it
+    registered as `public`, its listen port."""
     row = caller(db, node, address)
+    me = row['node_id']
     rows = db.execute(
         'SELECT node_id, host(tunnel_address) AS address, listen_port FROM node_link_nodes WHERE node_id <> ? '
-        'AND node_id IN (SELECT sim_node FROM node_link_bindings WHERE gateway_node = ? AND released_at IS NULL '
-        'UNION SELECT gateway_node FROM node_link_bindings WHERE sim_node = ? AND released_at IS NULL) '
-        'ORDER BY node_id', (row['node_id'], row['node_id'], row['node_id'])).fetchall()
+        'AND node_id IN (SELECT COALESCE(transit_node, sim_node) FROM node_link_bindings '
+        'WHERE gateway_node = ? AND released_at IS NULL '
+        'UNION SELECT COALESCE(transit_node, gateway_node) FROM node_link_bindings '
+        'WHERE sim_node = ? AND released_at IS NULL '
+        'UNION SELECT gateway_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL '
+        'UNION SELECT sim_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL) '
+        'ORDER BY node_id', (me, me, me, me, me)).fetchall()
     return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port']}
                       for item in rows]}
 
@@ -302,11 +316,17 @@ def owned_binding(db, node_row, route_id):
 
 
 def open_binding(db, settings, address, route_id, body, now):
-    """The gateway node opens a leg: the generation rises by one, durably, and is granted."""
+    """The gateway node opens a leg: the generation rises by one, durably, and is granted.
+    A binding through a transit node opens only while that node is registered as `public`."""
     with db.write_transaction():
         node_row = node_at(db, address)
         current_epoch(node_row, body)
         row = owned_binding(db, node_row, route_id)
+        if row['transit_node'] is not None:
+            transit = db.execute('SELECT listen_port FROM node_link_nodes WHERE node_id = ?',
+                                 (row['transit_node'],)).fetchone()
+            if transit['listen_port'] is None:
+                raise AuthorityError(409, f'Transit node {row["transit_node"]} is not registered as public')
         if row['generation'] >= MAX_U32:
             raise AuthorityError(409, f'Route {route_id} has used every generation')
         generation = row['generation'] + 1

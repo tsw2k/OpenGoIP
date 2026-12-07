@@ -167,3 +167,29 @@ fn a_live_leg_keeps_its_grant_while_it_verifies() {
     assert_eq!(control.leg_grant(1, 1, &route, b"forged", &card), GrantCheck::Invalid);
     assert_eq!(control.leg_grant(1, 1, &route, b"token", &profile), GrantCheck::Invalid);
 }
+
+#[test]
+fn a_transit_grant_must_name_this_node_as_its_transit_node() {
+    let shared = SharedGranted::default();
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), Some(shared.clone()));
+    publish_key_a(&shared);
+    // This node (0x11) carries a route between two other nodes.
+    let mut through = descriptor(0x22, 201);
+    through.sim_node = [0x55; 16];
+    through.transit_node = Some([0x11; 16]);
+    let raw = signed(&through, 5, 0);
+    assert_eq!(control.transit_grant(7, 5, &through, &raw), Ok(()));
+    assert_eq!(control.transit_grant(7, 6, &through, &raw), Err("route"));
+    assert!(control.leg_profile(7, 5, &through, &raw).is_none(), "a transit node is no card device end");
+
+    // Its own route through another node: the grant names it as SIM node, not as transit node.
+    let mut own = descriptor(0x22, 201);
+    own.transit_node = Some([0x55; 16]);
+    let own_raw = signed(&own, 5, 0);
+    assert_eq!(control.transit_grant(7, 5, &own, &own_raw), Err("not_transit"));
+    assert!(control.leg_profile(7, 5, &own, &own_raw).is_some(), "the card device end of its own route");
+
+    // Without an authority there are no keys to check a transit grant with.
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), None);
+    assert_eq!(control.transit_grant(7, 5, &through, &raw), Err("no_authority"));
+}

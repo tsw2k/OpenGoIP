@@ -33,7 +33,7 @@ use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
 use crate::node_link::RouteDescriptor;
 use crate::owner::Check;
-use crate::relay::{Binding, Control, GrantCheck, GrantEvent, Profile, Record, Remote};
+use crate::relay::{Binding, Control, GrantCheck, GrantEvent, Profile, Record, Remote, TransitEvent};
 use crate::server::{Authority, Shared};
 use crate::sockets;
 use crate::transport::md5;
@@ -309,6 +309,8 @@ impl LocalControl {
         grant: &[u8],
     ) -> Result<Profile, &'static str> {
         match &self.granted {
+            // The grant check also accepts the transit node; a card leg is the SIM node's.
+            Some(_) if descriptor.sim_node != self.node => Err("not_sim_node"),
             Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant),
             None => (self.cards.iter())
                 .find(|card| {
@@ -385,6 +387,21 @@ impl Control for LocalControl {
         }
     }
 
+    fn transit_grant(
+        &mut self,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+    ) -> Result<(), &'static str> {
+        // Without an authority there are no grant keys to check a transit grant with.
+        let Some(shared) = &self.granted else { return Err("no_authority") };
+        if descriptor.transit_node != Some(self.node) {
+            return Err("not_transit");
+        }
+        self.signed_leg(shared, route_id, generation, descriptor, grant).map(|_| ())
+    }
+
     fn record(&mut self, record: Record) {
         match record {
             Record::Event { connection, role, wire_id, command, reason, result } => log(
@@ -430,6 +447,25 @@ impl Control for LocalControl {
                     ],
                 );
             }
+            Record::LegRefused { route_id, generation, gateway, bank_wire, reason } => log(
+                "leg_refused",
+                &[
+                    ("route", &route_id),
+                    ("generation", &generation),
+                    ("gateway", &format_uuid(&gateway)),
+                    ("bank_wire", &bank_wire),
+                    ("reason", &reason),
+                ],
+            ),
+            Record::Transit { route_id, generation, event } => match event {
+                TransitEvent::Opened => log("transit_opened", &[("route", &route_id), ("generation", &generation)]),
+                TransitEvent::Refused(reason) => {
+                    log("transit_refused", &[("route", &route_id), ("generation", &generation), ("reason", &reason)])
+                }
+                TransitEvent::Closed(reason) => {
+                    log("transit_closed", &[("route", &route_id), ("generation", &generation), ("reason", &reason)])
+                }
+            },
             Record::LegGrant { route_id, generation, event } => match event {
                 GrantEvent::Renewed => log("grant_renewed", &[("route", &route_id), ("generation", &generation)]),
                 GrantEvent::Draining => log("leg_draining", &[("route", &route_id), ("generation", &generation)]),
@@ -655,7 +691,8 @@ impl Opener {
         }
         for index in 0..self.attempts.len() {
             let attempt = &self.attempts[index];
-            let (route_id, sim_node) = match &attempt.plan {
+            // The node the leg's envelopes go to: the transit node when the binding names one.
+            let (route_id, next_hop) = match &attempt.plan {
                 Plan::Local => {
                     // A local route needs no generation; `open` declines while one is open.
                     if relay.lock().open(&attempt.binding, now) {
@@ -664,9 +701,11 @@ impl Opener {
                     continue;
                 }
                 Plan::Static { route_id, sim_node, .. } => (*route_id, *sim_node),
-                Plan::Authority { route_id, descriptor } => (*route_id, descriptor.sim_node),
+                Plan::Authority { route_id, descriptor } => {
+                    (*route_id, descriptor.transit_node.unwrap_or(descriptor.sim_node))
+                }
             };
-            if attempt.exhausted || !mesh.connected(&sim_node) {
+            if attempt.exhausted || !mesh.connected(&next_hop) {
                 continue;
             }
             let live = relay.lock().leg_live(route_id);

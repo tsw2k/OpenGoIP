@@ -56,6 +56,17 @@ fn the_examples_describe_a_gateway_site_and_a_sim_site() {
     assert!(channels.peers.is_empty() && channels.listen == Some(7400));
     assert_eq!(follower.bindings.len(), 1);
     assert!(follower.bindings[0].remote.is_none());
+
+    // A transit node: public, with an authority, and no devices or bindings of its own.
+    let transit = example("transit-node.conf.example");
+    let channels = transit.channels.as_ref().unwrap();
+    assert_eq!((channels.address, channels.listen), (Ipv4Addr::new(10, 70, 0, 3), Some(7400)));
+    assert!(channels.peers.is_empty() && transit.authority.is_some());
+    assert!(transit.registry.endpoints.is_empty() && transit.bindings.is_empty());
+    assert_eq!(
+        (transit.devices.host, transit.devices.ports.clone()),
+        (Ipv4Addr::LOCALHOST, vec![(Transport::Tcp, 56012)])
+    );
 }
 
 fn channels_address(config: &Config) -> Ipv4Addr {

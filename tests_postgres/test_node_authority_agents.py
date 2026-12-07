@@ -1,4 +1,4 @@
-"""The Node Link authority with two site agent processes (NL-17, NL-22, NL-27).
+"""The Node Link authority with site agent processes (NL-10, NL-17, NL-22, NL-27).
 
 The authority runs as in production: PostgreSQL, uvicorn on its tunnel address, no
 proxy headers. A gateway agent and a SIM agent, built from ``agent/``, call it from
@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = os.environ.get('GOIP_AGENT_BINARY')
 GATEWAY = UUID('11111111-1111-1111-1111-111111111111')
 SIM = UUID('22222222-2222-2222-2222-222222222222')
-GATEWAY_IP, SIM_IP, AUTHORITY_IP = '127.9.0.1', '127.9.0.2', '127.9.0.9'
+TRANSIT = UUID('33333333-3333-3333-3333-333333333333')
+GATEWAY_IP, SIM_IP, TRANSIT_IP, AUTHORITY_IP = '127.9.0.1', '127.9.0.2', '127.9.0.3', '127.9.0.9'
 SCENARIO = 'startup_select_get_response_tcp_rc4'
 
 
@@ -278,3 +279,50 @@ class AuthorityWithAgentsTests(PostgresCase):
         self.assertEqual(self.generation(), 2, 'a refused OPEN did not raise the generation')
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)
+
+    def test_two_nat_sites_open_the_binding_through_the_transit_node(self):
+        document, registrations = stack()
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+            authority.enroll(db, TRANSIT, TRANSIT_IP)
+            self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True, transit_node=TRANSIT)
+        # Both sites are NAT; the transit node listens and has no devices.
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, '', document, 2))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
+        gateway.wait_for('ready')
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        self.addCleanup(line.close)
+        line.sendall(registrations['line'])
+        sim.wait_for('ready')
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        # Without the transit node the gateway has no channel for the route and opens nothing.
+        gateway.wait_for(f'peer_added peer={TRANSIT} address={TRANSIT_IP} port=-')
+        time.sleep(1.5)
+        self.assertEqual(self.generation(), 0)
+        transit = self.agent('transit', self.config(TRANSIT, TRANSIT_IP, 'listen = 7400\n', document, 0))
+        transit.wait_for('channel_up', 2)
+        for site in (gateway, sim):
+            site.wait_for(f'peer_changed peer={TRANSIT} address={TRANSIT_IP} port=7400')
+            self.assertTrue(all(str(TRANSIT) in line for line in site.with_prefix('peer_')), site.lines)
+        # The transit node checks the authority's grant, and the SIM site takes the leg from it.
+        transit.wait_for(f'transit_opened route={self.route} generation=1')
+        sim.wait_for(f'leg_opened route={self.route} generation=1 ')
+        self.assertEqual(self.generation(), 1)
+        self.assertEqual(transit.with_prefix('transit_refused'), [])
+
+        # Released at the authority: the gateway closes the route and the sites drop the
+        # transit node as a peer. The transit node drops its entry when the route's CLOSE
+        # passes or its channel closes, whichever comes first.
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+        gateway.wait_for('route_closed')
+        transit.wait_for(f'transit_closed route={self.route} generation=1 ')
+        [closed] = transit.with_prefix('transit_closed')
+        self.assertTrue(closed.endswith(('reason=closed', 'reason=channel_lost')), closed)
+        for agent in (gateway, sim, transit):
+            agent.wait_for('peer_removed')
+        for agent in (gateway, sim, transit):
+            self.assertEqual(agent.stop(), 0, agent.lines)

@@ -1,6 +1,7 @@
 """Node Link authority: ledger, grant keys and the control plane over real HTTP (NL-17, NL-18, NL-27)."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import http.client
 import json
 import socket
@@ -182,6 +183,54 @@ class NodeAuthorityTests(PostgresCase):
         with Connection(self.settings) as db:
             authority.release_binding(db, self.route)
         self.assertEqual(peers(GATEWAY), [], 'released')
+
+    def test_a_binding_through_a_transit_node(self):
+        transit = OTHER
+        with Connection(self.settings) as db:
+            for node, status in ((GATEWAY, 400), (SIM, 400), (UUID(int=98), 404)):
+                with self.assertRaises(authority.AuthorityError) as caught:
+                    authority.add_binding(db, name='transit-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, transit_node=node)
+                self.assertEqual(caught.exception.status, status, node)
+            route = authority.add_binding(db, name='transit-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, transit_node=transit)
+            authority.release_binding(db, self.route)
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/bindings')
+        [item] = value['bindings']
+        self.assertEqual((item['route_id'], item['transit_node']), (route, str(transit)))
+
+        # The two ends hold channels to the transit node only; it holds both.
+        def peers(node):
+            status, value = self.call('GET', f'/nodes/{node}/peers', node=node)
+            self.assertEqual(status, 200, value)
+            return [peer['node'] for peer in value['peers']]
+        self.assertEqual(peers(GATEWAY), [str(transit)])
+        self.assertEqual(peers(SIM), [str(transit)])
+        self.assertEqual(sorted(peers(transit)), sorted([str(GATEWAY), str(SIM)]))
+
+        # A transit node that has not registered as public carries nothing yet.
+        self.register()
+        self.assertEqual(self.open(route=route)[0], 409)
+        self.register(transit, 2, port=None)
+        self.assertEqual(self.open(route=route)[0], 409)
+        self.register(transit, 3, port=7403)
+        status, reply = self.open(route=route)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply['generation'], 1, 'a refused OPEN uses no generation')
+        # The grant signs the transit node: the SIM node and the transit node accept it.
+        descriptor = RouteDescriptor(GATEWAY, UUID(item['gateway_line']), 402, SIM, UUID(item['sim_source']), 502,
+                                     item['source_kind'], transit)
+        check = lambda descriptor, receiver: grants.verify(  # noqa: E731
+            bytes.fromhex(reply['grant']), descriptor, route_id=route, generation=1, keys=self.published(),
+            receiver=receiver, now=time.time())
+        for receiver in (SIM, transit):
+            check(descriptor, receiver)
+        with self.assertRaises(grants.GrantError) as caught:
+            check(descriptor, GATEWAY)
+        self.assertEqual(caught.exception.reason, 'receiver')
+        with self.assertRaises(grants.GrantError) as caught:
+            check(replace(descriptor, transit_node=None), SIM)
+        self.assertEqual(caught.exception.reason, 'signature', 'a descriptor without the transit node')
 
     def test_concurrent_opens_get_distinct_generations(self):
         self.register()

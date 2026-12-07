@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 const AGENT: &str = env!("CARGO_BIN_EXE_opengoip-agent");
 const GATEWAY: &str = "11111111-1111-1111-1111-111111111111";
 const SIM: &str = "22222222-2222-2222-2222-222222222222";
+const TRANSIT: &str = "33333333-3333-3333-3333-333333333333";
 
 fn directory(name: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("agent_process").join(name);
@@ -269,7 +270,7 @@ fn run(document: &Value, scenario: &Value, index: usize) -> Result<(), String> {
     let mode = scenario["mode"].as_str().unwrap();
     let (line_wire, bank_wire) = if mode == "tcp" { (101, 202) } else { (401, 501) };
     let timer = &scenario["timers"][0];
-    let (open_at, flags) = (timer[0].as_f64().unwrap(), &timer[2]);
+    let flags = &timer[2];
     let flag = |key: &str| flags[key].as_bool().unwrap();
     let dir = directory(name);
     let (gateway_address, sim_address) = (format!("127.6.{index}.1"), format!("127.6.{index}.2"));
@@ -302,11 +303,29 @@ fn run(document: &Value, scenario: &Value, index: usize) -> Result<(), String> {
     let sim = Agent::start(&dir, "sim", &sim_config);
     sim.wait_for("channel_up", 10.0);
     gateway.wait_for("channel_up", 10.0);
+    let mut differences = play(scenario, &gateway_address, &sim_address, &sim);
+    for (agent, label) in [(gateway, "gateway"), (sim, "sim")] {
+        let (code, lines) = agent.stop();
+        if code != 0 {
+            differences.push(format!("{label} exited with {code}: {lines:#?}"));
+        }
+    }
+    if differences.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{name}: {differences:#?}"))
+    }
+}
+
+/// Play the scenario's line and bank devices against the device listeners on `line_host`
+/// and `bank_host`, timed from the card leg's attach at `sim`; what each device received
+/// that the scenario did not expect.
+fn play(scenario: &Value, line_host: &str, bank_host: &str, sim: &Agent) -> Vec<String> {
+    let open_at = scenario["timers"][0][0].as_f64().unwrap();
     let attached: Arc<Mutex<Option<Instant>>> = Arc::default();
     let devices: Vec<_> = (scenario["connections"].as_array().unwrap().iter().cloned())
         .map(|connection| {
-            let host =
-                if connection["name"].as_str().unwrap().starts_with("line") { &gateway_address } else { &sim_address };
+            let host = if connection["name"].as_str().unwrap().starts_with("line") { line_host } else { bank_host };
             let address: SocketAddr = format!("{host}:56300").parse().unwrap();
             let attached = Arc::clone(&attached);
             thread::spawn(move || device(address, connection, open_at, attached))
@@ -343,17 +362,7 @@ fn run(document: &Value, scenario: &Value, index: usize) -> Result<(), String> {
             differences.push(format!("{} closed by the server: {}", client.name, client.closed_by_server));
         }
     }
-    for (agent, label) in [(gateway, "gateway"), (sim, "sim")] {
-        let (code, lines) = agent.stop();
-        if code != 0 {
-            differences.push(format!("{label} exited with {code}: {lines:#?}"));
-        }
-    }
-    if differences.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{name}: {differences:#?}"))
-    }
+    differences
 }
 
 #[test]
@@ -493,6 +502,8 @@ struct AuthorityState {
     renewals: bool,
     /// The listen port each node registered with.
     ports: HashMap<Ipv4Addr, Option<u16>>,
+    /// The binding's transit node (NL-10).
+    transit: Option<&'static str>,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -510,7 +521,7 @@ fn vector_key(name: &[u8]) -> SigningKey {
     SigningKey::from_bytes(&Sha256::digest(&seed).into())
 }
 
-fn authority_descriptor(bank_wire: u32) -> RouteDescriptor {
+fn authority_descriptor(bank_wire: u32, transit: Option<&str>) -> RouteDescriptor {
     RouteDescriptor {
         gateway_node: parse_uuid(GATEWAY).unwrap(),
         gateway_line: [0xa1; 16],
@@ -519,7 +530,7 @@ fn authority_descriptor(bank_wire: u32) -> RouteDescriptor {
         sim_source: [0xb2; 16],
         sim_wire_id: bank_wire,
         source_kind: 1,
-        transit_node: None,
+        transit_node: transit.map(|node| parse_uuid(node).unwrap()),
     }
 }
 
@@ -545,6 +556,7 @@ impl TestAuthority {
             lifetime: 600,
             renewals: true,
             ports: HashMap::new(),
+            transit: None,
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -624,13 +636,13 @@ impl TestAuthority {
             }
             ("GET", ["nodes", name, "bindings"]) if *name == node => {
                 let mine = node == GATEWAY && !state.released;
-                let descriptor = authority_descriptor(501);
+                let descriptor = authority_descriptor(501, state.transit);
                 let bindings: Vec<Value> = mine
                     .then(|| {
                         json!({"route_id": state.route_id, "name": "binding-remote",
                                "gateway_line": format_uuid(&descriptor.gateway_line), "gateway_wire_id": 401,
                                "sim_node": SIM, "sim_source": format_uuid(&descriptor.sim_source),
-                               "sim_wire_id": 501, "source_kind": 1, "transit_node": null,
+                               "sim_wire_id": 501, "source_kind": 1, "transit_node": state.transit,
                                "ghsfvt_long": true, "require_bank_atr": false})
                     })
                     .into_iter()
@@ -638,9 +650,16 @@ impl TestAuthority {
                 (200, json!({"bindings": bindings}))
             }
             ("GET", ["nodes", name, "peers"]) if *name == node => {
-                // The two nodes share the one binding while it is live.
+                // The nodes of the one binding while it is live: its two ends, or each end
+                // with the transit node.
+                let pairs = match state.transit {
+                    None => vec![(GATEWAY, SIM)],
+                    Some(transit) => vec![(GATEWAY, transit), (SIM, transit)],
+                };
+                let me = node.as_str();
+                let linked = |other: &str| pairs.iter().any(|&(a, b)| (a, b) == (me, other) || (b, a) == (me, other));
                 let peers: Vec<Value> = (state.nodes.iter())
-                    .filter(|(address, _)| !state.released && **address != peer)
+                    .filter(|(address, (other, _))| !state.released && **address != peer && linked(other))
                     .map(|(address, (other, _))| {
                         let port = state.ports.get(address).copied().flatten();
                         json!({"node": other, "address": address.to_string(), "port": port})
@@ -696,7 +715,7 @@ impl TestAuthority {
         grant.extend_from_slice(&not_after.to_le_bytes());
         grant.push(1);
         let mut message = b"OpenGoIP Node Link grant 1\0".to_vec();
-        message.extend_from_slice(&authority_descriptor(bank_wire).encode());
+        message.extend_from_slice(&authority_descriptor(bank_wire, state.transit).encode());
         message.extend_from_slice(&grant);
         grant.extend_from_slice(&key.sign(&message).to_bytes());
         (
@@ -1003,5 +1022,103 @@ fn a_silent_authority_does_not_hold_up_local_bindings() {
     assert!(!held.lock().unwrap().is_empty());
     let (code, lines) = agent.stop();
     assert_eq!(code, 0, "{lines:#?}");
+    drop((line, bank));
+}
+
+#[test]
+fn a_route_between_two_nat_sites_runs_through_the_transit_node() {
+    let (document, registration) = rc4_scenario();
+    let scenario = (document["scenarios"].as_array().unwrap().iter())
+        .find(|scenario| scenario["name"] == "startup_select_get_response_tcp_rc4")
+        .unwrap()
+        .clone();
+    let dir = directory("authority_transit");
+    let (gateway_ip, sim_ip, transit_ip) =
+        (Ipv4Addr::new(127, 6, 247, 1), Ipv4Addr::new(127, 6, 247, 2), Ipv4Addr::new(127, 6, 247, 3));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 247, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM), (transit_ip, TRANSIT)],
+        47,
+    );
+    authority.state.lock().unwrap().transit = Some(TRANSIT);
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 247, authority.address);
+    // Both sites are NAT; only the transit node listens, and it has no devices.
+    let gateway_config = gateway_config.replace("listen = 7400\n", "");
+    let transit_config = format!(
+        "node = {TRANSIT}\nepoch_file = {}\ndevice_networks = 127.0.0.1\ndevice_host = {transit_ip}\n\
+         transports = tcp_rc4:56300\ntunnel_address = {transit_ip}\nping_interval = 1\nredial = 0.2\n\
+         authority = {}\nauthority_interval = 1\nlisten = 7400\n",
+        dir.join(format!("{TRANSIT}.epoch")).display(),
+        authority.address,
+    );
+    let transit = Agent::start(&dir, "transit", &transit_config);
+    transit.wait_for("authority_registered", 5.0);
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    // Each site has the transit node as its one peer; the transit node has both sites.
+    gateway.wait_for(&format!("peer_added peer={TRANSIT} address={transit_ip} port=7400"), 5.0);
+    sim.wait_for(&format!("peer_added peer={TRANSIT} address={transit_ip} port=7400"), 5.0);
+    transit.wait_for(&format!("peer_added peer={GATEWAY} address={gateway_ip} port=-"), 5.0);
+    transit.wait_for(&format!("peer_added peer={SIM} address={sim_ip} port=-"), 5.0);
+    transit.wait_for_count("channel_up", 2, 10.0);
+    for agent in [&gateway, &sim] {
+        assert!(
+            agent.lines_with("peer_added").iter().all(|line| line.contains(TRANSIT)),
+            "{:#?}",
+            agent.lines_with("peer_added")
+        );
+    }
+
+    // A whole card exchange crosses the transit node byte for byte.
+    let differences = play(&scenario, &gateway_ip.to_string(), &sim_ip.to_string(), &sim);
+    assert!(differences.is_empty(), "{differences:#?}");
+    transit.wait_for("transit_opened route=47 generation=1", 5.0);
+    assert_eq!(authority.calls(gateway_ip, "/open"), 1);
+
+    // New devices open the next generation through it. Then the SIM site goes away: the
+    // transit node closes the route at the gateway, whose channel to it stays up.
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    sim.wait_for_count("leg_opened", 2, 15.0);
+    assert_eq!(generations(&sim), vec![1, 2]);
+    let (code, lines) = sim.stop();
+    assert_eq!(code, 0, "{lines:#?}");
+    transit.wait_for("transit_closed route=47 generation=2 reason=channel_lost", 10.0);
+    gateway.wait_for("route_closed binding=binding-remote bank_lost=true", 10.0);
+    assert!(gateway.lines_with("channel_down").is_empty(), "{:#?}", gateway.lines_with("channel_down"));
+    // Meanwhile the gateway's OPENs find no channel onward and are refused at the transit node.
+    transit.wait_for("transit_refused route=47 ", 15.0);
+    assert!(transit.lines_with("transit_refused")[0].ends_with("reason=unreachable"));
+    drop(bank);
+
+    // The SIM site comes back with a new epoch, and its bank slot gets the next leg.
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    sim.wait_for("ready", 5.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    sim.wait_for("leg_opened route=47 ", 30.0);
+    let third = generations(&sim)[0];
+    assert!(third > 2, "{third}");
+    transit.wait_for(&format!("transit_opened route=47 generation={third}"), 5.0);
+
+    // The gateway site goes away: the SIM site hears it from the transit node and keeps
+    // its bank slot connected, free for the next OPEN.
+    let (code, lines) = gateway.stop();
+    assert_eq!(code, 0, "{lines:#?}");
+    transit.wait_for(&format!("transit_closed route=47 generation={third} reason=channel_lost"), 10.0);
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    gateway.wait_for("ready", 5.0);
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    sim.wait_for_count("leg_opened route=47 ", 2, 20.0);
+    assert!(generations(&sim)[1] > third);
+    assert!(sim.lines_with("session_closed").is_empty(), "{:#?}", sim.lines.lock().unwrap());
+    assert!(sim.lines_with("channel_down").is_empty(), "the SIM site never had a channel to the gateway site");
+    for agent in [gateway, sim, transit] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
     drop((line, bank));
 }

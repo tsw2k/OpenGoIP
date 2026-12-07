@@ -21,7 +21,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
 | `listener` | `goipcontrol/remote_sim_listener.py` `SimConnections.handle` | Connection loop for `tcp` and `tcp_rc4`: idle and frame deadlines, rejection limit and header recovery, registration echo, SMBT32 slot enable, bank startup identities, hand-off to the route owner through `Relay` |
 | `datagrams` | `goipcontrol/remote_sim_listener.py` `SimDatagrams` | UDP registration path for `udp` and `udp_rc4`: size and device network filter, the 64-datagram queue, admission of each datagram without a connection, the reply to its sender |
-| `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37); grants of live card legs: `GRANT` from the owner end, and at the card device end the grant checked again at every route check, expiry with the exchange in progress allowed to finish, and revocation (NL-18, NL-22) |
+| `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37); grants of live card legs: `GRANT` from the owner end, and at the card device end the grant checked again at every route check, expiry with the exchange in progress allowed to finish, and revocation (NL-18, NL-22); the transit node's forwarding entries between two NAT nodes (NL-10) |
 | `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; a peer list that changes while the channels run (`Channels::set_peers`); `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
@@ -129,7 +129,10 @@ the SIM site refuses legs with a bad signature, an unknown key or an expired gra
 accepts no leg before it has the keys, and that a silent authority does not hold up local
 bindings, and that the gateway renews a live leg's grant at half its lifetime until the
 authority refuses, after which the SIM site closes the leg when the grant expires and the
-gateway opens the next generation. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
+gateway opens the next generation. Three agent processes, two NAT sites and a public
+transit node, play the same stack scenario byte for byte through the transit node, and
+the transit node closes the route at the gateway when the SIM site goes away and at the
+SIM site when the gateway goes away. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
 client against real sockets (source address, status, `Content-Length`, malformed replies, peers),
 and `tests/agent_config.rs` and `tests/agent_local.rs` the configuration file and the
 authority's part.
@@ -139,7 +142,16 @@ with two agent processes and no `[peer]` in either file: the sites take their pe
 the authority, the gateway agent opens a binding with grants the Python authority signed,
 a restart raises the generation, a release closes the route and the channel, the
 grant keys rotate while the sites run, and live legs are renewed every five seconds with
-short grants until their key is revoked, which closes the leg. Set `GOIP_AGENT_BINARY` to the built binary.
+short grants until their key is revoked, which closes the leg. A third agent process as
+transit node carries a binding between two NAT sites with grants the Python authority
+signed. Set `GOIP_AGENT_BINARY` to the built binary.
+
+`tests/relay_transit.rs` runs a gateway node, a transit node and a SIM node over an
+in-memory network: the route and a reset and ATR cross with `hops` 1; the transit node
+refuses an `OPEN` whose grant does not name it, one from another node than the gateway
+node and one it cannot pass on; the SIM node takes the route only from the named transit
+node; a forwarded envelope is not forwarded again; a `CLOSE` from either end removes the
+entry; and a lost channel or an envelope that cannot pass closes the route at both ends.
 
 `tests/relay_grants.rs` checks the grants of live card legs at both ends with a scripted
 authority: renewals that replace the grant in force or end the leg with `ERROR`, an
@@ -197,6 +209,22 @@ and a grant is a text that the gateway site's `[binding]` and the SIM site's `[c
 share. The pause between `OPEN`s of a leg that does not come up doubles up to 60 seconds.
 A binding that the authority releases closes its route.
 
+Two NAT sites reach each other through a public **transit node** that the authority names
+in the binding and the grant signs (NL-10). Each site has the transit node as its peer for
+that binding, and the transit node has both sites. The gateway agent sends the route's
+envelopes to the transit node and opens the route only while its channel to the transit
+node is up; the authority grants the `OPEN` only while the transit node is registered with
+its listen port. The transit node takes the `OPEN` only from the gateway node and checks
+its grant with the published keys, as the SIM site does, then passes it and every later
+envelope of the route on with `hops` 1. It forwards nothing that crossed a transit node
+already or comes from a node that is not an end of the route. When it loses the channel to
+one site, or cannot pass an envelope on, it closes the route at both ends:
+`CLOSE(card_lost)` to the gateway site, which ends the route as on a lost bank slot, and
+`CLOSE(line_lost)` to the SIM site, which frees the bank slot and keeps it connected. The
+SIM site takes a route through a transit node only from that node, one hop away, and a
+direct route only from the gateway node. `deploy/transit-node.conf.example` is a transit
+node: public, with an authority, and no devices of its own.
+
 With an authority, the gateway agent renews the grant of each live card leg once half of
 the time to its `not_after` has passed (`POST /bindings/{route}/grant`), and sends it to
 the SIM site as `GRANT` (NL-22). A failed call is retried after 5 seconds; after a refusal
@@ -227,6 +255,10 @@ Records go to standard error, one line each (`event key=value ...`), for the jou
 - grants of live legs: renewals sent (`grant_renewal`) and refused or failed, renewals
   taken (`grant_renewed`), expiry during an exchange (`leg_draining`), and legs ended for
   their grant (`leg_ended` with `grant_expired`, `grant_revoked` or `grant_invalid`);
+- a transit node's forwarding entries: installed (`transit_opened`), refused
+  (`transit_refused` with `path`, the grant check's reason or `unreachable`) and removed
+  (`transit_closed` with `closed`, `channel_lost` or `unreachable`); a card leg refused
+  for its path (`leg_refused` with `path`);
 - peers added, removed or changed from the authority's list (`peer_added`,
   `peer_removed`, `peer_changed`), and a list refused (`peers_refused`);
 - channels that come up or go down, with the reason (`peer_removed` and `peer_changed`

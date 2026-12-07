@@ -69,6 +69,7 @@ def main():
     binding.add_argument('--bank-wire', type=int, required=True)
     binding.add_argument('--ghsfvt-long', action='store_true')
     binding.add_argument('--require-bank-atr', action='store_true')
+    binding.add_argument('--transit-node', help='The public node that carries the routes of two NAT nodes')
     release = commands.add_parser('node-binding-release', help='Release a cross-site binding')
     release.add_argument('route_id', type=int)
     key = commands.add_parser('node-grant-key', help='Add an Ed25519 grant key; prints its key id')
@@ -168,7 +169,8 @@ def main():
                     print(authority.add_binding(db, name=args.name, gateway_node=args.gateway_node,
                                                 gateway_wire_id=args.line_wire, sim_node=args.sim_node,
                                                 sim_wire_id=args.bank_wire, ghsfvt_long=args.ghsfvt_long,
-                                                require_bank_atr=args.require_bank_atr))
+                                                require_bank_atr=args.require_bank_atr,
+                                                transit_node=args.transit_node))
                 elif args.command == 'node-binding-release':
                     authority.release_binding(db, args.route_id)
                     print('Binding released.')

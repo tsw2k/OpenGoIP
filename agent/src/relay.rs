@@ -27,6 +27,18 @@
 //! starts on the leg; one already in progress may finish within `GRANT_DRAIN_SECONDS`, and
 //! then the leg closes with `CLOSE(grant_expired)`. A grant whose key is no longer published
 //! closes the leg with `CLOSE(grant_revoked)` (NL-18).
+//!
+//! A route between two NAT nodes runs through the public transit node that its grant names
+//! (NL-10). The owner end sends the leg's envelopes to the transit node, and the card device
+//! end takes the leg only from it, one hop away (`hops` 1). The transit node checks the grant
+//! of the `OPEN` as `Control::transit_grant`, takes it only from the gateway node, installs a
+//! forwarding entry and passes the `OPEN` on to the SIM node. It then forwards every envelope
+//! of the route between the two nodes, each with `hops` raised by one, and runs no route
+//! state machine and no fencing of its own. A `CLOSE` or `ERROR` of the entry's generation
+//! removes the entry. When the transit node loses its channel to either node, or cannot pass
+//! an envelope on, it closes the route at both ends: `CLOSE(card_lost)` toward the gateway
+//! node and `CLOSE(line_lost)` toward the SIM node, each with the generation of the entry and
+//! the epoch that the other end last sent, so that the end's fencing takes it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -35,8 +47,8 @@ use crate::card_trace::Response;
 use crate::card_trace::{Entry, Phase, Trace};
 use crate::listener::{self, Session, Sink};
 use crate::node_link::{
-    close_reason, delivery_mode, error_code, read_open, Action, DeliveryTracker, Envelope, Reason, RouteDescriptor,
-    RouteEndpoint, RouteTable, Type, Value,
+    close_reason, delivery_mode, error_code, read_open, Action, DeliveryTracker, Direction, Envelope, Reason,
+    RouteDescriptor, RouteEndpoint, RouteTable, Type, Value,
 };
 use crate::owner::{
     get_response_block, Check, Config, Oracle, Output, Owner, Side, BANK_RESPONSE_SILENCE_SECONDS,
@@ -93,6 +105,17 @@ pub trait Control {
         _profile: &Profile,
     ) -> GrantCheck {
         GrantCheck::Valid
+    }
+    /// Transit node: Ok when `grant` grants `route_id` at `generation` through this node as
+    /// the descriptor's `transit_node` (NL-17); otherwise why not.
+    fn transit_grant(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        _descriptor: &RouteDescriptor,
+        _grant: &[u8],
+    ) -> Result<(), &'static str> {
+        Err("no_transit")
     }
 }
 
@@ -180,6 +203,32 @@ pub enum Record {
         generation: u32,
         event: GrantEvent,
     },
+    /// Card device end: an `OPEN` came over another path than the one its grant names.
+    LegRefused {
+        route_id: u64,
+        generation: u32,
+        gateway: [u8; 16],
+        bank_wire: u32,
+        reason: &'static str,
+    },
+    /// Transit node: a forwarding entry of route `route_id` was installed, refused or removed.
+    Transit {
+        route_id: u64,
+        generation: u32,
+        event: TransitEvent,
+    },
+}
+
+/// What happened to a transit node's forwarding entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitEvent {
+    /// The `OPEN` passed on to the SIM node.
+    Opened,
+    /// The `OPEN` was refused: `path`, the grant check's reason, or `unreachable`.
+    Refused(&'static str),
+    /// The entry ended: `closed` by an end, `channel_lost`, or `unreachable` when an
+    /// envelope could not be passed on.
+    Closed(&'static str),
 }
 
 /// The card leg of a binding whose bank slot is on another node.
@@ -362,6 +411,18 @@ struct CardLeg {
     draining: Option<f64>,
 }
 
+/// Transit node: the forwarding entry of one route (NL-10).
+#[derive(Debug, Clone, Copy)]
+struct Transit {
+    generation: u32,
+    gateway: [u8; 16],
+    sim: [u8; 16],
+    /// The epoch of the gateway node's `OPEN`.
+    gateway_epoch: u32,
+    /// The epoch of the SIM node's `OPEN_ACK`, once it passed.
+    sim_epoch: Option<u32>,
+}
+
 /// This node's Node Link routes.
 struct Node {
     table: RouteTable,
@@ -369,6 +430,8 @@ struct Node {
     owned: HashMap<u64, u64>,
     /// Card device end: card legs by route id.
     legs: BTreeMap<u64, CardLeg>,
+    /// Transit node: forwarding entries by route id.
+    transit: BTreeMap<u64, Transit>,
 }
 
 struct Adapter<'a, P: Port, C: Control> {
@@ -506,7 +569,12 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             sessions: HashMap::new(),
             routes: BTreeMap::new(),
             next_route: 0,
-            node: Node { table: RouteTable::new(epoch), owned: HashMap::new(), legs: BTreeMap::new() },
+            node: Node {
+                table: RouteTable::new(epoch),
+                owned: HashMap::new(),
+                legs: BTreeMap::new(),
+                transit: BTreeMap::new(),
+            },
         }
     }
 
@@ -548,6 +616,11 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         }
         let owner = &self.routes.get(self.node.owned.get(&route_id)?)?.owner;
         Some((!owner.bank_data(), owner.get_response_size()))
+    }
+
+    /// Transit node: the routes it forwards.
+    pub fn transit_routes(&self) -> Vec<u64> {
+        self.node.transit.keys().copied().collect()
     }
 
     /// Owner end: the card leg `route_id` was accepted and is still open.
@@ -593,7 +666,8 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let id = self.next_route;
         let remote = match &binding.remote {
             Some(remote) => {
-                let peer = remote.descriptor.sim_node;
+                // Through the transit node when the grant names one (NL-10).
+                let peer = remote.descriptor.transit_node.unwrap_or(remote.descriptor.sim_node);
                 let Ok((envelopes, _)) =
                     self.node.table.open(remote.route_id, remote.generation, &remote.descriptor, &remote.grant)
                 else {
@@ -724,7 +798,16 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
     /// An envelope arrived on the channel from node `peer`.
     pub fn receive(&mut self, peer: &[u8; 16], envelope: &Envelope, now: f64) {
         if envelope.kind == Type::Open {
-            self.accept_leg(peer, envelope);
+            // An OPEN that has not crossed a transit node yet, of a route through one, is for
+            // the transit node; any other is for the card device end.
+            let transit = read_open(envelope).is_ok_and(|(descriptor, _)| descriptor.transit_node.is_some());
+            if transit && envelope.hops == 0 {
+                self.accept_transit(peer, envelope);
+            } else {
+                self.accept_leg(peer, envelope);
+            }
+        } else if self.node.transit.contains_key(&envelope.route_id) {
+            self.forward_transit(peer, envelope);
         } else if let Some(&id) = self.node.owned.get(&envelope.route_id) {
             self.receive_owner(id, envelope, now);
         } else if self.node.legs.contains_key(&envelope.route_id) {
@@ -953,6 +1036,13 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
     /// Nothing is replayed: the owner end closes its route as on a bank loss, and the card
     /// device end lets its bank slot go free for a new `OPEN`.
     pub fn channel_lost(&mut self, peer: &[u8; 16], now: f64) {
+        let carried: Vec<u64> = (self.node.transit.iter())
+            .filter(|(_, entry)| entry.gateway == *peer || entry.sim == *peer)
+            .map(|(&route, _)| route)
+            .collect();
+        for route in carried {
+            self.close_transit(route, "channel_lost");
+        }
         let legs: Vec<u64> =
             (self.node.legs.iter()).filter(|(_, card)| card.peer == *peer).map(|(&leg, _)| leg).collect();
         for leg in legs {
@@ -997,6 +1087,21 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let Ok((descriptor, grant)) = read_open(envelope) else {
             return refuse(self, error_code::MALFORMED);
         };
+        // Directly from the gateway node, or one hop away from the transit node the grant names.
+        let path = match descriptor.transit_node {
+            Some(transit) => (transit, 1),
+            None => (descriptor.gateway_node, 0),
+        };
+        if (*peer, envelope.hops) != path {
+            self.control.record(Record::LegRefused {
+                route_id: envelope.route_id,
+                generation: envelope.generation,
+                gateway: descriptor.gateway_node,
+                bank_wire: descriptor.sim_wire_id,
+                reason: "path",
+            });
+            return refuse(self, error_code::GRANT_INVALID);
+        }
         let Some(profile) = self.control.leg_profile(envelope.route_id, envelope.generation, &descriptor, &grant)
         else {
             return refuse(self, error_code::GRANT_INVALID);
@@ -1044,6 +1149,94 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             route_id: envelope.route_id,
             generation: envelope.generation,
         });
+    }
+
+    /// Transit node: an `OPEN` from the gateway node whose grant names this node. A valid
+    /// one replaces the route's forwarding entry and goes on to the SIM node.
+    fn accept_transit(&mut self, peer: &[u8; 16], envelope: &Envelope) {
+        let (route_id, generation) = (envelope.route_id, envelope.generation);
+        let refuse = |routes: &mut Self, code: u16, reason: &'static str| {
+            routes.node.transit.remove(&route_id);
+            let event = TransitEvent::Refused(reason);
+            routes.control.record(Record::Transit { route_id, generation, event });
+            if let Some(reply) = routes.node.table.refusal(envelope, code) {
+                routes.link.submit(peer, reply);
+            }
+        };
+        let (descriptor, grant) = read_open(envelope).expect("checked by the caller");
+        if *peer != descriptor.gateway_node {
+            return refuse(self, error_code::GRANT_INVALID, "path");
+        }
+        if let Err(reason) = self.control.transit_grant(route_id, generation, &descriptor, &grant) {
+            return refuse(self, error_code::GRANT_INVALID, reason);
+        }
+        let onward = envelope.forwarded().expect("an OPEN from its origin goes one hop");
+        if !self.link.submit(&descriptor.sim_node, onward) {
+            return refuse(self, error_code::UNKNOWN_ROUTE, "unreachable");
+        }
+        let entry = Transit {
+            generation,
+            gateway: descriptor.gateway_node,
+            sim: descriptor.sim_node,
+            gateway_epoch: envelope.epoch,
+            sim_epoch: None,
+        };
+        self.node.transit.insert(route_id, entry);
+        self.control.record(Record::Transit { route_id, generation, event: TransitEvent::Opened });
+    }
+
+    /// Transit node: pass an envelope of a forwarded route to the route's other node.
+    fn forward_transit(&mut self, peer: &[u8; 16], envelope: &Envelope) {
+        let route_id = envelope.route_id;
+        let entry = self.node.transit.get_mut(&route_id).unwrap();
+        let next = if *peer == entry.gateway {
+            entry.sim
+        } else if *peer == entry.sim {
+            entry.gateway
+        } else {
+            // Not a node of this route.
+            if let Some(reply) = self.node.table.refusal(envelope, error_code::UNKNOWN_ROUTE) {
+                self.link.submit(peer, reply);
+            }
+            return;
+        };
+        let current = envelope.generation == entry.generation;
+        if current && *peer == entry.sim && envelope.kind == Type::OpenAck {
+            entry.sim_epoch = Some(envelope.epoch);
+        }
+        let Ok(onward) = envelope.forwarded() else {
+            // It has crossed a transit node already (NL-10, NL-12).
+            if let Some(reply) = self.node.table.refusal(envelope, error_code::MALFORMED) {
+                self.link.submit(peer, reply);
+            }
+            return;
+        };
+        if !self.link.submit(&next, onward) {
+            return self.close_transit(route_id, "unreachable");
+        }
+        if current && matches!(envelope.kind, Type::Close | Type::Error) {
+            let generation = envelope.generation;
+            self.node.transit.remove(&route_id);
+            let event = TransitEvent::Closed("closed");
+            self.control.record(Record::Transit { route_id, generation, event });
+        }
+    }
+
+    /// Transit node: close route `route_id` at both ends and remove its entry (NL-25).
+    fn close_transit(&mut self, route_id: u64, why: &'static str) {
+        let Some(entry) = self.node.transit.remove(&route_id) else { return };
+        let generation = entry.generation;
+        let closes = [
+            (entry.gateway, Direction::Line, entry.sim_epoch.unwrap_or(self.node.table.epoch), close_reason::CARD_LOST),
+            (entry.sim, Direction::Card, entry.gateway_epoch, close_reason::LINE_LOST),
+        ];
+        for (node, direction, epoch, reason) in closes {
+            let payload = reason.to_le_bytes().to_vec();
+            if let Ok(close) = Envelope::new(Type::Close, route_id, generation, epoch, 0, direction, 1, payload) {
+                self.link.submit(&node, close);
+            }
+        }
+        self.control.record(Record::Transit { route_id, generation, event: TransitEvent::Closed(why) });
     }
 
     /// Card device end: an envelope of card leg `envelope.route_id`.

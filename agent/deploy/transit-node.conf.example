@@ -1,0 +1,33 @@
+# opengoip-agent as the public transit node of a binding between two NAT sites (Node Link
+# NL-10). Both sites dial it; it checks the authority's grant of each OPEN that names it
+# and forwards the route's envelopes between them. It runs no route of its own.
+#
+# On the authority host, as the operator: enroll the three nodes, then name this node as
+# the binding's transit node. The authority grants an OPEN through it only while it is
+# registered with its listen port.
+#   python -m goipcontrol node-enroll 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181 10.70.0.1
+#   python -m goipcontrol node-enroll 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f 10.70.0.2
+#   python -m goipcontrol node-enroll 4b8e2d6a-9c1f-4e3b-a7d5-2f6c8e0a1b3d 10.70.0.3
+#   python -m goipcontrol node-binding-add binding-remote \
+#     --gateway-node 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181 --line-wire 102 \
+#     --sim-node 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f --bank-wire 501 --ghsfvt-long \
+#     --transit-node 4b8e2d6a-9c1f-4e3b-a7d5-2f6c8e0a1b3d
+# The two sites then use gateway-authority.conf.example and the SIM site's equivalent
+# without a `listen` line: each takes this node as its peer from the authority.
+#
+# Install as /etc/opengoip-agent/agent.conf (mode 0600) and check it with:
+#   opengoip-agent --config /etc/opengoip-agent/agent.conf --check
+
+node = 4b8e2d6a-9c1f-4e3b-a7d5-2f6c8e0a1b3d
+epoch_file = /var/lib/opengoip-agent/epoch
+
+# No devices: the device listener binds the loopback address only and has no credentials.
+device_networks = 127.0.0.1/32
+device_host = 127.0.0.1
+transports = tcp:56012
+
+# Public: the sites dial this listen port on the tunnel address.
+tunnel_address = 10.70.0.3
+listen = 7400
+authority = 10.70.0.9:7401
+authority_interval = 30

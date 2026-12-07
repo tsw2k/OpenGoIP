@@ -64,6 +64,7 @@ MIGRATIONS = (
     Migration(43, '043_softsim_startup_recovery.sql'),
     Migration(44, '044_node_link.sql'),
     Migration(45, '045_node_authority.sql'),
+    Migration(46, '046_node_link_transit.sql'),
 )
 CURRENT_VERSION = MIGRATIONS[-1].version
 WRITE_LOCK = 572019571
