@@ -61,7 +61,36 @@ pub(crate) mod sys {
         fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
         fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, size: u32) -> c_int;
         fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, size: *mut u32) -> c_int;
+        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+        fn bind(fd: c_int, address: *const SockAddrIn, size: u32) -> c_int;
+        fn connect(fd: c_int, address: *const SockAddrIn, size: u32) -> c_int;
     }
+
+    #[repr(C)]
+    struct SockAddrIn {
+        family: u16,
+        port: [u8; 2],
+        address: [u8; 4],
+        zero: [u8; 8],
+    }
+
+    impl SockAddrIn {
+        fn new(address: std::net::SocketAddrV4) -> SockAddrIn {
+            SockAddrIn {
+                family: AF_INET,
+                port: address.port().to_be_bytes(),
+                address: address.ip().octets(),
+                zero: [0; 8],
+            }
+        }
+    }
+
+    const AF_INET: u16 = 2;
+    const SOCK_STREAM: c_int = 1;
+    const SOCK_NONBLOCK: c_int = 0o4000;
+    const SOCK_CLOEXEC: c_int = 0o2000000;
+    const SO_ERROR: c_int = 4;
+    const EINPROGRESS: i32 = 115;
 
     fn check(result: c_int) -> std::io::Result<c_int> {
         if result < 0 {
@@ -101,6 +130,41 @@ pub(crate) mod sys {
             std::slice::from_raw_parts((&linger as *const Linger).cast::<u8>(), std::mem::size_of::<Linger>())
         };
         set(fd, SOL_SOCKET, SO_LINGER, bytes)
+    }
+
+    /// A TCP connection to `target` from the local address `source`, within `timeout_ms`.
+    /// The stream is non-blocking.
+    pub fn connect_from(
+        source: std::net::SocketAddrV4,
+        target: std::net::SocketAddrV4,
+        timeout_ms: c_int,
+    ) -> std::io::Result<std::net::TcpStream> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: plain system call; the descriptor is owned at once below.
+        let fd = check(unsafe { socket(AF_INET as c_int, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) })?;
+        // SAFETY: `fd` is a new descriptor that nothing else owns.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let size = std::mem::size_of::<SockAddrIn>() as u32;
+        // SAFETY: the address structs outlive the calls and `size` is their size.
+        check(unsafe { bind(fd, &SockAddrIn::new(source), size) })?;
+        if let Err(error) = check(unsafe { connect(fd, &SockAddrIn::new(target), size) }) {
+            if error.raw_os_error() != Some(EINPROGRESS) {
+                return Err(error);
+            }
+            let mut fds = [PollFd { fd, events: POLLOUT, revents: 0 }];
+            wait(&mut fds, timeout_ms)?;
+            if fds[0].revents == 0 {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            let mut failure: c_int = 0;
+            let mut length = std::mem::size_of::<c_int>() as u32;
+            // SAFETY: SO_ERROR writes one `int` through the pointer.
+            check(unsafe { getsockopt(fd, SOL_SOCKET, SO_ERROR, (&mut failure as *mut c_int).cast(), &mut length) })?;
+            if failure != 0 {
+                return Err(std::io::Error::from_raw_os_error(failure));
+            }
+        }
+        Ok(std::net::TcpStream::from(owned))
     }
 
     /// Bytes in the send queue that the peer has not acknowledged, or None when the

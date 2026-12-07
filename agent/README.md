@@ -23,6 +23,8 @@ This revision holds the parts that must behave exactly like the Python reference
 | `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37) |
 | `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
+| `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
+| `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
@@ -36,8 +38,11 @@ card leg, whose envelopes go out through `relay::Link` and come back through
 `Routes::receive`. On Linux, `server::Listener` serves UDP registrations through `datagrams`, accepts device connections, serves each
 with `listener::Connection` over a `sockets::Socket` on its own thread, shares one relay
 among them (`server::Shared`) and runs the route checks; the authority supplies the
-credential table and the stores (`server::Authority`). The channel (TLS or WireGuard),
-the authority client and a `main` are not part of this revision.
+credential table and the stores (`server::Authority`). `channel::ChannelListener` joins
+the node to its peers: it accepts channels on the node's tunnel address when the node is
+public and dials every public peer, and the relay sends through `channel::Mesh`. The
+agent relies on WireGuard for peer authentication and encryption; it holds no key
+material. The authority client and a `main` are not part of this revision.
 
 ## Conformance
 
@@ -86,6 +91,15 @@ device networks and connection limit, and the route checks on the listener's clo
 `tests/server_datagrams.rs` (Linux) sends the datagram scenarios over loopback UDP to
 `server::Listener`: every client must receive the replies the reference sent to it, with
 the reference's records in order.
+
+`tests/node_link_channels.rs` (Linux) checks the channel protocol over loopback TCP, with
+loopback addresses as tunnel addresses: the handshake, the address pinning, the
+duplicate-channel rule, the violations that close a channel, `PING`, silence, the buffer
+limit, and two nodes that find each other. `tests/server_channels.rs` (Linux) runs the
+real-time stack scenarios across a real channel between two full nodes, with the lines on
+the gateway node and the bank slots on the SIM node: every device must receive the bytes
+the Python reference wrote to it with a local bank. It also checks that a lost channel ends
+the route on both nodes. `tests/epoch.rs` checks the persisted epoch.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.

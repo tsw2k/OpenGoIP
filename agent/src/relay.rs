@@ -771,22 +771,52 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             Action::Close if !accepted => self.drop_route(id),
             Action::Close => {
                 let notify_bank_loss = outcome.reason != Some(Reason::Close(close_reason::NORMAL));
-                if notify_bank_loss {
-                    // The bank slot is gone; what it had acknowledged is still known here.
-                    let mut delivery = [None; 3];
-                    self.drive(id, |owner, oracle| {
-                        delivery = owner.observe_delivery(oracle);
-                        Vec::new()
-                    });
-                    let observed = observations(delivery);
-                    if !observed.is_empty() {
-                        let generation = envelope.generation;
-                        self.control.record(Record::LegClosed { route_id: leg, generation, observed, reason: None });
-                    }
-                }
-                self.drive(id, |owner, oracle| owner.close_route(Side::Bank, notify_bank_loss, now, oracle));
+                self.end_owned(id, leg, envelope.generation, notify_bank_loss, now);
             }
             _ => {}
+        }
+    }
+
+    /// Owner end: card leg `leg` of route `id` ended at its other end or with its channel.
+    fn end_owned(&mut self, id: u64, leg: u64, generation: u32, notify_bank_loss: bool, now: f64) {
+        if notify_bank_loss {
+            // The bank slot is gone; what it had acknowledged is still known here.
+            let mut delivery = [None; 3];
+            self.drive(id, |owner, oracle| {
+                delivery = owner.observe_delivery(oracle);
+                Vec::new()
+            });
+            let observed = observations(delivery);
+            if !observed.is_empty() {
+                self.control.record(Record::LegClosed { route_id: leg, generation, observed, reason: None });
+            }
+        }
+        self.drive(id, |owner, oracle| owner.close_route(Side::Bank, notify_bank_loss, now, oracle));
+    }
+
+    /// The channel to node `peer` is gone, so every card leg to that node ends (NL-28).
+    /// Nothing is replayed: the owner end closes its route as on a bank loss, and the card
+    /// device end lets its bank slot go free for a new `OPEN`.
+    pub fn channel_lost(&mut self, peer: &[u8; 16], now: f64) {
+        let legs: Vec<u64> =
+            (self.node.legs.iter()).filter(|(_, card)| card.peer == *peer).map(|(&leg, _)| leg).collect();
+        for leg in legs {
+            self.detach(leg);
+        }
+        let owned: Vec<(u64, u64)> = (self.node.owned.iter())
+            .filter(|(_, id)| self.routes.get(id).and_then(|route| route.remote).is_some_and(|(_, to)| to == *peer))
+            .map(|(&leg, &id)| (leg, id))
+            .collect();
+        for (leg, id) in owned {
+            let Some(card) = self.node.table.route_mut(leg) else { continue };
+            let (accepted, generation) = (card.peer_epoch.is_some(), card.generation);
+            // The CLOSE has no channel to travel on.
+            let _ = card.close(close_reason::CARD_LOST);
+            if accepted {
+                self.end_owned(id, leg, generation, true, now);
+            } else {
+                self.drop_route(id);
+            }
         }
     }
 

@@ -80,8 +80,8 @@
     },
     {
       "path": "agent/README.md",
-      "bytes": 8344,
-      "sha256": "fa713ca8825fc09fc19b6503c582c7502dc295428776abef2c42d3a9abed6035"
+      "bytes": 9903,
+      "sha256": "886e44859da323d528c7620fd6908a487fe0749e6c5aeeeb3310954ec0f02384"
     },
     {
       "path": "agent/rustfmt.toml",
@@ -104,14 +104,24 @@
       "sha256": "89a5f28188c30f32de800530320eb99c3d96f9a0e122b46eb4c81e26f1d19a55"
     },
     {
+      "path": "agent/src/channel.rs",
+      "bytes": 27846,
+      "sha256": "118e31f108174173a5f0179a6ae7acc0125344a3feed4571fd809d7107d27d15"
+    },
+    {
       "path": "agent/src/datagrams.rs",
       "bytes": 2673,
       "sha256": "67db8151aa6c4832b2cfa27c18cdee87e73980f046908912778e40b290165c1c"
     },
     {
+      "path": "agent/src/epoch.rs",
+      "bytes": 1687,
+      "sha256": "9c1d66e704f73941fb53b9f554139b8a4812913d3dbd215d60a2fcef66c2a27b"
+    },
+    {
       "path": "agent/src/lib.rs",
-      "bytes": 938,
-      "sha256": "15f921c49f4010dbd88255c902a9d33b8f3414c8febe638d04443e2c6adb80b8"
+      "bytes": 1073,
+      "sha256": "18865161bff386b279771a7dc98defa10e02942612b7dc19e8951430b1291a0b"
     },
     {
       "path": "agent/src/link.rs",
@@ -140,8 +150,8 @@
     },
     {
       "path": "agent/src/relay.rs",
-      "bytes": 45907,
-      "sha256": "72571e4ac3a0c5119328ce37ef55aa17a62bfbac0bae25d82672c3deffbcec58"
+      "bytes": 47270,
+      "sha256": "b4b5058c89e13634f23373856a180e9a2432274c8e0d62b50b6aab04fcc8e781"
     },
     {
       "path": "agent/src/server.rs",
@@ -150,8 +160,8 @@
     },
     {
       "path": "agent/src/sockets.rs",
-      "bytes": 12812,
-      "sha256": "68a004aa5a81d6da6c27ff4a8dd01f2ebc33a1f7aa1f3f2cc3c74cd17e07e088"
+      "bytes": 15476,
+      "sha256": "74497cdb61b50112dc6e208ac90bfac7bd5d53a1e48f3d269894349b87c57633"
     },
     {
       "path": "agent/src/transport.rs",
@@ -162,6 +172,11 @@
       "path": "agent/src/wire.rs",
       "bytes": 5363,
       "sha256": "dc2d7bff1268f26bdddbc1e0197d0d90571bb2a8734705250074cc5be7d58b06"
+    },
+    {
+      "path": "agent/tests/epoch.rs",
+      "bytes": 1527,
+      "sha256": "caa00d1c5486291ae806b6cba4bef7703ac15f2c414b15453629035debc02123"
     },
     {
       "path": "agent/tests/link.rs",
@@ -177,6 +192,11 @@
       "path": "agent/tests/listener_vectors.rs",
       "bytes": 19685,
       "sha256": "6b86f899831fdfdcbf919c10be100c4a3ce65d5a8f8f81b5b8aa5801dc171846"
+    },
+    {
+      "path": "agent/tests/node_link_channels.rs",
+      "bytes": 23361,
+      "sha256": "592933927787cf67cb049fae8a8e0cb17ddadbe45d0a10810549a2d3fb26f3d6"
     },
     {
       "path": "agent/tests/node_link_vectors.rs",
@@ -202,6 +222,11 @@
       "path": "agent/tests/relay_vectors.rs",
       "bytes": 7207,
       "sha256": "ad84f255c63af70c15506a8fe2744b28f126e752c6eab9924e97af682b93afe7"
+    },
+    {
+      "path": "agent/tests/server_channels.rs",
+      "bytes": 21301,
+      "sha256": "796f448ce708905591f70a5d736670cc00005bdfd23d4b8cccb131bb0acdfc30"
     },
     {
       "path": "agent/tests/server_datagrams.rs",
@@ -465,8 +490,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 23823,
-      "sha256": "8d33aa2e26b60bb2ae6ce7d31db63bd0e386db9fcde29a3cdd2be3541d11830e"
+      "bytes": 24352,
+      "sha256": "ecdd24e13bb4424b6e0bf9eac3629ea42deb2d1330fd6dc61d9bfe384fd6089f"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -475,8 +500,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 32449,
-      "sha256": "5deabe2d61ae42e5ef7110f04a7826b6f078f9bf6db2306c20815d441d94c382"
+      "bytes": 33099,
+      "sha256": "b5bbcff10eb75acb12ea4d58dedf587d379dd5440b6a0c9a2505becdcaa10cf8"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -555,8 +580,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 28218,
-      "sha256": "7c08c5c0592a25ef3c03bd10530ba59bc43214e582983efc841d085e51331820"
+      "bytes": 28538,
+      "sha256": "7fd88ec555b72cf9998822dec2971ff4b55d878fd0ecc008359258d00d19af07"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -962,6 +987,11 @@
       "path": "docs/stage_reports/24_RESULT_EN.md",
       "bytes": 6128,
       "sha256": "570ae0106a39c2a159f8b14b0699adc601c39d2f97e4dcb9f61f15f8b7ba849c"
+    },
+    {
+      "path": "docs/stage_reports/25_RESULT_EN.md",
+      "bytes": 10208,
+      "sha256": "b9c27ab97388075425f0e8c9f67d8fb9c0e5e060929603b03c624baab4c02728"
     },
     {
       "path": "docs/summary_dashboard_references.json",
