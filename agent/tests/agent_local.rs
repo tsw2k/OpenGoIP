@@ -4,14 +4,17 @@
 
 use std::net::SocketAddr;
 
+use ed25519_dalek::{Signer, SigningKey};
 use opengoip_agent::admission::Store;
 use opengoip_agent::config::parse;
-use opengoip_agent::local::{LocalAuthority, LocalControl};
+use opengoip_agent::grant::{self, PublishedKey};
+use opengoip_agent::local::{LocalAuthority, LocalControl, SharedGranted};
 use opengoip_agent::node_link::RouteDescriptor;
 use opengoip_agent::owner::Check;
 use opengoip_agent::relay::Control;
 use opengoip_agent::server::Authority;
 use opengoip_agent::wire::SignedFrame;
+use sha2::{Digest, Sha256};
 
 const CONFIG: &str = "node = 11111111111111111111111111111111\nepoch_file = /tmp/e\ndevice_networks = 10.0.0.0/8\n\
 tunnel_address = 10.9.0.2\n\
@@ -36,17 +39,17 @@ fn descriptor(gateway: u8, bank_wire: u32) -> RouteDescriptor {
 
 #[test]
 fn only_configured_bindings_and_card_legs_are_authorized() {
-    let mut control = LocalControl::new(&parse(CONFIG).unwrap());
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), None);
     assert_eq!(control.check("local-1"), Check::Ready);
     assert_eq!(control.check("other"), Check::Revoked);
     assert!(control.card_started("local-1") && control.reset_saved("local-1"));
     assert!(control.route_closed("local-1", true, false));
     assert!(!control.route_closed("local-1", false, true));
-    let profile = control.leg_profile(&descriptor(0x22, 201), b"token").expect("the [card] section");
+    let profile = control.leg_profile(1, 1, &descriptor(0x22, 201), b"token").expect("the [card] section");
     assert!(profile.require_bank_atr && !profile.ghsfvt_long);
-    assert!(control.leg_profile(&descriptor(0x23, 201), b"token").is_none(), "another gateway node");
-    assert!(control.leg_profile(&descriptor(0x22, 202), b"token").is_none(), "another bank slot");
-    assert!(control.leg_profile(&descriptor(0x22, 201), b"forged").is_none(), "another grant");
+    assert!(control.leg_profile(1, 1, &descriptor(0x23, 201), b"token").is_none(), "another gateway node");
+    assert!(control.leg_profile(1, 1, &descriptor(0x22, 202), b"token").is_none(), "another bank slot");
+    assert!(control.leg_profile(1, 1, &descriptor(0x22, 201), b"forged").is_none(), "another grant");
 }
 
 #[test]
@@ -76,4 +79,52 @@ fn the_store_keeps_registrations_and_bank_slot_holders() {
     for _ in 0..30 {
         store.rejected("bad_signature", Some(101), Some(2), Some(1));
     }
+}
+
+/// A grant for route 7 at `generation`, signed with the vector test key A.
+fn signed(descriptor: &RouteDescriptor, generation: u32, flags: u8) -> Vec<u8> {
+    let key = SigningKey::from_bytes(&Sha256::digest(b"OpenGoIP grant vector key A").into());
+    let now = grant::unix_now();
+    let mut raw = vec![1u8];
+    raw.extend_from_slice(&grant::key_id(&key.verifying_key().to_bytes()));
+    raw.extend_from_slice(&7u64.to_le_bytes());
+    raw.extend_from_slice(&generation.to_le_bytes());
+    raw.extend_from_slice(&now.to_le_bytes());
+    raw.extend_from_slice(&(now + 600).to_le_bytes());
+    raw.push(flags);
+    let mut message = grant::CONTEXT.to_vec();
+    message.extend_from_slice(&descriptor.encode());
+    message.extend_from_slice(&raw);
+    raw.extend_from_slice(&key.sign(&message).to_bytes());
+    raw
+}
+
+#[test]
+fn with_an_authority_bindings_and_card_legs_follow_what_it_published() {
+    let shared = SharedGranted::default();
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), Some(shared.clone()));
+    assert_eq!(control.check("local-1"), Check::Ready, "a local binding of the file");
+    assert_eq!(control.check("remote-1"), Check::Revoked);
+    shared.lock().unwrap().bindings.insert("remote-1".into());
+    assert_eq!(control.check("remote-1"), Check::Ready);
+    shared.lock().unwrap().bindings.clear();
+    assert_eq!(control.check("remote-1"), Check::Revoked, "released at the authority");
+
+    let route = descriptor(0x22, 201);
+    let raw = signed(&route, 5, grant::GHSFVT_LONG);
+    assert!(control.leg_profile(7, 5, &route, &raw).is_none(), "no keys yet");
+    let key = SigningKey::from_bytes(&Sha256::digest(b"OpenGoIP grant vector key A").into()).verifying_key().to_bytes();
+    let now = grant::unix_now();
+    shared.lock().unwrap().keys = vec![PublishedKey::new(grant::key_id(&key), key, now - 60, now + 60).unwrap()];
+    let profile = control.leg_profile(7, 5, &route, &raw).expect("a grant under a published key");
+    assert!(profile.ghsfvt_long && !profile.require_bank_atr);
+    assert!(control.leg_profile(7, 6, &route, &raw).is_none(), "another generation");
+    assert!(control.leg_profile(8, 5, &route, &raw).is_none(), "another route");
+    assert!(control.leg_profile(7, 5, &descriptor(0x22, 202), &raw).is_none(), "another bank slot");
+    let mut elsewhere = descriptor(0x22, 201);
+    elsewhere.sim_node = [0x55; 16];
+    let for_elsewhere = signed(&elsewhere, 5, 0);
+    assert!(control.leg_profile(7, 5, &elsewhere, &for_elsewhere).is_none(), "a grant for another SIM node");
+    // The shared text of a [card] section counts for nothing once there is an authority.
+    assert!(control.leg_profile(1, 1, &route, b"token").is_none());
 }

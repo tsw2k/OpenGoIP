@@ -1,13 +1,16 @@
-//! The authority's part played from the configuration file, until the agent has its
-//! authority client.
+//! The authority's answers inside the agent.
 //!
 //! `LocalAuthority` gives the listener the configured credential table and an in-memory
 //! store: registrations, the TCP connection that registered each endpoint, the bank slot
 //! that each connection holds, and the last registration time for the UDP check.
-//! `LocalControl` answers the relay: a configured binding is authorized; the card start
-//! and reset fences are kept by the relay alone; a card leg is accepted when a `[card]`
-//! section names its gateway node, bank wire id and grant. `Opener` opens every configured
-//! binding when its devices are registered and free.
+//! `LocalControl` answers the relay: a configured binding, or one the authority holds for
+//! this node, is authorized; the card start and reset fences are kept by the relay alone.
+//! A card leg is accepted for its signed grant under the authority's published keys
+//! (NL-17), or, without an authority, when a `[card]` section names its gateway node, bank
+//! wire id and grant. `Opener` opens the bindings when their devices are registered and
+//! free; with an authority it also registers the node, sends heartbeats, refreshes the
+//! grant keys and the bindings, and asks the authority for the generation and grant of
+//! every `OPEN`.
 //!
 //! Records go to standard error as one line each, `event key=value ...`, for the
 //! service manager's journal. Rejected packets are logged at most `REJECTED_PER_MINUTE`
@@ -16,11 +19,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::admission::{Endpoint, Registry, Store};
+use crate::authority::{Client, Error as AuthorityError, RemoteBinding};
 use crate::channel::Mesh;
-use crate::config::{format_uuid, CardRule, Config, StaticBinding};
+use crate::config::{format_uuid, CardRule, Config};
+use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
 use crate::node_link::RouteDescriptor;
 use crate::owner::Check;
@@ -38,6 +44,8 @@ pub const REJECTED_PER_MINUTE: u32 = 20;
 pub const OPEN_INTERVAL_SECONDS: f64 = 1.0;
 /// The longest pause between `OPEN`s of a remote binding whose leg does not come up.
 pub const OPEN_BACKOFF_SECONDS: f64 = 60.0;
+/// The pause before the next call after the authority failed, if shorter than the interval.
+pub const AUTHORITY_RETRY_SECONDS: f64 = 5.0;
 
 /// Write one record line to standard error.
 pub fn log(event: &str, fields: &[(&str, &dyn std::fmt::Display)]) {
@@ -231,24 +239,68 @@ impl Store for LocalStore {
     }
 }
 
-/// The relay's authority answers, from the configuration.
+/// What the authority last published to this node: the grant keys, and the ids of the
+/// bindings it holds for this node as gateway node.
+#[derive(Debug, Default)]
+pub struct Granted {
+    pub keys: Vec<PublishedKey>,
+    pub bindings: HashSet<String>,
+}
+
+pub type SharedGranted = Arc<Mutex<Granted>>;
+
+/// The bindings of the last good refresh, until the opener takes them.
+type Latest = Arc<Mutex<Option<Vec<RemoteBinding>>>>;
+
+fn granted(shared: &SharedGranted) -> MutexGuard<'_, Granted> {
+    shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The relay's authority answers.
 pub struct LocalControl {
+    node: [u8; 16],
     bindings: HashSet<String>,
     cards: Vec<CardRule>,
+    /// Set when the node has an authority.
+    granted: Option<SharedGranted>,
 }
 
 impl LocalControl {
-    pub fn new(config: &Config) -> LocalControl {
+    pub fn new(config: &Config, granted: Option<SharedGranted>) -> LocalControl {
         LocalControl {
+            node: config.node,
             bindings: config.bindings.iter().map(|item| item.binding.id.clone()).collect(),
             cards: config.cards.clone(),
+            granted,
         }
+    }
+
+    fn signed_leg(
+        &self,
+        shared: &SharedGranted,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        raw: &[u8],
+    ) -> Result<Profile, &'static str> {
+        let keys = granted(shared).keys.clone();
+        let check = grant::Check {
+            descriptor,
+            route_id,
+            generation,
+            keys: &keys,
+            receiver: &self.node,
+            now: grant::unix_now(),
+        };
+        let grant = check.verify(raw)?;
+        Ok(Profile { ghsfvt_long: grant.ghsfvt_long(), require_bank_atr: grant.require_bank_atr() })
     }
 }
 
 impl Control for LocalControl {
     fn check(&mut self, binding: &str) -> Check {
-        if self.bindings.contains(binding) {
+        let granted = self.granted.as_ref().is_some_and(|shared| granted(shared).bindings.contains(binding));
+        if granted || self.bindings.contains(binding) {
             Check::Ready
         } else {
             Check::Revoked
@@ -268,19 +320,37 @@ impl Control for LocalControl {
         notify_bank_loss
     }
 
-    fn leg_profile(&mut self, descriptor: &RouteDescriptor, grant: &[u8]) -> Option<Profile> {
-        let rule = self.cards.iter().find(|card| {
-            card.gateway_node == descriptor.gateway_node
-                && card.bank_wire == descriptor.sim_wire_id
-                && card.grant == grant
-        });
-        if rule.is_none() {
+    fn leg_profile(
+        &mut self,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+    ) -> Option<Profile> {
+        let outcome = match &self.granted {
+            Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant),
+            None => (self.cards.iter())
+                .find(|card| {
+                    card.gateway_node == descriptor.gateway_node
+                        && card.bank_wire == descriptor.sim_wire_id
+                        && card.grant == grant
+                })
+                .map(|card| card.profile.clone())
+                .ok_or("no_card_rule"),
+        };
+        if let Err(reason) = outcome {
             log(
                 "leg_refused",
-                &[("gateway", &format_uuid(&descriptor.gateway_node)), ("bank_wire", &descriptor.sim_wire_id)],
+                &[
+                    ("route", &route_id),
+                    ("generation", &generation),
+                    ("gateway", &format_uuid(&descriptor.gateway_node)),
+                    ("bank_wire", &descriptor.sim_wire_id),
+                    ("reason", &reason),
+                ],
             );
         }
-        rule.map(|card| card.profile.clone())
+        outcome.ok()
     }
 
     fn record(&mut self, record: Record) {
@@ -339,9 +409,21 @@ fn derived_uuid(binding: &str, part: &str) -> [u8; 16] {
     uuid
 }
 
+/// Where a binding's leg comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Plan {
+    /// Line and bank slot on this node.
+    Local,
+    /// A remote bank slot from the file: shared-text grant, generation from the epoch.
+    Static { sim_node: [u8; 16], route_id: u64, grant: Vec<u8> },
+    /// A binding the authority holds: it assigns every generation and signs its grant.
+    Authority { route_id: u64, descriptor: RouteDescriptor },
+}
+
 struct Attempt {
-    item: StaticBinding,
-    /// Generations used by this process for a remote binding.
+    binding: Binding,
+    plan: Plan,
+    /// Generations used by this process for a static remote binding.
     count: u32,
     pending: bool,
     delay: f64,
@@ -349,14 +431,83 @@ struct Attempt {
     exhausted: bool,
 }
 
-/// Opens the configured bindings. A remote binding's generation is
-/// `epoch << 16 | n` for its n-th `OPEN` in this process: strictly increasing within the
-/// process, and above every generation of earlier processes, whose epochs were lower.
+impl Attempt {
+    fn new(binding: Binding, plan: Plan) -> Attempt {
+        Attempt { binding, plan, count: 0, pending: false, delay: OPEN_INTERVAL_SECONDS, next: 0.0, exhausted: false }
+    }
+}
+
+/// The node's side of the control plane, run on its own thread so that a slow or
+/// unreachable authority never holds up the opener or the channel log.
+struct Refresh {
+    client: Client,
+    epoch: u32,
+    interval: f64,
+    listen: Option<u16>,
+    granted: SharedGranted,
+    latest: Latest,
+    stop: Arc<AtomicBool>,
+}
+
+impl Refresh {
+    /// Register or send a heartbeat, then refresh the grant keys and the bindings.
+    fn round(&self, registered: &mut bool) -> Result<(), AuthorityError> {
+        if *registered {
+            if let Err(error) = self.client.heartbeat(self.epoch) {
+                // 409: the authority has another epoch for this node; register again.
+                *registered = !matches!(error, AuthorityError::Refused { status: 409, .. });
+                return Err(error);
+            }
+        } else {
+            self.client.register(self.epoch, self.listen, 0)?;
+            *registered = true;
+            log("authority_registered", &[("epoch", &self.epoch)]);
+        }
+        let keys = self.client.grant_keys()?;
+        let bindings = self.client.bindings()?;
+        let mut granted = granted(&self.granted);
+        if granted.keys != keys {
+            let ids: Vec<String> =
+                keys.iter().map(|key| key.key_id.iter().map(|b| format!("{b:02x}")).collect()).collect();
+            log("grant_keys", &[("keys", &ids.join(","))]);
+            granted.keys = keys;
+        }
+        drop(granted);
+        *self.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bindings);
+        Ok(())
+    }
+
+    fn run(self) {
+        let mut registered = false;
+        while !self.stop.load(Ordering::SeqCst) {
+            let pause = match self.round(&mut registered) {
+                Ok(()) => self.interval,
+                Err(error) => {
+                    log("authority_failed", &[("error", &error)]);
+                    self.interval.min(AUTHORITY_RETRY_SECONDS)
+                }
+            };
+            let until = sockets::now() + pause;
+            while !self.stop.load(Ordering::SeqCst) && sockets::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Opens the bindings. A static remote binding's generation is `epoch << 16 | n` for its
+/// n-th `OPEN` in this process: strictly increasing within the process, and above every
+/// generation of earlier processes, whose epochs were lower. A binding of the authority
+/// gets each generation from the authority.
 pub struct Opener {
     node: [u8; 16],
     epoch: u32,
     attempts: Vec<Attempt>,
     connected: HashSet<[u8; 16]>,
+    /// The control plane: the client for `OPEN`s, and the refresh thread until it starts.
+    authority: Option<(Client, SharedGranted, Latest)>,
+    sync: Option<Refresh>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Opener {
@@ -364,54 +515,98 @@ impl Opener {
         if epoch > 0xFFFF && config.bindings.iter().any(|item| item.remote.is_some()) {
             return Err(format!("epoch {epoch} leaves no room for static route generations"));
         }
-        let attempts = (config.bindings.iter().cloned())
-            .map(|item| Attempt {
-                item,
-                count: 0,
-                pending: false,
-                delay: OPEN_INTERVAL_SECONDS,
-                next: 0.0,
-                exhausted: false,
+        let attempts = (config.bindings.iter())
+            .map(|item| {
+                let plan = match &item.remote {
+                    None => Plan::Local,
+                    Some(remote) => Plan::Static {
+                        sim_node: remote.sim_node,
+                        route_id: remote.route_id,
+                        grant: remote.grant.clone(),
+                    },
+                };
+                Attempt::new(item.binding.clone(), plan)
             })
             .collect();
-        Ok(Opener { node: config.node, epoch, attempts, connected: HashSet::new() })
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut authority, mut sync) = (None, None);
+        if let Some(settings) = &config.authority {
+            let client = Client::new(settings.address, settings.source, config.node);
+            let (granted, latest) = (SharedGranted::default(), Arc::default());
+            authority = Some((client.clone(), Arc::clone(&granted), Arc::clone(&latest)));
+            sync = Some(Refresh {
+                client,
+                epoch,
+                interval: settings.interval,
+                listen: config.channels.as_ref().and_then(|channels| channels.listen),
+                granted,
+                latest,
+                stop: Arc::clone(&stop),
+            });
+        }
+        Ok(Opener { node: config.node, epoch, attempts, connected: HashSet::new(), authority, sync, stop })
     }
 
-    fn binding(&self, attempt: &Attempt) -> Binding {
-        let mut binding = attempt.item.binding.clone();
-        if let Some(remote) = &attempt.item.remote {
+    /// Start the refresh thread of the control plane, if the node has an authority.
+    pub fn start(&mut self) -> std::io::Result<()> {
+        if let Some(sync) = self.sync.take() {
+            std::thread::Builder::new().name("authority".into()).spawn(move || sync.run())?;
+        }
+        Ok(())
+    }
+
+    /// End the refresh thread at its next pause.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// What the authority published, for the relay's `LocalControl`; None without an authority.
+    pub fn granted(&self) -> Option<SharedGranted> {
+        self.authority.as_ref().map(|(_, granted, _)| Arc::clone(granted))
+    }
+
+    fn static_binding(&self, attempt: &Attempt) -> Binding {
+        let mut binding = attempt.binding.clone();
+        if let Plan::Static { sim_node, route_id, grant } = &attempt.plan {
             binding.remote = Some(Remote {
-                route_id: remote.route_id,
+                route_id: *route_id,
                 generation: (self.epoch << 16) | (attempt.count + 1),
                 descriptor: RouteDescriptor {
                     gateway_node: self.node,
                     gateway_line: derived_uuid(&binding.id, "line"),
                     gateway_wire_id: binding.line_wire,
-                    sim_node: remote.sim_node,
+                    sim_node: *sim_node,
                     sim_source: derived_uuid(&binding.id, "source"),
                     sim_wire_id: binding.bank_wire,
                     source_kind: 1,
                     transit_node: None,
                 },
-                grant: remote.grant.clone(),
+                grant: grant.clone(),
             });
         }
         binding
     }
 
-    /// One look at every binding, and at the channels for the log.
+    /// One look at the authority's latest bindings, at every binding, and at the channels
+    /// for the log.
     pub fn pass<C: Control>(&mut self, relay: &Shared<C, Mesh>, mesh: &Mesh, now: f64) {
         self.log_channels(mesh);
+        let latest = self.authority.as_ref().and_then(|(_, _, latest)| latest.lock().ok()?.take());
+        if let Some(bindings) = latest {
+            self.reconcile(bindings);
+        }
         for index in 0..self.attempts.len() {
             let attempt = &self.attempts[index];
-            let remote = attempt.item.remote.as_ref().map(|remote| (remote.route_id, remote.sim_node));
-            let Some((route_id, sim_node)) = remote else {
-                // A local route needs no generation; `open` declines while one is open.
-                let binding = self.binding(attempt);
-                if relay.lock().open(&binding, now) {
-                    log("route_opened", &[("binding", &binding.id)]);
+            let (route_id, sim_node) = match &attempt.plan {
+                Plan::Local => {
+                    // A local route needs no generation; `open` declines while one is open.
+                    if relay.lock().open(&attempt.binding, now) {
+                        log("route_opened", &[("binding", &attempt.binding.id)]);
+                    }
+                    continue;
                 }
-                continue;
+                Plan::Static { route_id, sim_node, .. } => (*route_id, *sim_node),
+                Plan::Authority { route_id, descriptor } => (*route_id, descriptor.sim_node),
             };
             if attempt.exhausted || !mesh.connected(&sim_node) {
                 continue;
@@ -431,19 +626,94 @@ impl Opener {
             if now < attempt.next {
                 continue;
             }
-            if attempt.count == 0xFFFF {
-                attempt.exhausted = true;
-                log("route_generations_exhausted", &[("binding", &attempt.item.binding.id)]);
-                continue;
-            }
-            let binding = self.binding(&self.attempts[index]);
+            let binding = match &attempt.plan {
+                Plan::Authority { descriptor, .. } => {
+                    let descriptor = descriptor.clone();
+                    let opened = match self.authority.as_ref().map(|(client, ..)| client.open(route_id, self.epoch)) {
+                        Some(Ok(opened)) => opened,
+                        Some(Err(error)) => {
+                            log(
+                                "route_open_refused",
+                                &[("binding", &attempt.binding.id), ("route", &route_id), ("error", &error)],
+                            );
+                            attempt.pending = true;
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    let mut binding = attempt.binding.clone();
+                    binding.remote =
+                        Some(Remote { route_id, generation: opened.generation, descriptor, grant: opened.grant });
+                    binding
+                }
+                _ => {
+                    if attempt.count == 0xFFFF {
+                        attempt.exhausted = true;
+                        log("route_generations_exhausted", &[("binding", &attempt.binding.id)]);
+                        continue;
+                    }
+                    self.static_binding(&self.attempts[index])
+                }
+            };
             if relay.lock().open(&binding, now) {
                 let attempt = &mut self.attempts[index];
                 attempt.pending = true;
-                attempt.count += 1;
+                if matches!(attempt.plan, Plan::Static { .. }) {
+                    attempt.count += 1;
+                }
                 let generation = binding.remote.as_ref().map_or(0, |remote| remote.generation);
                 log("route_opened", &[("binding", &binding.id), ("route", &route_id), ("generation", &generation)]);
             }
+        }
+    }
+
+    /// Follow the authority's bindings: add new ones, drop released ones.
+    fn reconcile(&mut self, bindings: Vec<RemoteBinding>) {
+        let wanted: HashMap<u64, &RemoteBinding> = bindings.iter().map(|item| (item.route_id, item)).collect();
+        self.attempts.retain(|attempt| {
+            let Plan::Authority { route_id, descriptor } = &attempt.plan else { return true };
+            let keep = wanted.get(route_id).is_some_and(|item| {
+                item.descriptor == *descriptor
+                    && item.name == attempt.binding.id
+                    && item.ghsfvt_long == attempt.binding.ghsfvt_long
+                    && item.require_bank_atr == attempt.binding.require_bank_atr
+            });
+            if !keep {
+                log("binding_released", &[("binding", &attempt.binding.id), ("route", route_id)]);
+            }
+            keep
+        });
+        for item in bindings {
+            let known = self.attempts.iter().any(|attempt| match &attempt.plan {
+                Plan::Authority { route_id, .. } => *route_id == item.route_id,
+                _ => false,
+            });
+            if known {
+                continue;
+            }
+            if self.attempts.iter().any(|attempt| attempt.binding.id == item.name) {
+                log("binding_conflict", &[("binding", &item.name), ("route", &item.route_id)]);
+                continue;
+            }
+            log("binding_added", &[("binding", &item.name), ("route", &item.route_id)]);
+            let binding = Binding {
+                id: item.name,
+                line_wire: item.descriptor.gateway_wire_id,
+                bank_wire: item.descriptor.sim_wire_id,
+                ghsfvt_long: item.ghsfvt_long,
+                require_bank_atr: item.require_bank_atr,
+                restart_after_peer: false,
+                authorized: true,
+                remote: None,
+            };
+            let plan = Plan::Authority { route_id: item.route_id, descriptor: item.descriptor };
+            self.attempts.push(Attempt::new(binding, plan));
+        }
+        if let Some((_, shared, _)) = &self.authority {
+            granted(shared).bindings = (self.attempts.iter())
+                .filter(|attempt| matches!(attempt.plan, Plan::Authority { .. }))
+                .map(|attempt| attempt.binding.id.clone())
+                .collect();
         }
     }
 

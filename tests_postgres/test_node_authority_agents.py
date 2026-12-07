@@ -1,0 +1,226 @@
+"""The Node Link authority with two site agent processes (NL-17, NL-27).
+
+The authority runs as in production: PostgreSQL, uvicorn on its tunnel address, no
+proxy headers. A gateway agent and a SIM agent, built from ``agent/``, call it from
+their own loopback addresses. The binding exists only at the authority. Set
+``GOIP_AGENT_BINARY`` to the agent binary to run this module; without it the tests skip.
+"""
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from uuid import UUID
+
+import uvicorn
+
+from goipcontrol import node_authority as authority
+from goipcontrol.database import Connection, migrate
+from goipcontrol.settings import Settings
+
+from test_foundation import PostgresCase
+
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT = os.environ.get('GOIP_AGENT_BINARY')
+GATEWAY = UUID('11111111-1111-1111-1111-111111111111')
+SIM = UUID('22222222-2222-2222-2222-222222222222')
+GATEWAY_IP, SIM_IP, AUTHORITY_IP = '127.9.0.1', '127.9.0.2', '127.9.0.9'
+SCENARIO = 'startup_select_get_response_tcp_rc4'
+
+
+def stack():
+    document = json.loads((ROOT / 'agent' / 'vectors' / 'stack.json').read_text(encoding='utf-8'))
+    scenario = next(item for item in document['scenarios'] if item['name'] == SCENARIO)
+    registrations = {item['name']: bytes.fromhex(item['chunks'][0][1]) for item in scenario['connections']}
+    return document, registrations
+
+
+def endpoints(document, role):
+    text = ''
+    for entry in document['endpoints']:
+        if entry['role'] != role or not entry['readable']:
+            continue
+        text += (f"[endpoint]\ngeneration = {entry['generation']}\ndevice_id = {entry['device_id']}\n"
+                 f"ordinal = {entry['ordinal']}\nrole = {'line' if role == 2 else 'bank'}\n"
+                 f"wire_id = {entry['wire_id']}\ntransport = {entry['transport']}\npassword = {entry['password']}\n")
+        if entry['cipher']:
+            text += f"key = {entry['cipher']}\n"
+        if entry['source_ip'] is not None:
+            text += 'source_ip = 127.0.0.1\n'
+    return text
+
+
+class Agent:
+    def __init__(self, directory, name, config):
+        path = Path(directory) / f'{name}.conf'
+        path.write_text(config, encoding='utf-8')
+        self.process = subprocess.Popen([AGENT, '--config', str(path)], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True)
+        self.lines = []
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        for line in self.process.stderr:
+            self.lines.append(line.rstrip('\n'))
+
+    def wait_for(self, prefix, count=1, seconds=15.0):
+        deadline = time.monotonic() + seconds
+        while sum(line.startswith(prefix) for line in list(self.lines)) < count:
+            if time.monotonic() > deadline:
+                raise AssertionError(f'no {count} x {prefix!r} in {self.lines}')
+            time.sleep(0.02)
+
+    def with_prefix(self, prefix):
+        return [line for line in list(self.lines) if line.startswith(prefix)]
+
+    def stop(self):
+        self.process.terminate()
+        code = self.process.wait(10)
+        self.reader.join(5)
+        self.process.stderr.close()
+        return code
+
+    def kill(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(10)
+        self.reader.join(5)
+        self.process.stderr.close()
+
+
+@unittest.skipUnless(AGENT, 'Set GOIP_AGENT_BINARY to the opengoip-agent binary')
+class AuthorityWithAgentsTests(PostgresCase):
+    def setUp(self):
+        super().setUp()
+        migrate(self.settings)
+        self.settings = Settings(database_url=self.settings.database_url.get_secret_value(),
+                                 node_authority_wrapping_key='ef' * 32)
+        now = int(time.time())
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, GATEWAY_IP)
+            authority.enroll(db, SIM, SIM_IP)
+            authority.add_key(db, self.settings, not_before=now - 60, not_after=now + 3600)
+            self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True)
+        with socket.socket() as probe:
+            probe.bind((AUTHORITY_IP, 0))
+            self.port = probe.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(authority.application(self.settings), host=AUTHORITY_IP,
+                                               port=self.port, proxy_headers=False, access_log=False,
+                                               log_level='warning'))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        while not server.started:
+            time.sleep(0.02)
+
+        def stop():
+            server.should_exit = True
+            thread.join(10)
+        self.addCleanup(stop)
+        self.directory = tempfile.mkdtemp(prefix='goip-agents-')
+
+    def config(self, node, address, peer, peer_address, extra, document, role):
+        return (f'node = {node}\nepoch_file = {self.directory}/{node}.epoch\ndevice_networks = 127.0.0.1\n'
+                f'device_host = {address}\ntransports = tcp_rc4:56300\ntunnel_address = {address}\n'
+                f'ping_interval = 1\nredial = 0.2\nauthority = {AUTHORITY_IP}:{self.port}\nauthority_interval = 1\n'
+                f'{extra}[peer]\nnode = {peer}\naddress = {peer_address}\n'
+                + ('port = 7400\n' if role == 1 else '') + endpoints(document, role))
+
+    def agent(self, name, config):
+        agent = Agent(self.directory, name, config)
+        self.addCleanup(agent.kill)
+        return agent
+
+    def generation(self):
+        with Connection(self.settings) as db:
+            return db.execute('SELECT generation FROM node_link_bindings WHERE route_id = ?',
+                              (self.route,)).fetchone()['generation']
+
+    def test_agents_open_the_binding_with_grants_of_the_authority(self):
+        document, registrations = stack()
+        gateway_config = self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2)
+        sim_config = self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1)
+        sim = self.agent('sim', sim_config)
+        sim.wait_for('grant_keys')
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        for round in (1, 2):
+            gateway = self.agent('gateway', gateway_config)
+            gateway.wait_for(f'binding_added binding=binding-remote route={self.route}')
+            gateway.wait_for('channel_up')
+            sim.wait_for('channel_up', round)
+            line = socket.create_connection((GATEWAY_IP, 56300))
+            line.sendall(registrations['line'])
+            sim.wait_for('leg_opened', round)
+            self.assertTrue(sim.with_prefix('leg_opened')[-1].startswith(
+                f'leg_opened route={self.route} generation={round} '), sim.lines)
+            self.assertEqual(self.generation(), round)
+            if round == 1:
+                self.assertEqual(gateway.stop(), 0, gateway.lines)
+                sim.wait_for('channel_down', round)
+                line.close()
+        with Connection(self.settings) as db:
+            nodes = {row['node_id']: row for row in db.execute(
+                'SELECT node_id, epoch, listen_port FROM node_link_nodes').fetchall()}
+        self.assertEqual((nodes[GATEWAY]['epoch'], nodes[GATEWAY]['listen_port']), (2, 7400))
+        self.assertEqual((nodes[SIM]['epoch'], nodes[SIM]['listen_port']), (1, None))
+
+        # Released at the authority: the gateway drops the binding and closes the route.
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+        gateway.wait_for(f'binding_released binding=binding-remote route={self.route}')
+        gateway.wait_for('route_closed')
+        self.assertEqual(self.generation(), 3, 'the release raised the generation')
+        time.sleep(2)
+        self.assertEqual(self.generation(), 3, 'no OPEN after the release')
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)
+        line.close()
+
+    def test_grant_keys_rotate_while_the_sites_run(self):
+        document, registrations = stack()
+        with Connection(self.settings) as db:
+            first = bytes(db.execute('SELECT key_id FROM node_link_grant_keys').fetchone()['key_id'])
+        sim = self.agent('sim', self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1))
+        sim.wait_for('grant_keys')
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        # A second key signs from now on; the SIM site learns of it at its next refresh.
+        now = int(time.time())
+        with Connection(self.settings) as db:
+            second = authority.add_key(db, self.settings, not_before=now - 1, not_after=now + 3600)
+        sim.wait_for('grant_keys', 2)
+        self.assertIn(f'keys={first.hex()},{second.hex()}', sim.with_prefix('grant_keys')[-1])
+        gateway_config = self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2)
+        gateway = self.agent('gateway', gateway_config)
+        gateway.wait_for('binding_added')
+        sim.wait_for('channel_up')
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        line.sendall(registrations['line'])
+        sim.wait_for('leg_opened')
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        sim.wait_for('channel_down')
+        line.close()
+        # The second key is revoked: the SIM site drops it, the authority signs with the first again.
+        with Connection(self.settings) as db:
+            authority.revoke_key(db, second)
+        sim.wait_for('grant_keys', 3)
+        self.assertTrue(sim.with_prefix('grant_keys')[-1].endswith(f'keys={first.hex()}'))
+        gateway = self.agent('gateway', gateway_config)
+        gateway.wait_for('binding_added')
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        self.addCleanup(line.close)
+        line.sendall(registrations['line'])
+        sim.wait_for('leg_opened', 2)
+        self.assertTrue(sim.with_prefix('leg_opened')[-1].startswith(f'leg_opened route={self.route} generation=2 '))
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)

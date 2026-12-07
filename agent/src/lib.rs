@@ -6,12 +6,16 @@
 //! (`transport`, `plain_tcp`, `admission`, `listener`, `datagrams`), the relay (`relay`) and, on Linux,
 //! device sockets and the accept loop (`sockets`, `server`) and the Node Link channels
 //! (`channel`, with the node epoch in `epoch`). The `opengoip-agent` binary runs them with
-//! a configuration file (`config`) that plays the authority's part (`local`). Conformance is checked against the vectors in
-//! `agent/vectors`, which `tools/agent_vectors.py` generates from the Python reference
-//! (architecture items NODE-28 and NODE-29).
+//! a configuration file (`config`). The route authority's part (`local`) comes either from
+//! that file alone or from a node authority (`authority`, Node Link NL-27), whose signed
+//! card-leg grants are checked by `grant` (NL-17). Conformance is checked against the
+//! vectors in `agent/vectors`, which `tools/agent_vectors.py` generates from the Python
+//! reference (architecture items NODE-28 and NODE-29).
 
 pub mod admission;
 pub mod atr;
+#[cfg(target_os = "linux")]
+pub mod authority;
 pub mod card_trace;
 #[cfg(target_os = "linux")]
 pub mod channel;
@@ -19,6 +23,7 @@ pub mod channel;
 pub mod config;
 pub mod datagrams;
 pub mod epoch;
+pub mod grant;
 pub mod link;
 pub mod listener;
 #[cfg(target_os = "linux")]

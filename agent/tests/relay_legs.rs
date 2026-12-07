@@ -67,7 +67,13 @@ impl Control for Authority {
 
     fn record(&mut self, _record: Record) {}
 
-    fn leg_profile(&mut self, _descriptor: &RouteDescriptor, _grant: &[u8]) -> Option<Profile> {
+    fn leg_profile(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        _descriptor: &RouteDescriptor,
+        _grant: &[u8],
+    ) -> Option<Profile> {
         Some(Profile { ghsfvt_long: true, require_bank_atr: false })
     }
 }

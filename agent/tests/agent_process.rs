@@ -11,15 +11,20 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use ed25519_dalek::{Signer, SigningKey};
+use opengoip_agent::config::{format_uuid, parse_uuid};
+use opengoip_agent::node_link::RouteDescriptor;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_opengoip-agent");
 const GATEWAY: &str = "11111111-1111-1111-1111-111111111111";
@@ -457,5 +462,451 @@ fn a_restarted_gateway_opens_the_route_again_with_a_higher_generation() {
         let (code, lines) = agent.stop();
         assert_eq!(code, 0, "{lines:#?}");
     }
+    drop((line, bank));
+}
+
+/// How the test authority spoils the grants it issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spoil {
+    Nothing,
+    /// Signed for another bank slot than the binding's.
+    OtherBankSlot,
+    /// Signed with a key that is not published.
+    UnpublishedKey,
+    /// Expired when issued.
+    Expired,
+}
+
+struct AuthorityState {
+    /// Tunnel address to node UUID and registered epoch.
+    nodes: HashMap<Ipv4Addr, (String, Option<u32>)>,
+    route_id: u64,
+    generation: u32,
+    released: bool,
+    publish_keys: bool,
+    /// Unix time of the start; the key window is fixed around it.
+    started: i64,
+    spoil: Spoil,
+    /// Source address, method and path of every call.
+    calls: Vec<(Ipv4Addr, String, String)>,
+}
+
+/// An authority on a loopback address that answers one binding as
+/// `goipcontrol/node_authority.py` does, and signs with the vector test key.
+struct TestAuthority {
+    address: SocketAddrV4,
+    state: Arc<Mutex<AuthorityState>>,
+}
+
+fn vector_key(name: &[u8]) -> SigningKey {
+    let mut seed = b"OpenGoIP grant vector key ".to_vec();
+    seed.extend_from_slice(name);
+    SigningKey::from_bytes(&Sha256::digest(&seed).into())
+}
+
+fn authority_descriptor(bank_wire: u32) -> RouteDescriptor {
+    RouteDescriptor {
+        gateway_node: parse_uuid(GATEWAY).unwrap(),
+        gateway_line: [0xa1; 16],
+        gateway_wire_id: 401,
+        sim_node: parse_uuid(SIM).unwrap(),
+        sim_source: [0xb2; 16],
+        sim_wire_id: bank_wire,
+        source_kind: 1,
+        transit_node: None,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+impl TestAuthority {
+    fn start(address: SocketAddrV4, nodes: &[(Ipv4Addr, &str)], route_id: u64) -> TestAuthority {
+        let listener = TcpListener::bind(address).unwrap();
+        let state = Arc::new(Mutex::new(AuthorityState {
+            nodes: nodes.iter().map(|(ip, node)| (*ip, (node.to_string(), None))).collect(),
+            route_id,
+            generation: 0,
+            released: false,
+            publish_keys: true,
+            started: unix_now(),
+            spoil: Spoil::Nothing,
+            calls: Vec::new(),
+        }));
+        let shared = Arc::clone(&state);
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let state = Arc::clone(&shared);
+                thread::spawn(move || TestAuthority::serve(stream, &state));
+            }
+        });
+        TestAuthority { address, state }
+    }
+
+    fn serve(mut stream: TcpStream, state: &Mutex<AuthorityState>) {
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let (head, body) = loop {
+            let count = stream.read(&mut chunk).unwrap_or(0);
+            if count == 0 {
+                return;
+            }
+            request.extend_from_slice(&chunk[..count]);
+            if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..end]).to_string();
+                let length = (head.lines())
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::to_string))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                while request.len() < end + 4 + length {
+                    let count = stream.read(&mut chunk).unwrap();
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                break (head, request[end + 4..end + 4 + length].to_vec());
+            }
+        };
+        let mut words = head.split(' ');
+        let (method, path) = (words.next().unwrap().to_string(), words.next().unwrap().to_string());
+        let SocketAddr::V4(peer) = stream.peer_addr().unwrap() else { panic!("IPv4 only") };
+        let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() };
+        let (status, reply) = TestAuthority::answer(state, *peer.ip(), &method, &path, &body);
+        let text = reply.to_string();
+        let response = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    }
+
+    fn answer(state: &Mutex<AuthorityState>, peer: Ipv4Addr, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let mut state = state.lock().unwrap();
+        state.calls.push((peer, method.to_string(), path.to_string()));
+        let refused = |status: u16, text: &str| (status, json!({"error": text}));
+        let Some((node, epoch)) = state.nodes.get(&peer).cloned() else { return refused(403, "not enrolled") };
+        let parts: Vec<&str> = path.trim_start_matches("/node-link/v1/").split('/').collect();
+        let epoch_in_body = body.get("epoch").and_then(Value::as_u64).map(|value| value as u32);
+        match (method, parts.as_slice()) {
+            ("POST", ["nodes", name, "register"]) if *name == node => {
+                let new = epoch_in_body.unwrap();
+                if epoch.is_some_and(|old| new < old) {
+                    return refused(409, "older epoch");
+                }
+                state.nodes.get_mut(&peer).unwrap().1 = Some(new);
+                (200, json!({"epoch": new}))
+            }
+            ("POST", ["nodes", name, "heartbeat"]) if *name == node => match epoch_in_body == epoch {
+                true => (200, json!({"epoch": epoch})),
+                false => refused(409, "not the registered epoch"),
+            },
+            ("GET", ["grant-keys"]) => {
+                let key = vector_key(b"A").verifying_key().to_bytes();
+                let keys = match state.publish_keys {
+                    true => vec![json!({"key_id": hex(&Sha256::digest(key)[..8]), "public_key": hex(&key),
+                                        "not_before": state.started - 3600, "not_after": state.started + 3600})],
+                    false => vec![],
+                };
+                (200, json!({"keys": keys}))
+            }
+            ("GET", ["nodes", name, "bindings"]) if *name == node => {
+                let mine = node == GATEWAY && !state.released;
+                let descriptor = authority_descriptor(501);
+                let bindings: Vec<Value> = mine
+                    .then(|| {
+                        json!({"route_id": state.route_id, "name": "binding-remote",
+                               "gateway_line": format_uuid(&descriptor.gateway_line), "gateway_wire_id": 401,
+                               "sim_node": SIM, "sim_source": format_uuid(&descriptor.sim_source),
+                               "sim_wire_id": 501, "source_kind": 1, "transit_node": null,
+                               "ghsfvt_long": true, "require_bank_atr": false})
+                    })
+                    .into_iter()
+                    .collect();
+                (200, json!({"bindings": bindings}))
+            }
+            ("POST", ["bindings", route, "open"]) => {
+                if node != GATEWAY || route.parse::<u64>() != Ok(state.route_id) {
+                    return refused(404, "not a binding of this node");
+                }
+                if state.released {
+                    return refused(409, "released");
+                }
+                if epoch_in_body != epoch {
+                    return refused(409, "not the registered epoch");
+                }
+                state.generation += 1;
+                let (issued, mut not_after) = (unix_now(), unix_now() + 600);
+                let (mut key, mut bank_wire) = (vector_key(b"A"), 501);
+                match state.spoil {
+                    Spoil::Nothing => {}
+                    Spoil::OtherBankSlot => bank_wire = 502,
+                    Spoil::UnpublishedKey => key = vector_key(b"unpublished"),
+                    Spoil::Expired => not_after = issued - 1,
+                }
+                let mut grant = vec![1u8];
+                grant.extend_from_slice(&Sha256::digest(key.verifying_key().to_bytes())[..8]);
+                grant.extend_from_slice(&state.route_id.to_le_bytes());
+                grant.extend_from_slice(&state.generation.to_le_bytes());
+                grant.extend_from_slice(&issued.to_le_bytes());
+                grant.extend_from_slice(&not_after.to_le_bytes());
+                grant.push(1);
+                let mut message = b"OpenGoIP Node Link grant 1\0".to_vec();
+                message.extend_from_slice(&authority_descriptor(bank_wire).encode());
+                message.extend_from_slice(&grant);
+                grant.extend_from_slice(&key.sign(&message).to_bytes());
+                (
+                    200,
+                    json!({"route_id": state.route_id, "generation": state.generation, "issued_at": issued,
+                             "not_after": not_after, "grant": hex(&grant)}),
+                )
+            }
+            _ => refused(403, "not this node's call"),
+        }
+    }
+
+    fn calls(&self, peer: Ipv4Addr, path_end: &str) -> usize {
+        let state = self.state.lock().unwrap();
+        state.calls.iter().filter(|(ip, _, path)| *ip == peer && path.ends_with(path_end)).count()
+    }
+}
+
+/// A gateway and a SIM site with an authority: no binding or card leg in either file.
+fn authority_sites(document: &Value, dir: &Path, base: u8, authority: SocketAddrV4) -> (String, String) {
+    let common = |node: &str, address: &str| {
+        format!(
+            "node = {node}\nepoch_file = {}\ndevice_networks = 127.0.0.1\ndevice_host = {address}\n\
+             transports = tcp_rc4:56300\ntunnel_address = {address}\nping_interval = 1\nredial = 0.2\n\
+             authority = {authority}\nauthority_interval = 1\n",
+            dir.join(format!("{node}.epoch")).display()
+        )
+    };
+    let (gateway, sim) = (format!("127.6.{base}.1"), format!("127.6.{base}.2"));
+    let gateway_config = format!(
+        "{}listen = 7400\n[peer]\nnode = {SIM}\naddress = {sim}\n{}",
+        common(GATEWAY, &gateway),
+        endpoints(document, 2)
+    );
+    let sim_config = format!(
+        "{}[peer]\nnode = {GATEWAY}\naddress = {gateway}\nport = 7400\n{}",
+        common(SIM, &sim),
+        endpoints(document, 1)
+    );
+    (gateway_config, sim_config)
+}
+
+fn rc4_scenario() -> (Value, impl Fn(&str) -> Vec<u8>) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/stack.json");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let scenario = (document["scenarios"].as_array().unwrap().iter())
+        .find(|scenario| scenario["name"] == "startup_select_get_response_tcp_rc4")
+        .unwrap()
+        .clone();
+    let registration = move |name: &str| {
+        let connection =
+            (scenario["connections"].as_array().unwrap().iter()).find(|item| item["name"] == name).unwrap();
+        unhex(&connection["chunks"][0][1])
+    };
+    (document, registration)
+}
+
+fn generations(agent: &Agent) -> Vec<u32> {
+    (agent.lines_with("leg_opened").iter())
+        .map(|line| line.split("generation=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_authority_assigns_every_generation_and_signs_the_grant() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority");
+    let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, 240, 1), Ipv4Addr::new(127, 6, 240, 2));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 240, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+        42,
+    );
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 240, authority.address);
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    sim.wait_for("grant_keys", 5.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    for round in 1..=2usize {
+        let gateway = Agent::start(&dir, "gateway", &gateway_config);
+        gateway.wait_for("binding_added binding=binding-remote route=42", 5.0);
+        let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+        line.write_all(&registration("line")).unwrap();
+        sim.wait_for_count("leg_opened", round, 10.0);
+        // The authority's generation, not one derived from the epoch.
+        assert_eq!(generations(&sim), (1..=round as u32).collect::<Vec<_>>());
+        assert!(sim.lines_with("leg_opened")[round - 1].starts_with("leg_opened route=42 "));
+        let (code, lines) = gateway.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+        sim.wait_for_count("channel_down", round, 10.0);
+        drop(line);
+    }
+    // Both nodes registered from their tunnel addresses, each gateway process once.
+    assert_eq!(authority.calls(gateway_ip, "/register"), 2);
+    assert_eq!(authority.calls(sim_ip, "/register"), 1);
+    assert!(authority.calls(sim_ip, "/heartbeat") >= 1);
+    assert_eq!(authority.calls(gateway_ip, "/open"), 2);
+    assert_eq!(authority.calls(sim_ip, "/open"), 0);
+    assert_eq!(authority.state.lock().unwrap().nodes[&gateway_ip].1, Some(2), "the second gateway epoch");
+
+    // A bank slot that comes back gets a leg of the next generation in the same process.
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    gateway.wait_for("binding_added", 5.0);
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    sim.wait_for_count("leg_opened", 3, 10.0);
+    drop(bank);
+    sim.wait_for("session_closed", 10.0);
+    gateway.wait_for("route_closed", 10.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    sim.wait_for_count("leg_opened", 4, 15.0);
+    assert_eq!(generations(&sim), vec![1, 2, 3, 4]);
+
+    // Released at the authority: the gateway drops the binding and closes the live route.
+    authority.state.lock().unwrap().released = true;
+    gateway.wait_for("binding_released binding=binding-remote route=42", 5.0);
+    gateway.wait_for_count("route_closed", 2, 20.0);
+    let opens = authority.calls(gateway_ip, "/open");
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(authority.calls(gateway_ip, "/open"), opens, "no OPEN after the release");
+    // A new binding of the same line and bank slot: the SIM site freed the slot at the close.
+    {
+        let mut state = authority.state.lock().unwrap();
+        (state.route_id, state.generation, state.released) = (44, 0, false);
+    }
+    gateway.wait_for("binding_added binding=binding-remote route=44", 5.0);
+    sim.wait_for("leg_opened route=44 generation=1 ", 15.0);
+    for agent in [gateway, sim] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
+    drop((line, bank));
+}
+
+#[test]
+fn a_card_leg_needs_a_grant_the_authority_signed_for_it() {
+    let (document, registration) = rc4_scenario();
+    let cases =
+        [(Spoil::OtherBankSlot, "signature"), (Spoil::UnpublishedKey, "unknown_key"), (Spoil::Expired, "expired")];
+    for (index, (spoil, reason)) in cases.into_iter().enumerate() {
+        let base = 241 + index as u8;
+        let dir = directory(&format!("authority_{reason}"));
+        let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, base, 1), Ipv4Addr::new(127, 6, base, 2));
+        let authority = TestAuthority::start(
+            SocketAddrV4::new(Ipv4Addr::new(127, 6, base, 9), 7401),
+            &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+            42,
+        );
+        authority.state.lock().unwrap().spoil = spoil;
+        let (gateway_config, sim_config) = authority_sites(&document, &dir, base, authority.address);
+        let sim = Agent::start(&dir, "sim", &sim_config);
+        sim.wait_for("grant_keys", 5.0);
+        let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+        bank.write_all(&registration("bank")).unwrap();
+        let gateway = Agent::start(&dir, "gateway", &gateway_config);
+        gateway.wait_for("binding_added", 5.0);
+        let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+        line.write_all(&registration("line")).unwrap();
+        sim.wait_for("leg_refused route=42 generation=1 ", 10.0);
+        assert!(
+            sim.lines_with("leg_refused")[0].ends_with(&format!("reason={reason}")),
+            "{:?}",
+            sim.lines_with("leg_refused")
+        );
+        // The gateway keeps asking, each time for a new generation, and is refused each time.
+        sim.wait_for("leg_refused route=42 generation=2 ", 10.0);
+        assert!(sim.lines_with("leg_opened").is_empty());
+
+        // Once the authority signs properly, the next OPEN brings the leg up.
+        authority.state.lock().unwrap().spoil = Spoil::Nothing;
+        sim.wait_for("leg_opened route=42 ", 20.0);
+        for agent in [gateway, sim] {
+            let (code, lines) = agent.stop();
+            assert_eq!(code, 0, "{lines:#?}");
+        }
+        drop((line, bank));
+    }
+}
+
+#[test]
+fn a_sim_site_accepts_no_leg_before_it_has_the_keys() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority_keys");
+    let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, 244, 1), Ipv4Addr::new(127, 6, 244, 2));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 244, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+        43,
+    );
+    authority.state.lock().unwrap().publish_keys = false;
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 244, authority.address);
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    sim.wait_for("authority_registered", 5.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    gateway.wait_for("binding_added", 5.0);
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    sim.wait_for("leg_refused route=43 generation=1 ", 10.0);
+    assert!(sim.lines_with("leg_refused")[0].ends_with("reason=unknown_key"));
+    authority.state.lock().unwrap().publish_keys = true;
+    sim.wait_for("grant_keys", 5.0);
+    sim.wait_for("leg_opened route=43 ", 20.0);
+    // An authority that lost the node's registration refuses its heartbeat; the node registers again.
+    authority.state.lock().unwrap().nodes.get_mut(&sim_ip).unwrap().1 = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sim.lines_with("authority_registered").len() < 2 {
+        assert!(Instant::now() < deadline, "no new registration after a refused heartbeat");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(authority.state.lock().unwrap().nodes[&sim_ip].1.is_some());
+    for agent in [gateway, sim] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
+    drop((line, bank));
+}
+
+#[test]
+fn a_silent_authority_does_not_hold_up_local_bindings() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority_silent");
+    // An authority that accepts connections and never answers.
+    let silent = TcpListener::bind("127.6.245.9:7401").unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = Arc::clone(&held);
+    thread::spawn(move || {
+        for stream in silent.incoming().map_while(Result::ok) {
+            keep.lock().unwrap().push(stream);
+        }
+    });
+    let config = format!(
+        "node = {GATEWAY}\nepoch_file = {}\ndevice_networks = 127.0.0.1\ndevice_host = 127.6.245.1\n\
+         transports = tcp_rc4:56300\ntunnel_address = 127.6.245.1\nauthority = 127.6.245.9:7401\n{}{}\
+         [binding]\nid = local\nline_wire = 401\nbank_wire = 501\nghsfvt_long = true\n",
+        dir.join("epoch").display(),
+        endpoints(&document, 2),
+        endpoints(&document, 1),
+    );
+    let agent = Agent::start(&dir, "gateway", &config);
+    let ready = agent.wait_for("ready", 5.0);
+    let mut bank = TcpStream::connect("127.6.245.1:56300").unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    let mut line = TcpStream::connect("127.6.245.1:56300").unwrap();
+    line.write_all(&registration("line")).unwrap();
+    let opened = agent.wait_for("route_opened binding=local", 5.0);
+    assert!(opened - ready < Duration::from_secs(3), "{:?}", opened - ready);
+    // The authority call times out on its own thread.
+    agent.wait_for("authority_failed error=unreachable", 10.0);
+    assert!(!held.lock().unwrap().is_empty());
+    let (code, lines) = agent.stop();
+    assert_eq!(code, 0, "{lines:#?}");
     drop((line, bank));
 }

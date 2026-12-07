@@ -124,3 +124,44 @@ fn every_error_names_its_line() {
         assert!(error.contains(expected), "expected {expected:?}, got {error:?}");
     }
 }
+
+#[test]
+fn an_authority_holds_the_cross_site_bindings() {
+    let with = |extra: &str| base().replace("device_networks", &format!("{extra}device_networks"));
+    let config = parse(&with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\n")).unwrap();
+    let authority = config.authority.expect("the authority");
+    assert_eq!(authority.address, "10.9.0.254:7401".parse().unwrap());
+    assert_eq!((authority.source, authority.interval), (Ipv4Addr::new(10, 9, 0, 1), 30.0));
+    let faster = parse(&with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\nauthority_interval = 5\n"));
+    assert_eq!(faster.unwrap().authority.unwrap().interval, 5.0);
+    // Local bindings stay in the file.
+    let local = with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\n")
+        + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\n";
+    assert_eq!(parse(&local).unwrap().bindings.len(), 1);
+    assert!(parse(&base()).unwrap().authority.is_none());
+
+    let authority = with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\n");
+    let cases: Vec<(String, &str)> = vec![
+        (with("authority = 10.9.0.254:7401\n"), "line 3: `authority` needs `tunnel_address`"),
+        (with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254\n"), "line 4: `authority` expects address:port"),
+        (with("tunnel_address = 10.9.0.1\nauthority_interval = 5\n"), "line 4: `authority_interval` needs `authority`"),
+        (authority.replace("7401\n", "7401\nauthority_interval = 0.5\n"), "line 5: `authority_interval` needs"),
+        (authority.replace("7401\n", "7401\nauthority_interval = soon\n"), "line 5: `authority_interval` is not valid"),
+        (
+            authority.clone()
+                + &format!(
+                    "[peer]\nnode = {PEER}\naddress = 10.9.0.2\n[binding]\nid = r\nline_wire = 101\nbank_wire = 501\n\
+                     sim_node = {PEER}\nroute_id = 4\ngrant = g\n"
+                ),
+            "line 27: with an authority, cross-site bindings come from the authority",
+        ),
+        (
+            authority.clone() + &format!("[peer]\nnode = {PEER}\naddress = 10.9.0.2\n[card]\ngateway_node = {PEER}\n"),
+            "line 23: with an authority, card legs are accepted by their signed grants",
+        ),
+    ];
+    for (text, expected) in cases {
+        let error = parse(&text).expect_err(expected);
+        assert!(error.contains(expected), "expected {expected:?}, got {error:?}");
+    }
+}

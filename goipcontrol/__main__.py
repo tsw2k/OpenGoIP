@@ -17,6 +17,7 @@ from .device_setup import PORT as PROVISION_PORT
 from .jobs import JobQueue, QueueError
 from .integrations import Worker
 from .legacy_import import LegacyImportError, import_sqlite
+from .node_authority import AuthorityError as NodeAuthorityError
 from . import postgres_backup
 from .settings import Settings
 
@@ -54,6 +55,27 @@ def main():
     backup = commands.add_parser('postgres-backup', help='Create, verify, or restore a PostgreSQL backup bundle')
     backup.add_argument('action', choices=('create','verify','restore'))
     backup.add_argument('directory', type=Path)
+    authority = commands.add_parser('node-authority', help='Serve the Node Link control plane on the tunnel address')
+    authority.add_argument('--host', required=True, help='The authority tunnel address (IPv4)')
+    authority.add_argument('--port', type=int, default=7401)
+    enroll = commands.add_parser('node-enroll', help='Enroll a Node Link node with its tunnel address')
+    enroll.add_argument('node')
+    enroll.add_argument('tunnel_address')
+    binding = commands.add_parser('node-binding-add', help='Create a cross-site binding; prints its route id')
+    binding.add_argument('name')
+    binding.add_argument('--gateway-node', required=True)
+    binding.add_argument('--line-wire', type=int, required=True)
+    binding.add_argument('--sim-node', required=True)
+    binding.add_argument('--bank-wire', type=int, required=True)
+    binding.add_argument('--ghsfvt-long', action='store_true')
+    binding.add_argument('--require-bank-atr', action='store_true')
+    release = commands.add_parser('node-binding-release', help='Release a cross-site binding')
+    release.add_argument('route_id', type=int)
+    key = commands.add_parser('node-grant-key', help='Add an Ed25519 grant key; prints its key id')
+    key.add_argument('--starts-in-days', type=float, default=0.0)
+    key.add_argument('--days', type=float, default=90.0)
+    revoke = commands.add_parser('node-grant-key-revoke', help='Revoke a grant key')
+    revoke.add_argument('key_id')
     args = parser.parse_args()
     try:
         if args.command == 'postgres-backup' and args.action == 'verify':
@@ -124,6 +146,39 @@ def main():
                 raise ValueError('Set GOIP_GATEWAY_WRAPPING_KEY before starting the Auto-provision listener.')
             run(create_app(settings, args.allow_network), host=args.host, port=PROVISION_PORT,
                 access_log=False, proxy_headers=False, limit_concurrency=64)
+        elif args.command == 'node-authority':
+            from ipaddress import IPv4Address
+            from uvicorn import run
+            from .node_authority import application
+
+            if settings.node_authority_wrapping_key is None:
+                raise ValueError('Set GOIP_NODE_AUTHORITY_WRAPPING_KEY before starting the Node Link authority.')
+            logging.basicConfig(format='%(message)s', level=logging.INFO)
+            run(application(settings), host=str(IPv4Address(args.host)), port=args.port, access_log=False,
+                proxy_headers=False, limit_concurrency=64)
+        elif args.command.startswith('node-'):
+            import time
+            from . import node_authority as authority
+
+            with Connection(settings) as db:
+                require_current_schema(db)
+                if args.command == 'node-enroll':
+                    print(authority.enroll(db, args.node, args.tunnel_address))
+                elif args.command == 'node-binding-add':
+                    print(authority.add_binding(db, name=args.name, gateway_node=args.gateway_node,
+                                                gateway_wire_id=args.line_wire, sim_node=args.sim_node,
+                                                sim_wire_id=args.bank_wire, ghsfvt_long=args.ghsfvt_long,
+                                                require_bank_atr=args.require_bank_atr))
+                elif args.command == 'node-binding-release':
+                    authority.release_binding(db, args.route_id)
+                    print('Binding released.')
+                elif args.command == 'node-grant-key':
+                    start = int(time.time() + args.starts_in_days * 86400)
+                    print(authority.add_key(db, settings, not_before=start,
+                                            not_after=start + int(args.days * 86400)).hex())
+                else:
+                    authority.revoke_key(db, bytes.fromhex(args.key_id))
+                    print('Grant key revoked.')
         elif args.command == 'serve':
             from uvicorn import run
             from .app import create_app
@@ -141,6 +196,8 @@ def main():
             print(json.dumps({'recovered': recovered, 'job_id': lease.job_id if lease else None, 'outcome': outcome}))
     except ValidationError:
         parser.exit(1, 'Check the GOIP_DATABASE_URL and GOIP_SECURE_COOKIE settings.\n')
+    except NodeAuthorityError as error:
+        parser.exit(1, f'{error.message}\n')
     except (SchemaError, LegacyImportError, QueueError, postgres_backup.BackupError, ValueError) as error:
         parser.exit(1, f'{error}\n')
     except (psycopg.Error, sqlite3.Error, OSError):

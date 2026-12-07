@@ -277,7 +277,13 @@ impl Control for Scripted {
         notify_bank_loss && self.oracle.notify
     }
 
-    fn leg_profile(&mut self, _descriptor: &RouteDescriptor, grant: &[u8]) -> Option<Profile> {
+    fn leg_profile(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        _descriptor: &RouteDescriptor,
+        grant: &[u8],
+    ) -> Option<Profile> {
         assert_eq!(grant, GRANT);
         self.profile.clone()
     }

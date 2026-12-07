@@ -1,0 +1,387 @@
+"""Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-17, NL-18, NL-27).
+
+The authority enrolls nodes with the tunnel address they call from, keeps the
+Ed25519 grant keys and the ledger of cross-site bindings, and serves the node
+control plane as plain HTTP on its WireGuard tunnel address. A caller is
+identified by its source address; nothing in the request can claim another node.
+"""
+
+from datetime import datetime, timezone
+from ipaddress import IPv4Address, ip_address
+import json
+from os import urandom
+import re
+import time
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from goipcore import node_grant
+from goipcore.node_link import RouteDescriptor, SourceKind
+
+from .database import Connection, require_current_schema
+
+
+PREFIX = '/node-link/v1'
+GRANT_SECONDS = 600
+MAX_BODY = 4096
+MAX_U32 = 0xFFFFFFFF
+NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
+WRAP_CONTEXT = b'OpenGoIP Node Link grant key\x00'
+NIL = UUID(int=0)
+
+
+class AuthorityError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def unix(value: datetime) -> int:
+    return int(value.timestamp())
+
+
+def moment(seconds) -> datetime:
+    return datetime.fromtimestamp(seconds, timezone.utc)
+
+
+def node_uuid(value):
+    try:
+        node = value if isinstance(value, UUID) else UUID(str(value))
+    except ValueError:
+        raise AuthorityError(400, 'Expected a node UUID') from None
+    if node == NIL:
+        raise AuthorityError(400, 'Expected a node UUID')
+    return node
+
+
+def u32(value, field, *, low=1):
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= MAX_U32:
+        raise AuthorityError(400, f'`{field}` must be an integer from {low} to {MAX_U32}')
+    return value
+
+
+def tunnel_ipv4(value):
+    try:
+        address = ip_address(str(value))
+    except ValueError:
+        raise AuthorityError(400, 'Expected an IPv4 tunnel address') from None
+    if not isinstance(address, IPv4Address) or address.is_unspecified or address.is_multicast:
+        raise AuthorityError(400, 'Expected an IPv4 tunnel address')
+    return address
+
+
+# Operator side: enrollment, keys and the binding ledger.
+
+def enroll(db, node, tunnel_address):
+    """Enroll `node`, or move it to a new tunnel address."""
+    node, address = node_uuid(node), tunnel_ipv4(tunnel_address)
+    with db.write_transaction():
+        owner = db.execute('SELECT node_id FROM node_link_nodes WHERE tunnel_address = ?', (str(address),)).fetchone()
+        if owner and owner['node_id'] != node:
+            raise AuthorityError(409, f'Tunnel address {address} belongs to node {owner["node_id"]}')
+        db.execute('INSERT INTO node_link_nodes(node_id, tunnel_address) VALUES (?, ?) '
+                   'ON CONFLICT (node_id) DO UPDATE SET tunnel_address = EXCLUDED.tunnel_address',
+                   (node, str(address)))
+    return node
+
+
+def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
+                require_bank_atr=False, source_kind=SourceKind.BANK):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise AuthorityError(400, 'A binding name has 1 to 64 letters, digits, dots, dashes or underscores')
+    gateway, sim = node_uuid(gateway_node), node_uuid(sim_node)
+    if gateway == sim:
+        raise AuthorityError(400, 'A cross-site binding needs two different nodes')
+    u32(gateway_wire_id, 'gateway_wire_id')
+    u32(sim_wire_id, 'sim_wire_id')
+    kind = SourceKind(source_kind)
+    with db.write_transaction():
+        known = {row['node_id'] for row in db.execute(
+            'SELECT node_id FROM node_link_nodes WHERE node_id IN (?, ?)', (gateway, sim)).fetchall()}
+        for node in (gateway, sim):
+            if node not in known:
+                raise AuthorityError(404, f'Node {node} is not enrolled')
+        for column, node, value, what in (('name', gateway, name, 'name'),
+                                         ('gateway_wire_id', gateway, gateway_wire_id, 'line'),
+                                         ('sim_wire_id', sim, sim_wire_id, 'bank slot')):
+            owner = 'sim_node' if column == 'sim_wire_id' else 'gateway_node'
+            if db.execute(f'SELECT 1 FROM node_link_bindings WHERE {owner} = ? AND {column} = ? '
+                          'AND released_at IS NULL', (node, value)).fetchone():
+                raise AuthorityError(409, f'A live binding already uses this {what}')
+        row = db.execute(
+            'INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, source_kind, '
+            'ghsfvt_long, require_bank_atr) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING route_id',
+            (name, gateway, gateway_wire_id, sim, sim_wire_id, int(kind), bool(ghsfvt_long),
+             bool(require_bank_atr))).fetchone()
+    return row['route_id']
+
+
+def release_binding(db, route_id):
+    """Release a binding. Its generation rises, so no earlier grant opens it again."""
+    with db.write_transaction():
+        row = db.execute('UPDATE node_link_bindings SET released_at = clock_timestamp(), '
+                         'generation = LEAST(generation + 1, ?) WHERE route_id = ? AND released_at IS NULL '
+                         'RETURNING generation', (MAX_U32, route_id)).fetchone()
+    if row is None:
+        raise AuthorityError(404, f'No live binding has route id {route_id}')
+    return row['generation']
+
+
+def wrapping(settings):
+    if settings.node_authority_wrapping_key is None:
+        raise AuthorityError(503, 'GOIP_NODE_AUTHORITY_WRAPPING_KEY is not configured')
+    return AESGCM(bytes.fromhex(settings.node_authority_wrapping_key.get_secret_value()))
+
+
+def add_key(db, settings, *, not_before, not_after):
+    """Create a grant key valid from `not_before` to `not_after` (Unix seconds)."""
+    if not not_before < not_after:
+        raise AuthorityError(400, 'A key window ends after it starts')
+    private = Ed25519PrivateKey.generate()
+    public = node_grant.public_bytes(private.public_key())
+    ident = node_grant.key_id(public)
+    nonce = urandom(12)
+    raw = private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    wrapped = nonce + wrapping(settings).encrypt(nonce, raw, WRAP_CONTEXT + ident)
+    with db.write_transaction():
+        db.execute('INSERT INTO node_link_grant_keys(key_id, public_key, wrapped_private_key, not_before, not_after) '
+                   'VALUES (?, ?, ?, ?, ?)', (ident, public, wrapped, moment(not_before), moment(not_after)))
+    return ident
+
+
+def revoke_key(db, key_id):
+    with db.write_transaction():
+        row = db.execute('UPDATE node_link_grant_keys SET revoked_at = clock_timestamp() '
+                         'WHERE key_id = ? AND revoked_at IS NULL RETURNING key_id', (bytes(key_id),)).fetchone()
+    if row is None:
+        raise AuthorityError(404, 'No unrevoked key has this id')
+
+
+def published_keys(db, now):
+    rows = db.execute('SELECT key_id, public_key, not_before, not_after FROM node_link_grant_keys '
+                      'WHERE revoked_at IS NULL AND not_after > ? ORDER BY not_before, key_id',
+                      (moment(now),)).fetchall()
+    return [node_grant.PublishedKey(bytes(row['key_id']), bytes(row['public_key']), unix(row['not_before']),
+                                    unix(row['not_after'])) for row in rows]
+
+
+def signing_key(db, settings, now):
+    row = db.execute('SELECT key_id, wrapped_private_key FROM node_link_grant_keys WHERE revoked_at IS NULL '
+                     'AND not_before <= ? AND not_after > ? ORDER BY not_before DESC, key_id LIMIT 1',
+                     (moment(now), moment(now))).fetchone()
+    if row is None:
+        raise AuthorityError(503, 'No grant key is valid now')
+    wrapped, ident = bytes(row['wrapped_private_key']), bytes(row['key_id'])
+    try:
+        raw = wrapping(settings).decrypt(wrapped[:12], wrapped[12:], WRAP_CONTEXT + ident)
+    except InvalidTag:
+        raise AuthorityError(503, 'The grant key does not open with the configured wrapping key') from None
+    return Ed25519PrivateKey.from_private_bytes(raw)
+
+
+# Node side: the operations of NL-27.
+
+def node_at(db, address):
+    """The enrolled node whose tunnel address is `address`."""
+    row = db.execute('SELECT node_id, epoch FROM node_link_nodes WHERE tunnel_address = ?', (str(address),)).fetchone()
+    if row is None:
+        raise AuthorityError(403, 'This address is not enrolled')
+    return row
+
+
+def caller(db, node, address):
+    """The enrolled node that `address` belongs to must be `node`."""
+    node = node_uuid(node)
+    row = node_at(db, address)
+    if row['node_id'] != node:
+        raise AuthorityError(403, 'This address does not belong to the node')
+    return row
+
+
+def register(db, node, address, body, now):
+    epoch = u32(body.get('epoch'), 'epoch')
+    port = body.get('listen_port')
+    if port is not None and (not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535):
+        raise AuthorityError(400, '`listen_port` must be null or a port from 1 to 65535')
+    features = u32(body.get('features', 0), 'features', low=0)
+    with db.write_transaction():
+        row = caller(db, node, address)
+        if row['epoch'] is not None and epoch < row['epoch']:
+            raise AuthorityError(409, f'Epoch {epoch} is older than the registered epoch {row["epoch"]}')
+        db.execute('UPDATE node_link_nodes SET epoch = ?, listen_port = ?, features = ?, registered_at = ?, '
+                   'heartbeat_at = ? WHERE node_id = ?', (epoch, port, features, moment(now), moment(now), row['node_id']))
+    return {'epoch': epoch}
+
+
+def current_epoch(row, body):
+    epoch = u32(body.get('epoch'), 'epoch')
+    if row['epoch'] != epoch:
+        raise AuthorityError(409, f'Epoch {epoch} is not the registered epoch')
+    return epoch
+
+
+def heartbeat(db, node, address, body, now):
+    with db.write_transaction():
+        row = caller(db, node, address)
+        epoch = current_epoch(row, body)
+        db.execute('UPDATE node_link_nodes SET heartbeat_at = ? WHERE node_id = ?', (moment(now), row['node_id']))
+    return {'epoch': epoch}
+
+
+def grant_keys(db, address, now):
+    node_at(db, address)
+    return {'keys': [{'key_id': key.key_id.hex(), 'public_key': key.public_key.hex(), 'not_before': key.not_before,
+                      'not_after': key.not_after} for key in published_keys(db, now)]}
+
+
+BINDING_COLUMNS = ('route_id, name, gateway_node, gateway_line, gateway_wire_id, sim_node, sim_source, sim_wire_id, '
+                   'source_kind, ghsfvt_long, require_bank_atr, generation')
+
+
+def descriptor(row):
+    return RouteDescriptor(row['gateway_node'], row['gateway_line'], row['gateway_wire_id'], row['sim_node'],
+                           row['sim_source'], row['sim_wire_id'], row['source_kind'])
+
+
+def bindings(db, node, address):
+    row = caller(db, node, address)
+    rows = db.execute(f'SELECT {BINDING_COLUMNS} FROM node_link_bindings WHERE gateway_node = ? '
+                      'AND released_at IS NULL ORDER BY route_id', (row['node_id'],)).fetchall()
+    return {'bindings': [{
+        'route_id': item['route_id'], 'name': item['name'], 'gateway_line': str(item['gateway_line']),
+        'gateway_wire_id': item['gateway_wire_id'], 'sim_node': str(item['sim_node']),
+        'sim_source': str(item['sim_source']), 'sim_wire_id': item['sim_wire_id'],
+        'source_kind': item['source_kind'], 'transit_node': None, 'ghsfvt_long': item['ghsfvt_long'],
+        'require_bank_atr': item['require_bank_atr'],
+    } for item in rows]}
+
+
+def granted(db, settings, row, generation, now):
+    issued = int(now)
+    not_after = issued + GRANT_SECONDS
+    grant = node_grant.sign(signing_key(db, settings, now), descriptor(row), route_id=row['route_id'],
+                            generation=generation, issued_at=issued, not_after=not_after,
+                            ghsfvt_long=row['ghsfvt_long'], require_bank_atr=row['require_bank_atr'])
+    return {'route_id': row['route_id'], 'generation': generation, 'issued_at': issued, 'not_after': not_after,
+            'grant': grant.hex()}
+
+
+def owned_binding(db, node_row, route_id):
+    row = db.execute(f'SELECT {BINDING_COLUMNS}, released_at FROM node_link_bindings WHERE route_id = ? '
+                     'AND gateway_node = ? FOR UPDATE', (route_id, node_row['node_id'])).fetchone()
+    if row is None:
+        raise AuthorityError(404, f'Route {route_id} is not a binding of this node')
+    if row['released_at'] is not None:
+        raise AuthorityError(409, f'Route {route_id} is released')
+    return row
+
+
+def open_binding(db, settings, address, route_id, body, now):
+    """The gateway node opens a leg: the generation rises by one, durably, and is granted."""
+    with db.write_transaction():
+        node_row = node_at(db, address)
+        current_epoch(node_row, body)
+        row = owned_binding(db, node_row, route_id)
+        if row['generation'] >= MAX_U32:
+            raise AuthorityError(409, f'Route {route_id} has used every generation')
+        generation = row['generation'] + 1
+        reply = granted(db, settings, row, generation, now)
+        db.execute('UPDATE node_link_bindings SET generation = ? WHERE route_id = ?', (generation, route_id))
+    return reply
+
+
+def renew_grant(db, settings, address, route_id, body, now):
+    with db.write_transaction():
+        node_row = node_at(db, address)
+        current_epoch(node_row, body)
+        generation = u32(body.get('generation'), 'generation')
+        row = owned_binding(db, node_row, route_id)
+        if row['generation'] != generation:
+            raise AuthorityError(409, f'Generation {generation} is not the current generation of route {route_id}')
+        return granted(db, settings, row, generation, now)
+
+
+# HTTP.
+
+def reply(value, status=200):
+    return JSONResponse(value, status_code=status, headers={'Cache-Control': 'no-store'})
+
+
+async def json_body(request):
+    if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
+        raise AuthorityError(415, 'Required: application/json')
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > MAX_BODY:
+            raise AuthorityError(413, 'Request size limit exceeded')
+    try:
+        value = json.loads(data.decode('utf-8'))
+    except (ValueError, RecursionError):
+        raise AuthorityError(400, 'Invalid JSON') from None
+    if not isinstance(value, dict):
+        raise AuthorityError(400, 'Expected a JSON object')
+    return value
+
+
+def route_number(text):
+    if not text.isascii() or not text.isdecimal() or len(text) > 19 or not 0 < int(text) < 2 ** 63:
+        raise AuthorityError(404, 'Unknown route')
+    return int(text)
+
+
+def application(settings, *, clock=time.time, connect=Connection):
+    """The node control plane. Serve it on the tunnel address only, without proxy headers:
+    the source address is the caller's identity."""
+
+    def operations(path, address, body, now):
+        with connect(settings) as db:
+            require_current_schema(db)
+            if path[0] == 'nodes' and path[2] == 'register':
+                return register(db, path[1], address, body, now)
+            if path[0] == 'nodes' and path[2] == 'heartbeat':
+                return heartbeat(db, path[1], address, body, now)
+            if path[0] == 'nodes':
+                return bindings(db, path[1], address)
+            if path[0] == 'grant-keys':
+                return grant_keys(db, address, now)
+            if path[2] == 'open':
+                return open_binding(db, settings, address, route_number(path[1]), body, now)
+            return renew_grant(db, settings, address, route_number(path[1]), body, now)
+
+    def endpoint(name, *, body):
+        async def run(request: Request):
+            try:
+                address = tunnel_ipv4(request.client.host if request.client else '')
+                payload = await json_body(request) if body else None
+                path = (name[0], request.path_params.get('key'), name[1])
+                value = await run_in_threadpool(operations, path, address, payload, clock())
+            except AuthorityError as error:
+                return reply({'error': error.message}, error.status)
+            return reply(value)
+        return run
+
+    routes = [
+        Route(PREFIX + '/nodes/{key}/register', endpoint(('nodes', 'register'), body=True), methods=['POST']),
+        Route(PREFIX + '/nodes/{key}/heartbeat', endpoint(('nodes', 'heartbeat'), body=True), methods=['POST']),
+        Route(PREFIX + '/nodes/{key}/bindings', endpoint(('nodes', 'bindings'), body=False), methods=['GET']),
+        Route(PREFIX + '/grant-keys', endpoint(('grant-keys', None), body=False), methods=['GET']),
+        Route(PREFIX + '/bindings/{key}/open', endpoint(('bindings', 'open'), body=True), methods=['POST']),
+        Route(PREFIX + '/bindings/{key}/grant', endpoint(('bindings', 'grant'), body=True), methods=['POST']),
+    ]
+
+    async def refused(request, exc):
+        status = getattr(exc, 'status_code', 404)
+        return reply({'error': 'Method not allowed' if status == 405 else 'Not found'}, status)
+
+    return Starlette(routes=routes, exception_handlers={404: refused, 405: refused})

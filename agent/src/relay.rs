@@ -58,9 +58,15 @@ pub trait Control {
     /// The route closed; true when the line should hear that it lost its bank.
     fn route_closed(&mut self, binding: &str, notify_bank_loss: bool, idle_binding: bool) -> bool;
     fn record(&mut self, record: Record);
-    /// Card device end: the binding profile for an `OPEN`, or None to refuse it. The
-    /// implementation verifies the route grant (NL-17).
-    fn leg_profile(&mut self, _descriptor: &RouteDescriptor, _grant: &[u8]) -> Option<Profile> {
+    /// Card device end: the binding profile for an `OPEN` of `route_id` at `generation`, or
+    /// None to refuse it. The implementation verifies the route grant (NL-17).
+    fn leg_profile(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        _descriptor: &RouteDescriptor,
+        _grant: &[u8],
+    ) -> Option<Profile> {
         None
     }
 }
@@ -842,7 +848,8 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let Ok((descriptor, grant)) = read_open(envelope) else {
             return refuse(self, error_code::MALFORMED);
         };
-        let Some(profile) = self.control.leg_profile(&descriptor, &grant) else {
+        let Some(profile) = self.control.leg_profile(envelope.route_id, envelope.generation, &descriptor, &grant)
+        else {
             return refuse(self, error_code::GRANT_INVALID);
         };
         let bank = self.sessions.get(&(BANK, descriptor.sim_wire_id)).cloned();

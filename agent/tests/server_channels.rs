@@ -191,7 +191,13 @@ impl Control for Scripted {
         notify_bank_loss && self.oracle.notify
     }
 
-    fn leg_profile(&mut self, descriptor: &RouteDescriptor, grant: &[u8]) -> Option<Profile> {
+    fn leg_profile(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+    ) -> Option<Profile> {
         assert_eq!((descriptor.gateway_node, descriptor.sim_node), (GATEWAY, SIM));
         assert_eq!(grant, GRANT);
         self.profile.clone()
@@ -507,9 +513,18 @@ fn a_lost_channel_ends_the_route_on_both_nodes() {
         .collect();
     let config =
         json!({"authorized": true, "ghsfvt_long": true, "require_bank_atr": false, "restart_after_peer": false});
-    let binding = remote_binding(Transport::TcpRc4, &config, 1);
-    eventually("the route opens once both devices registered", || open(&gateway, &sim, &binding));
-    eventually("the card leg is live", || gateway.relay.lock().leg_live(1));
+    // An OPEN that reaches the SIM node before its bank slot registered is refused; the
+    // gateway node then opens again with the next generation (NL-20).
+    let mut generation = 0;
+    eventually("the card leg is live", || {
+        if gateway.relay.lock().routes() == 0 {
+            let mut binding = remote_binding(Transport::TcpRc4, &config, 1);
+            generation += 1;
+            binding.remote.as_mut().unwrap().generation = generation;
+            open(&gateway, &sim, &binding);
+        }
+        gateway.relay.lock().leg_live(1)
+    });
     assert!(sim.log.lock().unwrap().contains(&json!(["leg_opened", 1])));
     assert!(sim.relay.lock().leg_hints(1).is_some());
 

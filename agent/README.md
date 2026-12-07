@@ -2,8 +2,9 @@
 
 A compact Rust implementation of the site agent described in
 [`docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md`](../docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md)
-section 8. The crate has no runtime dependencies and builds for 64-bit and 32-bit ARM Linux
-(Raspberry Pi class hardware) and x86-64.
+section 8. It builds for 64-bit and 32-bit ARM Linux (Raspberry Pi class hardware) and
+x86-64. Its runtime dependencies are `ed25519-dalek` (grant signatures), `sha2` (key ids)
+and `serde_json` (the authority's JSON), all without default features.
 
 This revision holds the parts that must behave exactly like the Python reference:
 
@@ -25,7 +26,9 @@ This revision holds the parts that must behave exactly like the Python reference
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
 | `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers, the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
-| `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | Until the authority client exists: the credential table and an in-memory store from `config`, the relay's authority answers, and the opener that opens configured bindings |
+| `grant` | `goipcore/node_grant.py` | Signed card-leg grants (NL-17): the published keys and their ids, the 102-byte grant, and every check in the order the specification gives |
+| `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat, grant keys, the node's bindings, `OPEN` with a signed grant |
+| `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys and bindings, `OPEN`s through the authority and card legs accepted by their signed grants; without one, the bindings and card legs of the file |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
@@ -45,7 +48,9 @@ the node to its peers: it accepts channels on the node's tunnel address when the
 public and dials every public peer, and the relay sends through `channel::Mesh`. The
 agent relies on WireGuard for peer authentication and encryption; it holds no key
 material. The `opengoip-agent` binary (`src/main.rs`) runs all of this from a
-configuration file. The authority client is not part of this revision.
+configuration file. With an `authority` key, `authority::Client` fetches the cross-site
+bindings and the grant keys, and every card leg needs a grant that the authority signed
+for its route, generation and descriptor (`grant::Check`).
 
 ## Conformance
 
@@ -75,6 +80,8 @@ cd agent && cargo test --locked
   as one ordered log of socket writes, owner calls and store writes; bursts of UDP datagrams
   served by the unchanged `SimDatagrams`, as one ordered log of replies, rejections and
   store writes.
+- `vectors/grants.json`: grants signed by the Python reference with test keys, and the
+  result of the full check for each, including every reason a grant is refused.
 - `vectors/stack.json`: a line and a bank slot connection (and sometimes a second one of
   each) served together by the unchanged `SimConnections.handle` and `NativeRelay` on the
   virtual clock, with scripted authority answers and TCP acknowledgement; one ordered log
@@ -110,8 +117,19 @@ real-time stack scenario with one route open plays across them: the gateway agen
 the route by itself, and every device must receive the bytes the Python reference wrote
 to it with a local bank. The test also covers `--check`, the epoch and the stop on
 SIGTERM, and a restarted gateway that opens the route again with a higher generation.
-`tests/agent_config.rs` and `tests/agent_local.rs` check the configuration file and the
-authority's part played from it.
+With a test authority in the test process, it also checks that the gateway agent opens
+every generation the authority assigns and that a released binding closes its route, that
+the SIM site refuses legs with a bad signature, an unknown key or an expired grant, that it
+accepts no leg before it has the keys, and that a silent authority does not hold up local
+bindings. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
+client against real sockets (source address, status, `Content-Length`, malformed replies),
+and `tests/agent_config.rs` and `tests/agent_local.rs` the configuration file and the
+authority's part.
+
+`tests_postgres/test_node_authority_agents.py` runs the Python authority on PostgreSQL
+with two agent processes: the gateway agent opens a binding with grants the Python
+authority signed, a restart raises the generation, a release closes the route, and the
+grant keys rotate while the sites run. Set `GOIP_AGENT_BINARY` to the built binary.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.
@@ -128,13 +146,19 @@ opengoip-agent --config /etc/opengoip-agent/agent.conf
 
 The agent reads its configuration, commits the next node epoch to `epoch_file` (NL-19),
 binds the device sockets and, with peers or a `listen` port, the Node Link channels, and
-serves until SIGTERM or SIGINT. Until the authority client exists, the configuration file
-plays the authority's part:
+serves until SIGTERM or SIGINT. The configuration file always holds:
 
 - the credential table (`[endpoint]`);
 - the peers and their tunnel addresses (`[peer]`);
-- the bindings that this node opens (`[binding]`);
-- the card legs that it accepts for its bank slots (`[card]`).
+- the bindings with a local bank slot (`[binding]`).
+
+With `authority = address:port`, the node authority holds the cross-site bindings and
+signs their grants. The agent registers with its epoch, heartbeats and refreshes the
+grant keys and its bindings every `authority_interval` seconds (30 by default) on a
+thread of its own, so a slow authority never holds up the relay. A `[binding]` with
+`sim_node` and any `[card]` section are errors in this mode. Without `authority`, the file
+plays the authority's part for a lab: it also holds the cross-site bindings with their
+`route_id` and grant, and the card legs that the node accepts (`[card]`).
 
 `src/config.rs` documents every key. `deploy/gateway.conf.example` and
 `deploy/sim-site.conf.example` describe a gateway site and a NAT SIM site joined by
@@ -142,17 +166,31 @@ WireGuard. `deploy/opengoip-agent.service` runs the agent under systemd with a d
 user, and passes it the root-only configuration as a credential.
 
 The agent opens a binding when its line is registered and, for a remote bank slot, the
-channel to the SIM node is up. It tries again while the line has no route. A remote
-binding's generation is `epoch << 16 | n` for its n-th `OPEN` in this process, so every
-`OPEN` after a restart has a higher generation than any before it (NL-19, NL-20). The
-pause between `OPEN`s of a leg that does not come up doubles up to 60 seconds. Until the
-authority signs grants (NL-17), a grant is a text that the gateway site's `[binding]` and
-the SIM site's `[card]` share.
+channel to the SIM node is up. It tries again while the line has no route. With an
+authority, each `OPEN` asks it for the next generation and a grant valid for 10 minutes;
+the authority refuses a node whose epoch is not the registered one. Without an authority,
+a remote binding's generation is `epoch << 16 | n` for its n-th `OPEN` in this process,
+so every `OPEN` after a restart has a higher generation than any before it (NL-19, NL-20),
+and a grant is a text that the gateway site's `[binding]` and the SIM site's `[card]`
+share. The pause between `OPEN`s of a leg that does not come up doubles up to 60 seconds.
+A binding that the authority releases closes its route.
+
+The SIM site checks every card leg's grant offline with the keys it last fetched: the
+signature, the key's window, the route and generation of the `OPEN`, the descriptor, the
+receiver and the expiry, with 300 seconds of clock skew allowed (NL-17). Both sites need
+a synchronized clock.
+
+`deploy/gateway-authority.conf.example` is the gateway site with an authority. The
+authority itself is `python -m goipcontrol node-authority --host <tunnel address>`
+(`../deploy/native/opengoip-node-authority.service`); the operator enrolls nodes, adds and
+releases bindings and rotates grant keys with the `node-*` commands of `goipcontrol`.
 
 Records go to standard error, one line each (`event key=value ...`), for the journal:
 
 - device observations, rejections (at most 20 a minute), and session and leg closes;
 - relay events, route opens and closes;
+- the authority: registration, failures, grant keys, bindings added and released, refused
+  `OPEN`s and refused card legs with their reason;
 - channels that come up or go down.
 
 Exit status: 0 after a signal or a good `--check`, 1 when the agent cannot start (for

@@ -1,8 +1,10 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.2 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.3 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
+
+Changes from 0.2: the route grant format and its Ed25519 signature over the whole route descriptor (NL-17); key refresh and the signing key choice (NL-18); the control plane over plain HTTP inside WireGuard with source-address identification, and the version 1 operations (NL-27).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -106,9 +108,32 @@ struct RouteDescriptor {      // little-endian
 ```
 followed by the signed route grant (NL-17).
 
-NL-17. **Route grant.** The authority signs `{route_id, generation, gateway_node, sim_node, transit_node, issued_at, not_after}` with its grant key. Every node validates grants **offline** against the authority's published grant keys; no authority round trip per `OPEN` or per frame. Validation checks the signature, `not_after`, that the descriptor's nodes equal the grant's nodes, and that the receiving node is the grant's `sim_node` (or its `transit_node`). The check is against the **endpoints named in the grant, not the channel peer**, because with transit the channel peer is legitimately a third node. A transit node installs its forwarding entry only for a valid grant that names it.
+NL-17. **Route grant.** The authority signs each grant with Ed25519. The grant is binary and little-endian:
 
-NL-18. **Grant keys.** The authority publishes its current and next grant public keys with validity windows through the control plane (NL-27). Nodes accept grants signed by any published, unexpired key, which allows rotation without a flag day. Revoking a key ends acceptance of new grants under it; live routes under a revoked key are closed with `CLOSE(grant_revoked)`.
+```
+struct RouteGrant {           // 102 bytes
+    u8  version;              // 1
+    u8  key_id[8];            // first 8 bytes of SHA-256 of the signing public key
+    u64 route_id;
+    u32 generation;
+    i64 issued_at;            // Unix seconds
+    i64 not_after;            // Unix seconds
+    u8  flags;                // bit 0: GHSFVT Long Command; bit 1: bank ATR required (NL-36); others zero
+    u8  signature[64];        // Ed25519
+}
+```
+
+The signature covers the ASCII text `OpenGoIP Node Link grant 1`, one zero byte, the route descriptor of the `OPEN` (NL-16) and the grant bytes before the signature. The descriptor is signed whole, so a grant names both nodes, the transit node, the line, the SIM source and both wire ids: a gateway node cannot reuse it for another bank slot of the same SIM node. Every node validates grants **offline** against the authority's published grant keys (NL-18); there is no authority round trip per `OPEN` or per frame. Validation checks:
+- the version, and that the flags hold no unknown bit;
+- that `key_id` names a published key whose window contains `issued_at`;
+- the signature, in the strict form that refuses non-canonical encodings;
+- that `route_id` and `generation` equal those of the `OPEN` header;
+- that `issued_at` is at most 300 seconds ahead of the node's clock and `not_after` is later than it;
+- that the receiving node is the descriptor's `sim_node` (or its `transit_node`).
+
+The check is against the **endpoints named in the grant, not the channel peer**, because with transit the channel peer is legitimately a third node. A transit node installs its forwarding entry only for a valid grant that names it. Nodes need clocks within a few seconds of the authority (NTP).
+
+NL-18. **Grant keys.** The authority publishes its current and next grant public keys with validity windows through the control plane (NL-27). A node refreshes the list at every heartbeat and accepts grants under any key on its latest list whose window contains the grant's `issued_at`, which allows rotation without a flag day. The authority signs with the newest key whose window contains the present. Revoking a key takes it off the list and ends acceptance of new grants under it; live routes under a revoked key are closed with `CLOSE(grant_revoked)`.
 
 NL-19. **Epoch.** Each node keeps a persisted, strictly increasing `u32` epoch. On every process start, the node increments it and commits it durably **before** it accepts or dials any channel. An epoch is never reused. `generation` is likewise persisted and strictly increasing per route at the authority. This prevents a restarted node from reusing an epoch that a late frame could match (`ARCHITECTURE_EN.md`: a restart does not give an old event the right to confirm a new operation).
 
@@ -144,18 +169,23 @@ NL-26. **ERROR codes:** `unknown_route`, `stale_generation`, `stale_epoch`, `rol
 
 ## 10. Control plane (node ↔ authority)
 
-NL-27. Nodes call the authority over HTTPS with mutual TLS. Because the authority is public (NL-05), this works for NAT nodes as well. Minimum operations:
+NL-27. Nodes call the authority over the same kind of channel as Node Link (NL-12): HTTPS with mutual TLS, or plain HTTP/1.1 to the authority's tunnel address inside WireGuard. Because the authority is public (NL-05), this works for NAT nodes as well. With WireGuard the authority identifies the calling node by its source tunnel address, which the authority pins to the node UUID when the operator enrolls the node, as channels pin their peers. A call from an address that is not enrolled, or whose path names another node, is refused with status 403. Requests and replies are JSON objects; UUIDs are canonical text, binary values are lowercase hexadecimal, and times are Unix seconds. An error reply is `{"error": text}` with status 400, 403, 404, 409, 413 or 415.
 
-| Operation | Purpose |
-|---|---|
-| `POST /nodes/register`, `POST /nodes/{id}/heartbeat` | Node identity, reachability, listen endpoint, features |
-| `GET /grant-keys` | Current and next grant public keys with validity windows |
-| `PUT /catalogue/{node}/...` | Inventory projection keyed by `(node_id, local_uuid)` |
-| `POST /bindings` | Create or modify a cross-site binding; returns `route_id`, `generation`, transit choice and signed grant |
-| `POST /bindings/{route}/grant` | Renew the grant |
-| `DELETE /bindings/{route}` | Release; increments generation |
-| `GET /policy/...` | Roaming, activity and scope policy |
-| `POST /observations`, `POST /events` | Network observations and events with provenance |
+Version 1 operations, under the prefix `/node-link/v1`:
+
+| Operation | Caller | Purpose |
+|---|---|---|
+| `POST /nodes/{node}/register` | the node | Body `epoch`, `listen_port` (or null for a NAT node), `features`. Records the process start; refused with 409 when `epoch` is lower than the registered one. |
+| `POST /nodes/{node}/heartbeat` | the node | Body `epoch`. Refused with 409 unless `epoch` is the registered one, which tells an old process that a newer one replaced it. |
+| `GET /grant-keys` | any enrolled node | `keys`: `key_id`, `public_key`, `not_before`, `not_after` of each unrevoked key whose window has not ended. |
+| `GET /nodes/{node}/bindings` | the gateway node | `bindings`: the node's unreleased cross-site bindings with `route_id`, `name`, the route descriptor fields (`gateway_line`, `gateway_wire_id`, `sim_node`, `sim_source`, `sim_wire_id`, `source_kind`, `transit_node`) and the profile flags `ghsfvt_long` and `require_bank_atr`. |
+| `POST /bindings/{route}/open` | the route's gateway node | Body `epoch`, which must be the registered one. Raises the route's `generation` by one, durably, and returns `route_id`, `generation`, `not_after` and the signed `grant`. |
+| `POST /bindings/{route}/grant` | the route's gateway node | Body `epoch` and `generation`, which must be the current one. Returns a renewed grant for the same generation (NL-22). |
+| `PUT /catalogue/{node}/...` | the node | Inventory projection keyed by `(node_id, local_uuid)`. Not in version 1. |
+| `GET /policy/...` | any node | Roaming, activity and scope policy. Not in version 1. |
+| `POST /observations`, `POST /events` | any node | Network observations and events with provenance. Not in version 1. |
+
+The operator enrolls nodes, creates and releases bindings and adds grant keys through the authority's administration commands, not over the node control plane. Creating a binding assigns its `route_id`; releasing it raises its generation, so no grant issued before the release can open it again.
 
 Authority-initiated actions (revoke, rebind) reach a node as Node Link `CLOSE` on the channel that node already holds; the authority never needs to dial a NAT node. Projected observations keep `source_adapter`, source node, epoch, generation and `received_at`; a projection never overwrites a confirmed value with an empty keepalive and never rolls back state on out-of-order arrival (NODE-17, `ROAM-T11`).
 

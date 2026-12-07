@@ -1,8 +1,9 @@
 //! The agent's configuration file.
 //!
-//! Until the agent has its authority client, the file plays the authority's part: it holds
-//! the credential table, the peers, and the bindings that this node opens or accepts. It
-//! is plain text: `key = value` lines, `#` comment lines, and sections that start with
+//! The file holds the credential table, the peers, and the bindings that this node opens
+//! or accepts. With `authority` set, the authority holds the cross-site bindings and signs
+//! their grants (NL-17, NL-27); without it the file plays the authority's part for a lab.
+//! It is plain text: `key = value` lines, `#` comment lines, and sections that start with
 //! `[peer]`, `[endpoint]`, `[binding]` or `[card]` and may repeat. A value runs to the end
 //! of its line, so a password may hold `#` or `=`. Every error names its line.
 //!
@@ -16,25 +17,27 @@
 //! | `device_host` | Address the device sockets bind to; default `0.0.0.0` |
 //! | `transports` | `name:port` pairs; default all four transports on their standard ports |
 //! | `connection_limit` | Open device connections; default 256 |
-//! | `tunnel_address` | This node's WireGuard address; required with peers or `listen` |
+//! | `tunnel_address` | This node's WireGuard address; required with peers, `listen` or `authority` |
 //! | `listen` | Node Link listen port; makes the node `public` |
 //! | `ping_interval`, `silence_limit`, `hello_timeout`, `redial` | Channel timers in seconds |
+//! | `authority` | The authority's tunnel address and port, `address:port` |
+//! | `authority_interval` | Seconds between heartbeats and refreshes of keys and bindings; default 30 |
 //!
 //! `[peer]`: `node`, `address` (its tunnel address) and, for a public peer, `port`.
 //! `[endpoint]`: one device credential: `generation`, `device_id`, `ordinal` (default 1),
 //! `role` (`line` or `bank`), `wire_id`, `transport`, `password`, `key` (required for the
 //! RC4 transports), `source_ip` (optional), `smbt32` (default false).
 //! `[binding]`: a route this node owns: `id`, `line_wire`, `bank_wire`, `ghsfvt_long`,
-//! `require_bank_atr`, `restart_after_peer` (all three default false); for a bank slot on
-//! another node also `sim_node`, `route_id` and `grant`.
-//! `[card]`: a card leg this node accepts for one of its bank slots: `gateway_node`,
-//! `bank_wire`, `grant`, `ghsfvt_long`, `require_bank_atr`.
+//! `require_bank_atr`, `restart_after_peer` (all three default false). Without an
+//! authority, a bank slot on another node also takes `sim_node`, `route_id` and `grant`.
+//! `[card]`, without an authority only: a card leg this node accepts for one of its bank
+//! slots: `gateway_node`, `bank_wire`, `grant`, `ghsfvt_long`, `require_bank_atr`.
 //!
-//! A grant is shared text until the authority signs grants (NL-17): the card device end
-//! accepts an `OPEN` whose gateway node, bank wire id and grant match a `[card]` section.
+//! Without an authority a grant is shared text: the card device end accepts an `OPEN`
+//! whose gateway node, bank wire id and grant match a `[card]` section.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -70,6 +73,16 @@ pub struct CardRule {
     pub profile: Profile,
 }
 
+/// The authority's control plane (NL-27).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthoritySettings {
+    pub address: SocketAddrV4,
+    /// This node's tunnel address, the source of every call.
+    pub source: Ipv4Addr,
+    /// Seconds between heartbeats and refreshes of keys and bindings.
+    pub interval: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub node: [u8; 16],
@@ -82,6 +95,7 @@ pub struct Config {
     pub smbt32: HashSet<String>,
     pub bindings: Vec<StaticBinding>,
     pub cards: Vec<CardRule>,
+    pub authority: Option<AuthoritySettings>,
 }
 
 impl Config {
@@ -279,6 +293,24 @@ pub fn parse(text: &str) -> Result<Config, String> {
             *slot = value;
         }
     }
+    let mut authority = match top.take("authority") {
+        None => None,
+        Some((text, line)) => {
+            let address =
+                text.parse().map_err(|_| at(line, format!("`authority` expects address:port, not {text}")))?;
+            let Some(source) = tunnel else {
+                return Err(at(line, "`authority` needs `tunnel_address`"));
+            };
+            Some(AuthoritySettings { address, source, interval: 30.0 })
+        }
+    };
+    if let Some((text, line)) = top.take("authority_interval") {
+        let interval: f64 = text.parse().map_err(|_| at(line, format!("`authority_interval` is not valid: {text}")))?;
+        let Some(settings) = authority.as_mut().filter(|_| interval.is_finite() && interval >= 1.0) else {
+            return Err(at(line, "`authority_interval` needs `authority` and at least 1 second"));
+        };
+        settings.interval = interval;
+    }
     top.finish()?;
 
     let mut registry = Registry { endpoints: Vec::new() };
@@ -319,6 +351,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
                 };
                 let remote = match section.take("sim_node") {
                     None => None,
+                    Some((_, line)) if authority.is_some() => {
+                        return Err(at(line, "with an authority, cross-site bindings come from the authority"));
+                    }
                     Some((text, line)) => {
                         let sim_node = parse_uuid(&text)
                             .filter(|uuid| *uuid != [0; 16])
@@ -332,6 +367,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
                 };
                 wires.push((line, binding.line_wire, remote.is_none().then_some(binding.bank_wire)));
                 bindings.push((line, StaticBinding { binding, remote }));
+            }
+            "card" if authority.is_some() => {
+                return Err(at(line, "with an authority, card legs are accepted by their signed grants"));
             }
             "card" => {
                 let gateway_node = section.uuid("gateway_node")?;
@@ -396,5 +434,6 @@ pub fn parse(text: &str) -> Result<Config, String> {
         smbt32,
         bindings: bindings.into_iter().map(|(_, item)| item).collect(),
         cards: cards.into_iter().map(|(_, item)| item).collect(),
+        authority,
     })
 }

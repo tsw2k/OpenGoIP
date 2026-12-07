@@ -6,9 +6,11 @@
 //!
 //! The agent reads its configuration (`config`), commits the next node epoch (NL-19),
 //! binds the device sockets and, with peers or a listen port, the Node Link channels, and
-//! serves until SIGTERM or SIGINT. The configuration plays the authority's part
-//! (`local`). Records go to standard error, one line each. `--check` reads the
-//! configuration, prints a summary and exits.
+//! serves until SIGTERM or SIGINT. With `authority` set it registers with the authority,
+//! follows its bindings and grant keys, and asks it for every generation (`authority`);
+//! without it the configuration plays the authority's part (`local`). Records go to
+//! standard error, one line each. `--check` reads the configuration, prints a summary and
+//! exits.
 //!
 //! Exit status: 0 after a stop by signal or a good `--check`, 1 when the agent cannot
 //! start, 2 for a bad command line or configuration.
@@ -98,6 +100,9 @@ mod agent {
                 config.bindings.len(),
                 config.cards.len()
             );
+            if let Some(authority) = &config.authority {
+                println!("authority {} from {}, every {} s", authority.address, authority.source, authority.interval);
+            }
             return ExitCode::SUCCESS;
         }
         install_signals();
@@ -117,7 +122,7 @@ mod agent {
         let mut opener = Opener::new(&config, epoch)?;
         log("starting", &[("node", &format_uuid(&config.node)), ("epoch", &epoch)]);
         let mesh = Mesh::new(config.node);
-        let relay = Shared::new(Routes::with_link(LocalControl::new(&config), mesh.clone(), epoch));
+        let relay = Shared::new(Routes::with_link(LocalControl::new(&config, opener.granted()), mesh.clone(), epoch));
         let devices = Listener::bind(&config.devices).map_err(|error| format!("device sockets: {error}"))?;
         for (mode, _) in &config.devices.ports {
             if let Some(address) = devices.local_addr(*mode) {
@@ -135,6 +140,7 @@ mod agent {
             }
         };
         let running = devices.start(relay.clone(), Arc::new(LocalAuthority::new(&config)));
+        opener.start().map_err(|error| format!("authority thread: {error}"))?;
         log("ready", &[]);
         let wait = Duration::from_millis(100);
         let mut next = 0.0;
@@ -147,6 +153,7 @@ mod agent {
             thread::sleep(wait);
         }
         log("stopping", &[]);
+        opener.stop();
         if let Some(channels) = channels {
             channels.stop();
         }

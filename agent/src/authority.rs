@@ -1,0 +1,276 @@
+//! The node's client of the authority's control plane (NL-27).
+//!
+//! Plain HTTP/1.1 to the authority's tunnel address inside WireGuard, one request per
+//! connection, dialled from this node's tunnel address: the authority identifies the node
+//! by that source address. Bodies are JSON objects. Every call is bounded by a timeout, so
+//! an unreachable authority delays the caller by at most a few seconds.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::config::{format_uuid, parse_uuid};
+use crate::grant::{PublishedKey, SIZE};
+use crate::node_link::RouteDescriptor;
+use crate::sockets::sys;
+
+pub const PREFIX: &str = "/node-link/v1";
+/// Connect, write and read timeout of one call.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest reply this client reads.
+pub const MAX_REPLY: usize = 1 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// No reply: connection refused, timeout or a broken reply stream.
+    Unreachable(String),
+    /// The authority answered with an error status.
+    Refused { status: u16, message: String },
+    /// A reply this client cannot use.
+    Invalid(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unreachable(text) => write!(formatter, "unreachable: {text}"),
+            Error::Refused { status, message } => write!(formatter, "refused {status}: {message}"),
+            Error::Invalid(text) => write!(formatter, "invalid reply: {text}"),
+        }
+    }
+}
+
+/// A cross-site binding of this gateway node, as the authority describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBinding {
+    pub route_id: u64,
+    pub name: String,
+    pub descriptor: RouteDescriptor,
+    pub ghsfvt_long: bool,
+    pub require_bank_atr: bool,
+}
+
+/// A new generation of a binding and its grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub route_id: u64,
+    pub generation: u32,
+    pub not_after: i64,
+    pub grant: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    pub authority: SocketAddrV4,
+    pub source: Ipv4Addr,
+    pub node: [u8; 16],
+}
+
+fn invalid(what: &str) -> Error {
+    Error::Invalid(what.to_string())
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, Error> {
+    value.get(key).ok_or_else(|| invalid(&format!("no `{key}`")))
+}
+
+fn integer<T: TryFrom<u64>>(value: &Value, key: &str) -> Result<T, Error> {
+    field(value, key)?.as_u64().and_then(|number| T::try_from(number).ok()).ok_or_else(|| invalid(key))
+}
+
+fn seconds(value: &Value, key: &str) -> Result<i64, Error> {
+    field(value, key)?.as_i64().ok_or_else(|| invalid(key))
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
+    field(value, key)?.as_str().ok_or_else(|| invalid(key))
+}
+
+fn flag(value: &Value, key: &str) -> Result<bool, Error> {
+    field(value, key)?.as_bool().ok_or_else(|| invalid(key))
+}
+
+fn uuid(value: &Value, key: &str) -> Result<[u8; 16], Error> {
+    parse_uuid(text(value, key)?).filter(|uuid| *uuid != [0; 16]).ok_or_else(|| invalid(key))
+}
+
+fn hex(value: &Value, key: &str) -> Result<Vec<u8>, Error> {
+    let digits = text(value, key)?;
+    if digits.len() % 2 != 0 || !digits.is_ascii() {
+        return Err(invalid(key));
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&digits[index..index + 2], 16).map_err(|_| invalid(key)))
+        .collect()
+}
+
+/// Has `raw` a whole header and as much body as its Content-Length names?
+fn complete(raw: &[u8]) -> bool {
+    let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+    let length = head.split("\r\n").find_map(|line| line.strip_prefix("content-length:"));
+    length.and_then(|value| value.trim().parse::<usize>().ok()).is_some_and(|length| raw.len() >= end + 4 + length)
+}
+
+/// Split an HTTP/1.1 reply into its status and its JSON body.
+pub fn parse_reply(raw: &[u8]) -> Result<(u16, Value), Error> {
+    let end = raw.windows(4).position(|window| window == b"\r\n\r\n").ok_or_else(|| invalid("no header end"))?;
+    let head = std::str::from_utf8(&raw[..end]).map_err(|_| invalid("header is not text"))?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let mut parts = status_line.splitn(3, ' ');
+    if !parts.next().is_some_and(|version| version.starts_with("HTTP/1.")) {
+        return Err(invalid("not an HTTP/1 reply"));
+    }
+    let status: u16 = parts.next().and_then(|code| code.parse().ok()).ok_or_else(|| invalid("status"))?;
+    let mut length = None;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or_else(|| invalid("header line"))?;
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        if name == "content-length" {
+            length = Some(value.parse::<usize>().map_err(|_| invalid("content-length"))?);
+        } else if name == "transfer-encoding" {
+            return Err(invalid("transfer-encoding"));
+        }
+    }
+    let body = &raw[end + 4..];
+    let body = match length {
+        Some(length) if body.len() < length => return Err(invalid("short body")),
+        Some(length) => &body[..length],
+        None => body,
+    };
+    let value: Value = serde_json::from_slice(body).map_err(|_| invalid("body is not JSON"))?;
+    if !value.is_object() {
+        return Err(invalid("body is not a JSON object"));
+    }
+    Ok((status, value))
+}
+
+impl Client {
+    pub fn new(authority: SocketAddrV4, source: Ipv4Addr, node: [u8; 16]) -> Client {
+        Client { authority, source, node }
+    }
+
+    /// One call: the JSON reply of a 2xx status, or the error.
+    pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Error> {
+        let unreachable = |error: std::io::Error| Error::Unreachable(error.to_string());
+        let timeout_ms = TIMEOUT.as_millis() as i32;
+        let mut stream =
+            sys::connect_from(SocketAddrV4::new(self.source, 0), self.authority, timeout_ms).map_err(unreachable)?;
+        stream.set_nonblocking(false).map_err(unreachable)?;
+        stream.set_read_timeout(Some(TIMEOUT)).map_err(unreachable)?;
+        stream.set_write_timeout(Some(TIMEOUT)).map_err(unreachable)?;
+        let payload = body.map(|value| value.to_string()).unwrap_or_default();
+        let mut request =
+            format!("{method} {PREFIX}{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", self.authority);
+        if body.is_some() {
+            request += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len());
+        }
+        request += "\r\n";
+        request += &payload;
+        stream.write_all(request.as_bytes()).map_err(unreachable)?;
+        // Read to the end of the body that Content-Length names, or else to the end of the
+        // stream: a server may keep the connection open after the reply.
+        let mut reply = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !complete(&reply) {
+            let count = stream.read(&mut chunk).map_err(unreachable)?;
+            if count == 0 {
+                break;
+            }
+            reply.extend_from_slice(&chunk[..count]);
+            if reply.len() > MAX_REPLY {
+                return Err(invalid("reply too large"));
+            }
+        }
+        let (status, value) = parse_reply(&reply)?;
+        if !(200..300).contains(&status) {
+            let message = value.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+            return Err(Error::Refused { status, message });
+        }
+        Ok(value)
+    }
+
+    fn node_path(&self, operation: &str) -> String {
+        format!("/nodes/{}/{operation}", format_uuid(&self.node))
+    }
+
+    /// Record this process start; `listen_port` is None for a NAT node.
+    pub fn register(&self, epoch: u32, listen_port: Option<u16>, features: u32) -> Result<(), Error> {
+        let body = json!({"epoch": epoch, "listen_port": listen_port, "features": features});
+        self.call("POST", &self.node_path("register"), Some(&body)).map(drop)
+    }
+
+    pub fn heartbeat(&self, epoch: u32) -> Result<(), Error> {
+        self.call("POST", &self.node_path("heartbeat"), Some(&json!({"epoch": epoch}))).map(drop)
+    }
+
+    pub fn grant_keys(&self) -> Result<Vec<PublishedKey>, Error> {
+        let reply = self.call("GET", "/grant-keys", None)?;
+        let items = field(&reply, "keys")?.as_array().ok_or_else(|| invalid("keys"))?;
+        items
+            .iter()
+            .map(|item| {
+                let key_id = hex(item, "key_id")?.try_into().map_err(|_| invalid("key_id"))?;
+                let public_key = hex(item, "public_key")?.try_into().map_err(|_| invalid("public_key"))?;
+                PublishedKey::new(key_id, public_key, seconds(item, "not_before")?, seconds(item, "not_after")?)
+                    .map_err(Error::Invalid)
+            })
+            .collect()
+    }
+
+    /// This node's cross-site bindings as the gateway node.
+    pub fn bindings(&self) -> Result<Vec<RemoteBinding>, Error> {
+        let reply = self.call("GET", &self.node_path("bindings"), None)?;
+        let items = field(&reply, "bindings")?.as_array().ok_or_else(|| invalid("bindings"))?;
+        items
+            .iter()
+            .map(|item| {
+                let transit_node = match field(item, "transit_node")? {
+                    Value::Null => None,
+                    _ => Some(uuid(item, "transit_node")?),
+                };
+                let descriptor = RouteDescriptor {
+                    gateway_node: self.node,
+                    gateway_line: uuid(item, "gateway_line")?,
+                    gateway_wire_id: integer(item, "gateway_wire_id")?,
+                    sim_node: uuid(item, "sim_node")?,
+                    sim_source: uuid(item, "sim_source")?,
+                    sim_wire_id: integer(item, "sim_wire_id")?,
+                    source_kind: integer(item, "source_kind")?,
+                    transit_node,
+                };
+                descriptor.validate().map_err(|error| Error::Invalid(format!("descriptor: {error:?}")))?;
+                let route_id: u64 = integer(item, "route_id")?;
+                if route_id == 0 {
+                    return Err(invalid("route_id"));
+                }
+                Ok(RemoteBinding {
+                    route_id,
+                    name: text(item, "name")?.to_string(),
+                    descriptor,
+                    ghsfvt_long: flag(item, "ghsfvt_long")?,
+                    require_bank_atr: flag(item, "require_bank_atr")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Ask for the next generation of `route_id` and its grant.
+    pub fn open(&self, route_id: u64, epoch: u32) -> Result<Opened, Error> {
+        let reply = self.call("POST", &format!("/bindings/{route_id}/open"), Some(&json!({"epoch": epoch})))?;
+        let opened = Opened {
+            route_id: integer(&reply, "route_id")?,
+            generation: integer(&reply, "generation")?,
+            not_after: seconds(&reply, "not_after")?,
+            grant: hex(&reply, "grant")?,
+        };
+        if opened.route_id != route_id || opened.generation == 0 || opened.grant.len() != SIZE {
+            return Err(invalid("grant"));
+        }
+        Ok(opened)
+    }
+}
