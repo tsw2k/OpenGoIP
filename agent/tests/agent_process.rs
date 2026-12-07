@@ -16,6 +16,8 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::{Signer, SigningKey};
 use opengoip_agent::config::{format_uuid, parse_uuid};
 use opengoip_agent::node_link::RouteDescriptor;
+use opengoip_agent::sockets;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -504,6 +507,10 @@ struct AuthorityState {
     ports: HashMap<Ipv4Addr, Option<u16>>,
     /// The binding's transit node (NL-10).
     transit: Option<&'static str>,
+    /// The binding's RTT limit (NL-23).
+    rtt_limit: Option<u32>,
+    /// A port to name in the peers in place of the one a node registered: a proxy's.
+    port_override: HashMap<Ipv4Addr, u16>,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -557,6 +564,8 @@ impl TestAuthority {
             renewals: true,
             ports: HashMap::new(),
             transit: None,
+            rtt_limit: None,
+            port_override: HashMap::new(),
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -643,7 +652,7 @@ impl TestAuthority {
                                "gateway_line": format_uuid(&descriptor.gateway_line), "gateway_wire_id": 401,
                                "sim_node": SIM, "sim_source": format_uuid(&descriptor.sim_source),
                                "sim_wire_id": 501, "source_kind": 1, "transit_node": state.transit,
-                               "ghsfvt_long": true, "require_bank_atr": false})
+                               "ghsfvt_long": true, "require_bank_atr": false, "rtt_limit_ms": state.rtt_limit})
                     })
                     .into_iter()
                     .collect();
@@ -661,7 +670,8 @@ impl TestAuthority {
                 let peers: Vec<Value> = (state.nodes.iter())
                     .filter(|(address, (other, _))| !state.released && **address != peer && linked(other))
                     .map(|(address, (other, _))| {
-                        let port = state.ports.get(address).copied().flatten();
+                        let registered = state.ports.get(address).copied().flatten();
+                        let port = registered.map(|port| state.port_override.get(address).copied().unwrap_or(port));
                         json!({"node": other, "address": address.to_string(), "port": port})
                     })
                     .collect();
@@ -1117,6 +1127,117 @@ fn a_route_between_two_nat_sites_runs_through_the_transit_node() {
     assert!(sim.lines_with("session_closed").is_empty(), "{:#?}", sim.lines.lock().unwrap());
     assert!(sim.lines_with("channel_down").is_empty(), "the SIM site never had a channel to the gateway site");
     for agent in [gateway, sim, transit] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
+    drop((line, bank));
+}
+
+/// A TCP proxy that holds every byte for an adjustable delay in each direction. It dials
+/// its target from the client's own address, so that the target still sees the client's
+/// tunnel address, as a slow network path between two nodes would.
+struct DelayProxy {
+    delay_ms: Arc<AtomicU64>,
+}
+
+impl DelayProxy {
+    fn start(listen: SocketAddrV4, target: SocketAddrV4) -> DelayProxy {
+        let listener = TcpListener::bind(listen).unwrap();
+        let delay_ms = Arc::new(AtomicU64::new(0));
+        let shared = Arc::clone(&delay_ms);
+        thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let SocketAddr::V4(peer) = client.peer_addr().unwrap() else { continue };
+                let source = SocketAddrV4::new(*peer.ip(), 0);
+                let Ok(upstream) = sockets::connect_from(source, target, Duration::from_secs(5)) else { continue };
+                for (from, to) in [(client.try_clone().unwrap(), upstream.try_clone().unwrap()), (upstream, client)] {
+                    DelayProxy::pump(from, to, Arc::clone(&shared));
+                }
+            }
+        });
+        DelayProxy { delay_ms }
+    }
+
+    /// Bytes read from `from` reach `to` the delay after they were read, in order.
+    fn pump(mut from: TcpStream, mut to: TcpStream, delay_ms: Arc<AtomicU64>) {
+        let (queue, held) = mpsc::channel::<(Instant, Vec<u8>)>();
+        thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                let count = from.read(&mut chunk).unwrap_or(0);
+                let due = Instant::now() + Duration::from_millis(delay_ms.load(Ordering::SeqCst));
+                if queue.send((due, chunk[..count].to_vec())).is_err() || count == 0 {
+                    return;
+                }
+            }
+        });
+        thread::spawn(move || {
+            for (due, bytes) in held {
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                if bytes.is_empty() || to.write_all(&bytes).is_err() {
+                    let _ = to.shutdown(Shutdown::Write);
+                    return;
+                }
+            }
+        });
+    }
+
+    fn set(&self, delay_ms: u64) {
+        self.delay_ms.store(delay_ms, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_route_whose_path_slows_down_is_degraded_and_admitted_again() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority_path");
+    let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, 248, 1), Ipv4Addr::new(127, 6, 248, 2));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 248, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+        48,
+    );
+    // The SIM site reaches the gateway's channel port through the proxy only.
+    let proxy = DelayProxy::start(SocketAddrV4::new(gateway_ip, 7500), SocketAddrV4::new(gateway_ip, 7400));
+    {
+        let mut state = authority.state.lock().unwrap();
+        state.rtt_limit = Some(100);
+        state.port_override.insert(gateway_ip, 7500);
+    }
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 248, authority.address);
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    sim.wait_for("grant_keys", 5.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    gateway.wait_for("ready", 5.0);
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    sim.wait_for("leg_opened route=48 generation=1 ", 15.0);
+
+    // The gateway measures the route with its own PINGs, under the binding's 100 ms.
+    gateway.wait_for("route_path route=48 generation=1 ", 10.0);
+    let measured = gateway.lines_with("route_path")[0].clone();
+    assert!(measured.contains(" samples=3 lost=0 limit_ms=100.0"), "{measured}");
+
+    // 80 ms each way: no PONG comes back within 100 ms. The gateway closes the leg with
+    // CLOSE(path_degraded), and the SIM site lets its bank slot go free.
+    proxy.set(80);
+    gateway.wait_for("route_degraded route=48 generation=1 cause=unanswered ", 10.0);
+    gateway.wait_for("route_closed binding=binding-remote bank_lost=true", 5.0);
+    gateway.wait_for("route_refused binding=binding-remote route=48 reason=degraded", 5.0);
+    // After the hold the channel's own RTT to the SIM site still refuses the OPEN.
+    gateway.wait_for("route_refused binding=binding-remote route=48 reason=channel_rtt", 20.0);
+    assert_eq!(authority.calls(gateway_ip, "/open"), 1, "no generation is used up");
+    assert_eq!(generations(&sim), vec![1]);
+
+    // The path recovers: the next channel PING admits the route, and it opens again.
+    proxy.set(0);
+    gateway.wait_for("route_admitted binding=binding-remote route=48", 10.0);
+    sim.wait_for("leg_opened route=48 generation=2 ", 10.0);
+    assert!(sim.lines_with("session_closed").is_empty(), "the bank slot stayed connected");
+    assert!(gateway.lines_with("channel_down").is_empty(), "{:#?}", gateway.lines_with("channel_down"));
+    for agent in [gateway, sim] {
         let (code, lines) = agent.stop();
         assert_eq!(code, 0, "{lines:#?}");
     }

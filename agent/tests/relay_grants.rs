@@ -443,6 +443,7 @@ fn the_owner_end_sends_a_renewal_only_on_the_live_leg_of_its_generation() {
             descriptor: descriptor_of(),
             grant: b"grant-1".to_vec(),
         }),
+        rtt_limit_ms: None,
     };
     assert!(gateway.open(&binding, 1.0));
     let open = channel.last();

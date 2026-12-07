@@ -276,6 +276,7 @@ impl Fleet {
             restart_after_peer: false,
             authorized: true,
             remote: Some(Remote { route_id: ROUTE, generation, descriptor: descriptor_of(), grant: b"grant".to_vec() }),
+            rtt_limit_ms: None,
         }
     }
 

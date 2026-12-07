@@ -39,6 +39,16 @@
 //! an envelope on, it closes the route at both ends: `CLOSE(card_lost)` toward the gateway
 //! node and `CLOSE(line_lost)` toward the SIM node, each with the generation of the entry and
 //! the epoch that the other end last sent, so that the end's fencing takes it.
+//!
+//! The owner end measures each card leg's path end to end, through a transit node too, with
+//! a route `PING` every `ROUTE_PING_INTERVAL_SECONDS` (`probe`, NL-23). Each `PONG` gives an
+//! RTT sample on this node's monotonic clock, smoothed as RFC 6298 smooths TCP's; a `PING`
+//! without a `PONG` within the limit counts as lost and as a sample of its age. The limit is
+//! the binding's `rtt_limit_ms`, at most `PATH_RTT_CEILING_SECONDS`, the owner core's
+//! GET RESPONSE repeat gap. Once a path has `PATH_MIN_SAMPLES` samples and its RTT plus four
+//! times the variation reaches the limit, the owner end closes the leg with
+//! `CLOSE(path_degraded)` and ends the route as on a lost bank slot. Its next `OPEN` waits
+//! `PATH_HOLD_SECONDS` (`path_held`). The card device end lets the bank slot go free.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -52,7 +62,7 @@ use crate::node_link::{
 };
 use crate::owner::{
     get_response_block, Check, Config, Oracle, Output, Owner, Side, BANK_RESPONSE_SILENCE_SECONDS,
-    ROUTE_AUTHORIZATION_SECONDS,
+    GET_RESPONSE_REPEAT_GAP_SECONDS, ROUTE_AUTHORIZATION_SECONDS,
 };
 use crate::wire::{self, SignedFrame, BANK, MODULE};
 
@@ -66,6 +76,24 @@ const BANK_REPORTS: [u16; 4] = [11, 93, 76, 77];
 /// How long a card exchange in progress may run on after its leg's grant expired (NL-22):
 /// the owner core's own limit for a bank that does not answer.
 pub const GRANT_DRAIN_SECONDS: f64 = BANK_RESPONSE_SILENCE_SECONDS;
+
+/// Owner end: how often a live card leg sends a route `PING` (NL-23).
+pub const ROUTE_PING_INTERVAL_SECONDS: f64 = 1.0;
+/// The highest RTT limit of a route: the owner's tightest repeat timer, which would fire
+/// before a normal response could cross a path this slow (NL-23).
+pub const PATH_RTT_CEILING_SECONDS: f64 = GET_RESPONSE_REPEAT_GAP_SECONDS;
+/// Samples a path needs before it may be judged.
+pub const PATH_MIN_SAMPLES: u32 = 3;
+/// After a route was degraded, how long its next `OPEN` waits: one channel `PING`
+/// interval, so that the channel to the next hop has measured its RTT again.
+pub const PATH_HOLD_SECONDS: f64 = crate::channel::PING_INTERVAL_SECONDS;
+/// Unanswered route `PING`s kept per route.
+const PATH_OUTSTANDING_LIMIT: usize = 16;
+
+/// The RTT limit of a binding: its own `rtt_limit_ms`, at most `PATH_RTT_CEILING_SECONDS`.
+pub fn path_limit(rtt_limit_ms: Option<u32>) -> f64 {
+    rtt_limit_ms.map_or(PATH_RTT_CEILING_SECONDS, |ms| (f64::from(ms) / 1000.0).min(PATH_RTT_CEILING_SECONDS))
+}
 
 /// The writing half of a device socket, shared with the relay.
 pub trait Port: Sink {
@@ -217,6 +245,122 @@ pub enum Record {
         generation: u32,
         event: TransitEvent,
     },
+    /// Owner end: the path of card leg `route_id` was measured, or degraded (NL-23).
+    Path {
+        route_id: u64,
+        generation: u32,
+        event: PathEvent,
+    },
+}
+
+/// A route's measured path, in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathEstimate {
+    /// Smoothed RTT and RTT variation (RFC 6298).
+    pub rtt_us: u64,
+    pub rttvar_us: u64,
+    pub samples: u32,
+    /// `PING`s that got no `PONG` within the limit.
+    pub lost: u32,
+    pub limit_us: u64,
+}
+
+/// What the owner end learned of a card leg's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathEvent {
+    /// The first `PATH_MIN_SAMPLES` samples.
+    Measured(PathEstimate),
+    /// RTT plus four times its variation reached the limit: the leg closed with
+    /// `CLOSE(path_degraded)`. `cause` is `rtt`, or `unanswered` when a `PING` without a
+    /// `PONG` gave the last sample.
+    Degraded { cause: &'static str, estimate: PathEstimate },
+}
+
+/// Owner end: the measured path of a card leg, on the relay's monotonic clock (NL-23).
+#[derive(Debug, Clone)]
+struct Path {
+    limit: f64,
+    /// `PING`s without a `PONG`: the sent time in nanoseconds, and whether it counted as lost.
+    sent: VecDeque<(u64, bool)>,
+    next_ping: f64,
+    srtt: f64,
+    rttvar: f64,
+    samples: u32,
+    lost: u32,
+    /// The first measurement was recorded.
+    measured: bool,
+}
+
+impl Path {
+    fn new(limit: f64) -> Path {
+        let sent = VecDeque::new();
+        Path { limit, sent, next_ping: 0.0, srtt: 0.0, rttvar: 0.0, samples: 0, lost: 0, measured: false }
+    }
+
+    /// One RTT sample, smoothed as RFC 6298 smooths TCP's.
+    fn sample(&mut self, rtt: f64) {
+        if self.samples == 0 {
+            (self.srtt, self.rttvar) = (rtt, rtt / 2.0);
+        } else {
+            self.rttvar = 0.75 * self.rttvar + 0.25 * (self.srtt - rtt).abs();
+            self.srtt = 0.875 * self.srtt + 0.125 * rtt;
+        }
+        self.samples += 1;
+    }
+
+    fn sent(&mut self, stamp: u64) {
+        self.sent.push_back((stamp, false));
+        if self.sent.len() > PATH_OUTSTANDING_LIMIT {
+            self.sent.pop_front();
+        }
+    }
+
+    /// A `PONG` echoed `stamp`: true when that gave a sample. A stamp this end did not send
+    /// gives none, nor does a `PING` already counted as lost. Earlier `PING`s that are still
+    /// unanswered never will be on an ordered channel, and count as lost.
+    fn answered(&mut self, stamp: u64, now: f64) -> bool {
+        let Some(at) = self.sent.iter().position(|(sent, _)| *sent == stamp) else { return false };
+        let skipped = self.sent.iter().take(at).filter(|(_, counted)| !counted).count() as u32;
+        let (_, counted) = self.sent.drain(..=at).next_back().unwrap();
+        self.lost += skipped;
+        if counted {
+            return false;
+        }
+        self.sample((now - stamp as f64 / 1e9).max(0.0));
+        true
+    }
+
+    /// `PING`s unanswered for the limit count as lost, each as a sample of its age.
+    fn overdue(&mut self, now: f64) -> bool {
+        let limit = self.limit;
+        let ages: Vec<f64> = (self.sent.iter_mut())
+            .filter(|(sent, counted)| !counted && now - *sent as f64 / 1e9 >= limit)
+            .map(|(sent, counted)| {
+                *counted = true;
+                now - *sent as f64 / 1e9
+            })
+            .collect();
+        self.lost += ages.len() as u32;
+        for &age in &ages {
+            self.sample(age);
+        }
+        !ages.is_empty()
+    }
+
+    fn degraded(&self) -> bool {
+        self.samples >= PATH_MIN_SAMPLES && self.srtt + 4.0 * self.rttvar >= self.limit
+    }
+
+    fn estimate(&self) -> PathEstimate {
+        let micros = |seconds: f64| (seconds * 1e6).round() as u64;
+        PathEstimate {
+            rtt_us: micros(self.srtt),
+            rttvar_us: micros(self.rttvar),
+            samples: self.samples,
+            lost: self.lost,
+            limit_us: micros(self.limit),
+        }
+    }
 }
 
 /// What happened to a transit node's forwarding entry.
@@ -253,6 +397,8 @@ pub struct Binding {
     pub authorized: bool,
     /// The bank slot is on another node; `bank_wire` is its wire id there.
     pub remote: Option<Remote>,
+    /// The highest path RTT of a card leg in milliseconds; `path_limit` caps it (NL-23).
+    pub rtt_limit_ms: Option<u32>,
 }
 
 /// What the card device end needs to know of a binding.
@@ -293,6 +439,8 @@ struct Route {
     /// Bytes the owner wrote to the bank, and (owner offset, socket offset) after each write.
     bank_written: u64,
     bank_offsets: VecDeque<(u64, u64)>,
+    /// The card leg's measured path.
+    path: Option<Path>,
 }
 
 impl Route {
@@ -432,6 +580,8 @@ struct Node {
     legs: BTreeMap<u64, CardLeg>,
     /// Transit node: forwarding entries by route id.
     transit: BTreeMap<u64, Transit>,
+    /// Owner end: routes whose path degraded, until their next `OPEN` may go.
+    held: HashMap<u64, f64>,
 }
 
 struct Adapter<'a, P: Port, C: Control> {
@@ -574,6 +724,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 owned: HashMap::new(),
                 legs: BTreeMap::new(),
                 transit: BTreeMap::new(),
+                held: HashMap::new(),
             },
         }
     }
@@ -705,9 +856,69 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 remote,
                 bank_written: 0,
                 bank_offsets: VecDeque::new(),
+                path: binding.remote.as_ref().map(|_| Path::new(path_limit(binding.rtt_limit_ms))),
             },
         );
         true
+    }
+
+    /// Owner end: a route `PING` every `ROUTE_PING_INTERVAL_SECONDS` on each live card leg,
+    /// and `PING`s unanswered for the limit counted as lost (NL-23).
+    pub fn probe(&mut self, now: f64) {
+        let ids: Vec<u64> = (self.routes.iter()).filter(|(_, route)| route.path.is_some()).map(|(&id, _)| id).collect();
+        for id in ids {
+            let route = self.routes.get_mut(&id).unwrap();
+            let (leg, peer) = route.remote.unwrap();
+            if !self.node.table.routes.get(&leg).is_some_and(RouteEndpoint::live) {
+                continue;
+            }
+            if route.path.as_mut().unwrap().overdue(now) && self.assess(id, "unanswered", now) {
+                continue;
+            }
+            let path = self.routes.get_mut(&id).unwrap().path.as_mut().unwrap();
+            if now < path.next_ping {
+                continue;
+            }
+            let card = &self.node.table.routes[&leg];
+            path.next_ping = now + ROUTE_PING_INTERVAL_SECONDS;
+            let stamp = (now * 1e9) as u64;
+            if let Ok(envelope) = card.ping(stamp) {
+                if self.link.submit(&peer, envelope) {
+                    path.sent(stamp);
+                }
+            }
+        }
+    }
+
+    /// Owner end: after a new sample of route `id`'s path, record the first measurement,
+    /// and close a degraded leg with `CLOSE(path_degraded)`, ending the route as a lost bank
+    /// slot does. True when the route ended.
+    fn assess(&mut self, id: u64, cause: &'static str, now: f64) -> bool {
+        let route = self.routes.get_mut(&id).unwrap();
+        let (leg, peer) = route.remote.unwrap();
+        let path = route.path.as_mut().unwrap();
+        let generation = self.node.table.routes.get(&leg).map_or(0, |card| card.generation);
+        let estimate = path.estimate();
+        let degraded = path.degraded();
+        if !path.measured && path.samples >= PATH_MIN_SAMPLES {
+            path.measured = true;
+            self.control.record(Record::Path { route_id: leg, generation, event: PathEvent::Measured(estimate) });
+        }
+        if !degraded {
+            return false;
+        }
+        self.control.record(Record::Path { route_id: leg, generation, event: PathEvent::Degraded { cause, estimate } });
+        self.close_leg_end(leg, &peer, close_reason::PATH_DEGRADED);
+        self.node.held.insert(leg, now + PATH_HOLD_SECONDS);
+        self.end_owned(id, leg, generation, true, now);
+        true
+    }
+
+    /// Owner end: route `route_id` degraded less than `PATH_HOLD_SECONDS` ago, so its next
+    /// `OPEN` waits.
+    pub fn path_held(&mut self, route_id: u64, now: f64) -> bool {
+        self.node.held.retain(|_, until| now < *until);
+        self.node.held.contains_key(&route_id)
     }
 
     /// Route maintenance every `ROUTE_CHECK_INTERVAL_SECONDS`: bank silence and revoked
@@ -1004,6 +1215,13 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                     self.drive(id, |owner, oracle| owner.receive(Side::Bank, &frame, now, oracle));
                 } else {
                     self.drive(id, |owner, oracle| owner.handle_frame(Side::Bank, &frame, now, oracle));
+                }
+            }
+            Action::Rtt => {
+                let Some(Value::Timestamp(stamp)) = outcome.value else { return };
+                let path = self.routes.get_mut(&id).and_then(|route| route.path.as_mut());
+                if path.is_some_and(|path| path.answered(stamp, now)) {
+                    self.assess(id, "rtt", now);
                 }
             }
             Action::Close if !accepted => self.drop_route(id),

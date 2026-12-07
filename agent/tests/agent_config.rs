@@ -98,6 +98,9 @@ fn a_minimal_file_takes_the_defaults() {
         parse(&(base() + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\nrestart_after_peer = yes\n"));
     let binding = &with_binding.unwrap().bindings[0].binding;
     assert!(binding.restart_after_peer && !binding.ghsfvt_long && binding.authorized);
+    assert_eq!(binding.rtt_limit_ms, None, "no RTT limit of its own: the ceiling");
+    let limited = parse(&(base() + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\nrtt_limit_ms = 250\n"));
+    assert_eq!(limited.unwrap().bindings[0].binding.rtt_limit_ms, Some(250));
     let public = parse(&base().replace("device_networks", "tunnel_address = 10.9.0.1\nlisten = 7400\ndevice_networks"));
     let channels = public.unwrap().channels.expect("a listen port alone starts the channels");
     assert!(channels.peers.is_empty() && channels.reachability() == 1);
@@ -143,6 +146,9 @@ fn every_error_names_its_line() {
         (base() + &format!("[card]\ngateway_node = {PEER}\nbank_wire = 201\ngrant = g\n"), "line 18: `gateway_node` is not a configured peer"),
         (tbase() + &remote + "[card]\ngateway_node = " + PEER + "\nbank_wire = 999\ngrant = g\n", "line 29: no bank endpoint has wire id 999"),
         (tbase() + &remote.replace("grant = g", &format!("grant = {}", "g".repeat(1025))), "line 28: `grant` must hold 1 to 1024 bytes"),
+        (base() + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\nrtt_limit_ms = 0\n", "line 22: `rtt_limit_ms` must be 1 to 2000"),
+        (base() + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\nrtt_limit_ms = 2001\n", "line 22: `rtt_limit_ms` must be 1 to 2000"),
+        (base() + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\nrtt_limit_ms = soon\n", "line 22: `rtt_limit_ms` is not valid"),
     ];
     for (text, expected) in cases {
         let error = parse(&text).expect_err(expected);

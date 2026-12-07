@@ -65,6 +65,7 @@ MIGRATIONS = (
     Migration(44, '044_node_link.sql'),
     Migration(45, '045_node_authority.sql'),
     Migration(46, '046_node_link_transit.sql'),
+    Migration(47, '047_node_link_rtt_limit.sql'),
 )
 CURRENT_VERSION = MIGRATIONS[-1].version
 WRITE_LOCK = 572019571

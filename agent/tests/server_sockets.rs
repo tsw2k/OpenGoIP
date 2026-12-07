@@ -661,6 +661,7 @@ fn run(document: &Value, scenario: Value, ending: Ending) -> Outcome {
                     restart_after_peer: flag("restart_after_peer"),
                     authorized: flag("authorized"),
                     remote: None,
+                    rtt_limit_ms: None,
                 };
                 let opened = relay.lock().open(&binding, sockets::now());
                 log.lock().unwrap().push(json!(["open", opened]));
@@ -810,6 +811,7 @@ fn route_checks_run_on_the_listener_clock() {
         restart_after_peer: false,
         authorized: true,
         remote: None,
+        rtt_limit_ms: None,
     };
     eventually("the route opens once both devices registered", || relay.lock().open(&binding, sockets::now()));
     relay.lock().control.oracle.check = Check::Revoked;

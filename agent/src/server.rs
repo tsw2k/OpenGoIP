@@ -7,7 +7,8 @@
 //! are open, and gives it a thread that runs the connection loop (`listener::Connection`)
 //! over a `sockets::Socket`. All connections share one relay (`Shared`). A maintenance
 //! thread runs the route checks every `ROUTE_CHECK_INTERVAL_SECONDS` (`maintain_routes`)
-//! and, for card legs that end here, sends `DELIVERED` when a bank slot acknowledged more.
+//! and, for card legs that end here, sends `DELIVERED` when a bank slot acknowledged more;
+//! for card legs that start here, it sends the route `PING`s and judges their paths (NL-23).
 //!
 //! Each UDP socket has a receiving thread, which queues datagrams from the device networks
 //! in a bounded `datagrams::Inbox`, and a serving thread, which admits them one by one and
@@ -361,6 +362,7 @@ fn maintain<C: Control, L: Link>(stop: &AtomicBool, relay: &Shared<C, L>) {
             routes.tick(now);
             next_check = now + ROUTE_CHECK_INTERVAL_SECONDS;
         }
+        routes.probe(now);
         routes.report();
     }
 }

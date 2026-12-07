@@ -110,7 +110,7 @@ fn bindings_and_keys_are_read_whole() {
         "route_id": 42, "name": "binding-remote", "gateway_line": "a1a1a1a1-0000-4000-8000-000000000001",
         "gateway_wire_id": 401, "sim_node": "22222222-2222-2222-2222-222222222222",
         "sim_source": "b2b2b2b2-0000-4000-8000-000000000002", "sim_wire_id": 501, "source_kind": 1,
-        "transit_node": null, "ghsfvt_long": true, "require_bank_atr": false}]});
+        "transit_node": null, "ghsfvt_long": true, "require_bank_atr": false, "rtt_limit_ms": 250}]});
     let _seen = serve_once(address, reply("200 OK", &body.to_string()));
     let [binding] = &client(7415).bindings().unwrap()[..] else { panic!("one binding") };
     assert_eq!((binding.route_id, binding.name.as_str()), (42, "binding-remote"));
@@ -118,11 +118,26 @@ fn bindings_and_keys_are_read_whole() {
     assert_eq!((binding.descriptor.gateway_wire_id, binding.descriptor.sim_wire_id), (401, 501));
     assert_eq!(binding.descriptor.sim_node, [0x22; 16]);
     assert!(binding.ghsfvt_long && !binding.require_bank_atr && binding.descriptor.transit_node.is_none());
+    assert_eq!(binding.rtt_limit_ms, Some(250));
 
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7416);
     let broken = body.to_string().replace("\"source_kind\":1", "\"source_kind\":9");
     let _seen = serve_once(address, reply("200 OK", &broken));
     assert!(matches!(client(7416).bindings(), Err(Error::Invalid(_))), "an unknown source kind");
+
+    // The RTT limit is null, or 1 to the 2000 ms ceiling (NL-23).
+    for (port, limit, expected) in [
+        (7420, "null", Ok(None)),
+        (7421, "0", Err(Error::Invalid("rtt_limit_ms".into()))),
+        (7422, "2000", Ok(Some(2000))),
+        (7423, "2001", Err(Error::Invalid("rtt_limit_ms".into()))),
+    ] {
+        let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
+        let changed = body.to_string().replace("\"rtt_limit_ms\":250", &format!("\"rtt_limit_ms\":{limit}"));
+        let _seen = serve_once(address, reply("200 OK", &changed));
+        let found = client(port).bindings().map(|bindings| bindings[0].rtt_limit_ms);
+        assert_eq!(found, expected, "rtt_limit_ms {limit}");
+    }
 }
 
 #[test]

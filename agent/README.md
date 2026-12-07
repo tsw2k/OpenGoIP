@@ -21,7 +21,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
 | `listener` | `goipcontrol/remote_sim_listener.py` `SimConnections.handle` | Connection loop for `tcp` and `tcp_rc4`: idle and frame deadlines, rejection limit and header recovery, registration echo, SMBT32 slot enable, bank startup identities, hand-off to the route owner through `Relay` |
 | `datagrams` | `goipcontrol/remote_sim_listener.py` `SimDatagrams` | UDP registration path for `udp` and `udp_rc4`: size and device network filter, the 64-datagram queue, admission of each datagram without a connection, the reply to its sender |
-| `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37); grants of live card legs: `GRANT` from the owner end, and at the card device end the grant checked again at every route check, expiry with the exchange in progress allowed to finish, and revocation (NL-18, NL-22); the transit node's forwarding entries between two NAT nodes (NL-10) |
+| `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37); grants of live card legs: `GRANT` from the owner end, and at the card device end the grant checked again at every route check, expiry with the exchange in progress allowed to finish, and revocation (NL-18, NL-22); the transit node's forwarding entries between two NAT nodes (NL-10); route `PING` on each card leg the node owns, its RTT and variation, and the close of a degraded path (NL-23) |
 | `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; a peer list that changes while the channels run (`Channels::set_peers`); `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
@@ -132,7 +132,11 @@ authority refuses, after which the SIM site closes the leg when the grant expire
 gateway opens the next generation. Three agent processes, two NAT sites and a public
 transit node, play the same stack scenario byte for byte through the transit node, and
 the transit node closes the route at the gateway when the SIM site goes away and at the
-SIM site when the gateway goes away. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
+SIM site when the gateway goes away. A delaying TCP proxy between two agent processes
+slows a live route down past the binding's RTT limit: the gateway closes it with
+`CLOSE(path_degraded)`, refuses the next `OPEN` without asking for a generation while the
+path stays slow, and opens the route again once it recovers, with the bank slot connected
+throughout. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
 client against real sockets (source address, status, `Content-Length`, malformed replies, peers),
 and `tests/agent_config.rs` and `tests/agent_local.rs` the configuration file and the
 authority's part.
@@ -144,7 +148,8 @@ a restart raises the generation, a release closes the route and the channel, the
 grant keys rotate while the sites run, and live legs are renewed every five seconds with
 short grants until their key is revoked, which closes the leg. A third agent process as
 transit node carries a binding between two NAT sites with grants the Python authority
-signed. Set `GOIP_AGENT_BINARY` to the built binary.
+signed, and the gateway measures a route under the RTT limit the Python authority set for
+its binding. Set `GOIP_AGENT_BINARY` to the built binary.
 
 `tests/relay_transit.rs` runs a gateway node, a transit node and a SIM node over an
 in-memory network: the route and a reset and ATR cross with `hops` 1; the transit node
@@ -152,6 +157,14 @@ refuses an `OPEN` whose grant does not name it, one from another node than the g
 node and one it cannot pass on; the SIM node takes the route only from the named transit
 node; a forwarded envelope is not forwarded again; a `CLOSE` from either end removes the
 entry; and a lost channel or an envelope that cannot pass closes the route at both ends.
+
+`tests/relay_paths.rs` steps three relays on a clock over an in-memory network whose
+channels each have their own latency: a direct route and a route through a transit node
+measure their end-to-end RTT; no `PING` goes before the `OPEN_ACK`; a path slower than the
+binding's limit, one without a limit beyond the 2-second ceiling, and one whose every RTT is
+under the limit but whose variation is not, each close their leg with
+`CLOSE(path_degraded)`; a steady path under the limit stays live for 30 seconds; and a
+`PONG` with a stamp the owner end did not send gives no sample.
 
 `tests/relay_grants.rs` checks the grants of live card legs at both ends with a scripted
 authority: renewals that replace the grant in force or end the leg with `ERROR`, an
@@ -225,6 +238,23 @@ SIM site takes a route through a transit node only from that node, one hop away,
 direct route only from the gateway node. `deploy/transit-node.conf.example` is a transit
 node: public, with an authority, and no devices of its own.
 
+The gateway agent measures the path of every card leg it owns with a route `PING` each
+second, end to end through a transit node too (NL-23). Each `PONG` gives an RTT sample on
+the agent's monotonic clock, smoothed as TCP smooths its own (RFC 6298); a `PING` that has
+no `PONG` within the limit counts as lost and as a sample of its age. The limit is the
+binding's `rtt_limit_ms` (`node-binding-add --rtt-limit-ms`, or `rtt_limit_ms` in a
+`[binding]` without an authority), at most 2000 ms: the owner core repeats a GET RESPONSE
+after 2 seconds, so a slower path would fire the repeat before a normal reply came back.
+Without a limit the binding gets the 2000 ms ceiling. The ceiling follows from the relay's
+own timer; it is not a measured modem or card tolerance, which the operator states per
+binding. After three samples, once the RTT plus four times its variation reaches the limit,
+the gateway closes the leg with `CLOSE(path_degraded)` and ends the route as on a lost
+bank slot; the SIM site frees the bank slot and keeps it connected. Before it asks the
+authority for a generation, the gateway refuses the route's next `OPEN` for 10 seconds
+after a degradation, one channel `PING` interval, and then while the last channel `PING`
+to the next hop took as long as the limit or longer. Through a transit node that channel
+covers the first hop only; the route's own `PING`s measure the whole path once it is open.
+
 With an authority, the gateway agent renews the grant of each live card leg once half of
 the time to its `not_after` has passed (`POST /bindings/{route}/grant`), and sends it to
 the SIM site as `GRANT` (NL-22). A failed call is retried after 5 seconds; after a refusal
@@ -259,6 +289,10 @@ Records go to standard error, one line each (`event key=value ...`), for the jou
   (`transit_refused` with `path`, the grant check's reason or `unreachable`) and removed
   (`transit_closed` with `closed`, `channel_lost` or `unreachable`); a card leg refused
   for its path (`leg_refused` with `path`);
+- the paths of card legs this node owns: the first measurement (`route_path`) and a
+  degradation (`route_degraded` with `rtt` or `unanswered`), each with RTT, variation,
+  samples, lost `PING`s and limit; a route refused before its `OPEN` (`route_refused` with
+  `degraded` or `channel_rtt`) and admitted again (`route_admitted`);
 - peers added, removed or changed from the authority's list (`peer_added`,
   `peer_removed`, `peer_changed`), and a list refused (`peers_refused`);
 - channels that come up or go down, with the reason (`peer_removed` and `peer_changed`

@@ -29,8 +29,10 @@
 //! `role` (`line` or `bank`), `wire_id`, `transport`, `password`, `key` (required for the
 //! RC4 transports), `source_ip` (optional), `smbt32` (default false).
 //! `[binding]`: a route this node owns: `id`, `line_wire`, `bank_wire`, `ghsfvt_long`,
-//! `require_bank_atr`, `restart_after_peer` (all three default false). Without an
-//! authority, a bank slot on another node also takes `sim_node`, `route_id` and `grant`.
+//! `require_bank_atr`, `restart_after_peer` (all three default false), and `rtt_limit_ms`
+//! (optional, 1 to 2000: the highest path RTT of a remote bank slot's card leg, NL-23).
+//! Without an authority, a bank slot on another node also takes `sim_node`, `route_id` and
+//! `grant`.
 //! `[card]`, without an authority only: a card leg this node accepts for one of its bank
 //! slots: `gateway_node`, `bank_wire`, `grant`, `ghsfvt_long`, `require_bank_atr`.
 //!
@@ -45,7 +47,7 @@ use std::str::FromStr;
 use crate::admission::{Endpoint, Registry};
 use crate::channel::{self, Peer};
 use crate::node_link::MAX_GRANT;
-use crate::relay::{Binding, Profile};
+use crate::relay::{Binding, Profile, PATH_RTT_CEILING_SECONDS};
 use crate::server::{self, DeviceNetworks};
 use crate::transport::Transport;
 use crate::wire::{BANK, MODULE};
@@ -172,6 +174,18 @@ impl Section {
         match parse_uuid(&text) {
             Some(uuid) if uuid != [0; 16] => Ok(uuid),
             _ => Err(at(line, format!("`{key}` is not a node UUID: {text}"))),
+        }
+    }
+
+    /// `rtt_limit_ms`, optional: 1 to the RTT ceiling of a route (NL-23).
+    fn rtt_limit(&mut self) -> Result<Option<u32>, String> {
+        let line = self.values.get("rtt_limit_ms").map(|(_, line)| *line);
+        let ceiling = (PATH_RTT_CEILING_SECONDS * 1000.0) as u32;
+        match self.value::<u32>("rtt_limit_ms")? {
+            Some(ms) if ms == 0 || ms > ceiling => {
+                Err(at(line.unwrap(), format!("`rtt_limit_ms` must be 1 to {ceiling}")))
+            }
+            limit => Ok(limit),
         }
     }
 
@@ -352,6 +366,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     restart_after_peer: section.flag("restart_after_peer")?,
                     authorized: true,
                     remote: None,
+                    rtt_limit_ms: section.rtt_limit()?,
                 };
                 let remote = match section.take("sim_node") {
                     None => None,

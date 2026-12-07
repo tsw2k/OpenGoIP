@@ -200,6 +200,33 @@ class AuthorityWithAgentsTests(PostgresCase):
         self.assertEqual(sim.stop(), 0, sim.lines)
         line.close()
 
+    def test_the_gateway_measures_the_route_under_the_bindings_rtt_limit(self):
+        with Connection(self.settings) as db:
+            with self.assertRaises(Exception) as caught:
+                db.execute('UPDATE node_link_bindings SET rtt_limit_ms = 2001 WHERE route_id = ?', (self.route,))
+            self.assertIn('node_link_bindings_rtt_limit_check', str(caught.exception))
+        with Connection(self.settings) as db:
+            db.execute('UPDATE node_link_bindings SET rtt_limit_ms = 1500 WHERE route_id = ?', (self.route,))
+        document, registrations = stack()
+        sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
+        sim.wait_for('grant_keys')
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, 'listen = 7400\n', document, 2))
+        gateway.wait_for('ready')
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        self.addCleanup(line.close)
+        line.sendall(registrations['line'])
+        sim.wait_for(f'leg_opened route={self.route} generation=1 ')
+        # Three route PINGs, one a second, under the authority's limit for this binding (NL-23).
+        gateway.wait_for(f'route_path route={self.route} generation=1 ')
+        [measured] = gateway.with_prefix('route_path')
+        self.assertIn(' samples=3 lost=0 limit_ms=1500.0', measured)
+        self.assertEqual(gateway.with_prefix('route_degraded'), [])
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)
+
     def test_grant_keys_rotate_while_the_sites_run(self):
         document, registrations = stack()
         with Connection(self.settings) as db:

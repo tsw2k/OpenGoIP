@@ -33,7 +33,10 @@ use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
 use crate::node_link::RouteDescriptor;
 use crate::owner::Check;
-use crate::relay::{Binding, Control, GrantCheck, GrantEvent, Profile, Record, Remote, TransitEvent};
+use crate::relay::{
+    path_limit, Binding, Control, GrantCheck, GrantEvent, PathEstimate, PathEvent, Profile, Record, Remote,
+    TransitEvent,
+};
 use crate::server::{Authority, Shared};
 use crate::sockets;
 use crate::transport::md5;
@@ -473,6 +476,28 @@ impl Control for LocalControl {
                     log("leg_ended", &[("route", &route_id), ("generation", &generation), ("reason", &reason)])
                 }
             },
+            Record::Path { route_id, generation, event } => {
+                let (name, cause, estimate) = match event {
+                    PathEvent::Measured(estimate) => ("route_path", None, estimate),
+                    PathEvent::Degraded { cause, estimate } => ("route_degraded", Some(cause), estimate),
+                };
+                let PathEstimate { rtt_us, rttvar_us, samples, lost, limit_us } = estimate;
+                let ms = |micros: u64| format!("{:.1}", micros as f64 / 1000.0);
+                let (rtt, rttvar, limit) = (ms(rtt_us), ms(rttvar_us), ms(limit_us));
+                let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
+                    vec![("route", &route_id), ("generation", &generation)];
+                if let Some(cause) = &cause {
+                    fields.push(("cause", cause));
+                }
+                fields.extend([
+                    ("rtt_ms", &rtt as &dyn std::fmt::Display),
+                    ("rttvar_ms", &rttvar),
+                    ("samples", &samples),
+                    ("lost", &lost),
+                    ("limit_ms", &limit),
+                ]);
+                log(name, &fields);
+            }
         }
     }
 }
@@ -506,12 +531,15 @@ struct Attempt {
     exhausted: bool,
     /// The generation of the last authority `OPEN`, and when to renew its grant (Unix time).
     lease: Option<(u32, i64)>,
+    /// Why the path admission refuses the next `OPEN`, as last logged.
+    refused: Option<&'static str>,
 }
 
 impl Attempt {
     fn new(binding: Binding, plan: Plan) -> Attempt {
         let delay = OPEN_INTERVAL_SECONDS;
-        Attempt { binding, plan, count: 0, pending: false, delay, next: 0.0, exhausted: false, lease: None }
+        let lease = None;
+        Attempt { binding, plan, count: 0, pending: false, delay, next: 0.0, exhausted: false, lease, refused: None }
     }
 }
 
@@ -728,6 +756,29 @@ impl Opener {
                 // `open` would decline: no generation is asked for or used up.
                 continue;
             }
+            // Path admission (NL-23): not while the route's last path degraded recently, nor
+            // while the channel to the next hop alone is as slow as the binding's limit.
+            let limit = path_limit(attempt.binding.rtt_limit_ms);
+            let refusal = if relay.lock().path_held(route_id, now) {
+                Some("degraded")
+            } else if mesh.rtt(&next_hop).is_some_and(|rtt| rtt >= limit) {
+                Some("channel_rtt")
+            } else {
+                None
+            };
+            if refusal != attempt.refused {
+                attempt.refused = refusal;
+                let binding = &attempt.binding.id;
+                match refusal {
+                    Some(reason) => {
+                        log("route_refused", &[("binding", binding), ("route", &route_id), ("reason", &reason)])
+                    }
+                    None => log("route_admitted", &[("binding", binding), ("route", &route_id)]),
+                }
+            }
+            if refusal.is_some() {
+                continue;
+            }
             let binding = match &attempt.plan {
                 Plan::Authority { descriptor, .. } => {
                     let descriptor = descriptor.clone();
@@ -812,6 +863,7 @@ impl Opener {
                     && item.name == attempt.binding.id
                     && item.ghsfvt_long == attempt.binding.ghsfvt_long
                     && item.require_bank_atr == attempt.binding.require_bank_atr
+                    && item.rtt_limit_ms == attempt.binding.rtt_limit_ms
             });
             if !keep {
                 log("binding_released", &[("binding", &attempt.binding.id), ("route", route_id)]);
@@ -840,6 +892,7 @@ impl Opener {
                 restart_after_peer: false,
                 authorized: true,
                 remote: None,
+                rtt_limit_ms: item.rtt_limit_ms,
             };
             let plan = Plan::Authority { route_id: item.route_id, descriptor: item.descriptor };
             self.attempts.push(Attempt::new(binding, plan));

@@ -12,11 +12,11 @@
 //! `abort` resets the connection when written bytes are unacknowledged (`expire_tcp_socket`).
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddrV4, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::listener::Sink;
 use crate::plain_tcp::{Input, Source};
@@ -184,6 +184,14 @@ pub(crate) mod sys {
 /// Make the stream's close a reset that discards unsent data.
 pub fn reset_on_close(stream: &TcpStream) -> io::Result<()> {
     sys::reset_on_close(stream.as_raw_fd())
+}
+
+/// A blocking TCP connection to `target` from the local address `source`, as a channel
+/// dials its peer from its own tunnel address.
+pub fn connect_from(source: SocketAddrV4, target: SocketAddrV4, timeout: Duration) -> io::Result<TcpStream> {
+    let stream = sys::connect_from(source, target, timeout.as_millis().min(i32::MAX as u128) as i32)?;
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 /// Seconds on the process's monotonic clock, as the listener and the relay count time.

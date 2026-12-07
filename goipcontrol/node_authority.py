@@ -32,6 +32,8 @@ from .database import Connection, require_current_schema
 
 PREFIX = '/node-link/v1'
 GRANT_SECONDS = 600
+# The highest RTT limit of a binding: the relay's GET RESPONSE repeat gap (NL-23).
+RTT_CEILING_MS = 2000
 MAX_BODY = 4096
 MAX_U32 = 0xFFFFFFFF
 NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
@@ -96,9 +98,11 @@ def enroll(db, node, tunnel_address):
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
-                require_bank_atr=False, source_kind=SourceKind.BANK, transit_node=None):
+                require_bank_atr=False, source_kind=SourceKind.BANK, transit_node=None, rtt_limit_ms=None):
     """Create a binding. `transit_node` names the public node that carries the routes of two
-    NAT nodes (NL-10); the grant signs it with the rest of the descriptor."""
+    NAT nodes (NL-10); the grant signs it with the rest of the descriptor. `rtt_limit_ms` is
+    the highest path RTT of the card leg, 1 to `RTT_CEILING_MS`; without it the gateway node
+    uses the ceiling (NL-23)."""
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise AuthorityError(400, 'A binding name has 1 to 64 letters, digits, dots, dashes or underscores')
     gateway, sim = node_uuid(gateway_node), node_uuid(sim_node)
@@ -109,6 +113,8 @@ def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_i
         raise AuthorityError(400, 'The transit node is neither the gateway node nor the SIM node')
     u32(gateway_wire_id, 'gateway_wire_id')
     u32(sim_wire_id, 'sim_wire_id')
+    if rtt_limit_ms is not None and (type(rtt_limit_ms) is not int or not 1 <= rtt_limit_ms <= RTT_CEILING_MS):
+        raise AuthorityError(400, f'The RTT limit is 1 to {RTT_CEILING_MS} ms')
     kind = SourceKind(source_kind)
     with db.write_transaction():
         known = {row['node_id'] for row in db.execute(
@@ -125,9 +131,10 @@ def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_i
                 raise AuthorityError(409, f'A live binding already uses this {what}')
         row = db.execute(
             'INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, source_kind, '
-            'ghsfvt_long, require_bank_atr, transit_node) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING route_id',
+            'ghsfvt_long, require_bank_atr, transit_node, rtt_limit_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+            'RETURNING route_id',
             (name, gateway, gateway_wire_id, sim, sim_wire_id, int(kind), bool(ghsfvt_long),
-             bool(require_bank_atr), transit)).fetchone()
+             bool(require_bank_atr), transit, rtt_limit_ms)).fetchone()
     return row['route_id']
 
 
@@ -252,7 +259,7 @@ def grant_keys(db, address, now):
 
 
 BINDING_COLUMNS = ('route_id, name, gateway_node, gateway_line, gateway_wire_id, sim_node, sim_source, sim_wire_id, '
-                   'source_kind, ghsfvt_long, require_bank_atr, transit_node, generation')
+                   'source_kind, ghsfvt_long, require_bank_atr, transit_node, rtt_limit_ms, generation')
 
 
 def descriptor(row):
@@ -272,6 +279,7 @@ def bindings(db, node, address):
         'transit_node': None if item['transit_node'] is None else str(item['transit_node']),
         'ghsfvt_long': item['ghsfvt_long'],
         'require_bank_atr': item['require_bank_atr'],
+        'rtt_limit_ms': item['rtt_limit_ms'],
     } for item in rows]}
 
 

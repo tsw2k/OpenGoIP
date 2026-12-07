@@ -232,6 +232,21 @@ class NodeAuthorityTests(PostgresCase):
             check(replace(descriptor, transit_node=None), SIM)
         self.assertEqual(caught.exception.reason, 'signature', 'a descriptor without the transit node')
 
+    def test_a_binding_with_an_rtt_limit(self):
+        with Connection(self.settings) as db:
+            for limit in (0, 2001, -5, 1.5, True, '250'):
+                with self.assertRaises(authority.AuthorityError) as caught:
+                    authority.add_binding(db, name='limited-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, rtt_limit_ms=limit)
+                self.assertEqual(caught.exception.status, 400, limit)
+            route = authority.add_binding(db, name='limited-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, rtt_limit_ms=250)
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/bindings')
+        self.assertEqual(status, 200, value)
+        limits = {item['route_id']: item['rtt_limit_ms'] for item in value['bindings']}
+        # The gateway node uses the 2000 ms ceiling for a binding without a limit (NL-23).
+        self.assertEqual(limits, {self.route: None, route: 250})
+
     def test_concurrent_opens_get_distinct_generations(self):
         self.register()
         with ThreadPoolExecutor(8) as pool:

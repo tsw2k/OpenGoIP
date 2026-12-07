@@ -329,8 +329,8 @@ impl Control for Scripted {
                 let bank = world.legs[&leg_name(route_id, generation)].clone();
                 world.pending.insert(bank, (observed, reason));
             }
-            Record::LegGrant { .. } | Record::LegRefused { .. } | Record::Transit { .. } => {
-                panic!("no grant ends, no path is refused and no route is in transit here: {record:?}")
+            Record::LegGrant { .. } | Record::LegRefused { .. } | Record::Transit { .. } | Record::Path { .. } => {
+                panic!("no grant ends, no path is refused or measured and no route is in transit here: {record:?}")
             }
         }
     }
@@ -582,6 +582,7 @@ fn binding(mode: &str, config: &Value, route_id: Option<u64>) -> Binding {
             },
             grant: GRANT.to_vec(),
         }),
+        rtt_limit_ms: None,
     }
 }
 

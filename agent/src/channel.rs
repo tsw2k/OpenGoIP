@@ -309,6 +309,12 @@ impl Mesh {
         self.lock().active.contains_key(peer)
     }
 
+    /// The last `PING` round trip of the active channel to `peer`, in seconds.
+    pub fn rtt(&self, peer: &[u8; 16]) -> Option<f64> {
+        let channels = self.lock();
+        channels.open.get(channels.active.get(peer)?)?.rtt
+    }
+
     fn has_channel(&self, peer: &[u8; 16]) -> bool {
         self.lock().open.values().any(|channel| channel.peer == *peer)
     }

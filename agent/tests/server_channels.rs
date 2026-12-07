@@ -317,6 +317,7 @@ fn remote_binding(mode: Transport, config: &Value, route_id: u64) -> Binding {
             },
             grant: GRANT.to_vec(),
         }),
+        rtt_limit_ms: None,
     }
 }
 

@@ -69,3 +69,6 @@ ghsfvt_long = true
 sim_node = 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f
 route_id = 1
 grant = shared-grant-for-binding-remote
+# The highest path RTT the line's modem and card tolerate, in ms (NL-23). Without it
+# the route may take up to 2000 ms, the relay's GET RESPONSE repeat gap.
+# rtt_limit_ms = 2000

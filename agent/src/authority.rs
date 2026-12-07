@@ -15,6 +15,7 @@ use crate::channel::Peer;
 use crate::config::{format_uuid, parse_uuid};
 use crate::grant::{PublishedKey, SIZE};
 use crate::node_link::RouteDescriptor;
+use crate::relay::PATH_RTT_CEILING_SECONDS;
 use crate::sockets::sys;
 
 pub const PREFIX: &str = "/node-link/v1";
@@ -51,6 +52,8 @@ pub struct RemoteBinding {
     pub descriptor: RouteDescriptor,
     pub ghsfvt_long: bool,
     pub require_bank_atr: bool,
+    /// The highest path RTT of the card leg in milliseconds, or None for the ceiling (NL-23).
+    pub rtt_limit_ms: Option<u32>,
 }
 
 /// A new generation of a binding and its grant.
@@ -91,6 +94,18 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
 
 fn flag(value: &Value, key: &str) -> Result<bool, Error> {
     field(value, key)?.as_bool().ok_or_else(|| invalid(key))
+}
+
+/// `rtt_limit_ms`: null, or 1 to the RTT ceiling of a route (NL-23).
+fn rtt_limit(value: &Value) -> Result<Option<u32>, Error> {
+    let ceiling = (PATH_RTT_CEILING_SECONDS * 1000.0) as u32;
+    match field(value, "rtt_limit_ms")? {
+        Value::Null => Ok(None),
+        _ => match integer::<u32>(value, "rtt_limit_ms")? {
+            ms if (1..=ceiling).contains(&ms) => Ok(Some(ms)),
+            _ => Err(invalid("rtt_limit_ms")),
+        },
+    }
 }
 
 fn uuid(value: &Value, key: &str) -> Result<[u8; 16], Error> {
@@ -272,6 +287,7 @@ impl Client {
                     descriptor,
                     ghsfvt_long: flag(item, "ghsfvt_long")?,
                     require_bank_atr: flag(item, "require_bank_atr")?,
+                    rtt_limit_ms: rtt_limit(item)?,
                 })
             })
             .collect()
