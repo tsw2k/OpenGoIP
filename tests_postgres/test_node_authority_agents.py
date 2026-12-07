@@ -1,4 +1,4 @@
-"""The Node Link authority with two site agent processes (NL-17, NL-27).
+"""The Node Link authority with two site agent processes (NL-17, NL-22, NL-27).
 
 The authority runs as in production: PostgreSQL, uvicorn on its tunnel address, no
 proxy headers. A gateway agent and a SIM agent, built from ``agent/``, call it from
@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from uuid import UUID
 
 import uvicorn
@@ -222,5 +223,45 @@ class AuthorityWithAgentsTests(PostgresCase):
         line.sendall(registrations['line'])
         sim.wait_for('leg_opened', 2)
         self.assertTrue(sim.with_prefix('leg_opened')[-1].startswith(f'leg_opened route={self.route} generation=2 '))
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)
+
+    def test_live_legs_are_renewed_and_end_with_their_key(self):
+        document, registrations = stack()
+        with Connection(self.settings) as db:
+            first = bytes(db.execute('SELECT key_id FROM node_link_grant_keys').fetchone()['key_id'])
+        # Short grants, so that renewals come every five seconds.
+        patch = mock.patch.object(authority, 'GRANT_SECONDS', 10)
+        patch.start()
+        self.addCleanup(patch.stop)
+        sim = self.agent('sim', self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1))
+        sim.wait_for('grant_keys')
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2))
+        gateway.wait_for('binding_added')
+        sim.wait_for('channel_up')
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        self.addCleanup(line.close)
+        line.sendall(registrations['line'])
+        sim.wait_for(f'leg_opened route={self.route} generation=1 ')
+        gateway.wait_for(f'grant_renewal route={self.route} generation=1 ', 2, 20.0)
+        sim.wait_for(f'grant_renewed route={self.route} generation=1', 2, 5.0)
+        self.assertEqual(sim.with_prefix('leg_ended'), [])
+        self.assertEqual(self.generation(), 1, 'a renewal keeps the generation')
+
+        # The only key is revoked: the SIM site closes the leg, and no OPEN can be granted.
+        with Connection(self.settings) as db:
+            authority.revoke_key(db, first)
+        sim.wait_for(f'leg_ended route={self.route} generation=1 reason=grant_revoked')
+        gateway.wait_for('route_closed binding=binding-remote bank_lost=true')
+        gateway.wait_for(f'route_open_refused binding=binding-remote route={self.route}')
+        # A new key: the gateway opens again, with the next generation.
+        now = int(time.time())
+        with Connection(self.settings) as db:
+            authority.add_key(db, self.settings, not_before=now - 1, not_after=now + 3600)
+        sim.wait_for(f'leg_opened route={self.route} generation=2 ', 1, 30.0)
+        self.assertEqual(self.generation(), 2, 'a refused OPEN did not raise the generation')
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)

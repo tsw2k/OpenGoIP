@@ -487,6 +487,10 @@ struct AuthorityState {
     /// Unix time of the start; the key window is fixed around it.
     started: i64,
     spoil: Spoil,
+    /// Seconds from issue to `not_after` of every grant.
+    lifetime: i64,
+    /// Renewals are granted (NL-22); otherwise refused with 409.
+    renewals: bool,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -536,6 +540,8 @@ impl TestAuthority {
             publish_keys: true,
             started: unix_now(),
             spoil: Spoil::Nothing,
+            lifetime: 600,
+            renewals: true,
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -637,33 +643,51 @@ impl TestAuthority {
                     return refused(409, "not the registered epoch");
                 }
                 state.generation += 1;
-                let (issued, mut not_after) = (unix_now(), unix_now() + 600);
-                let (mut key, mut bank_wire) = (vector_key(b"A"), 501);
-                match state.spoil {
-                    Spoil::Nothing => {}
-                    Spoil::OtherBankSlot => bank_wire = 502,
-                    Spoil::UnpublishedKey => key = vector_key(b"unpublished"),
-                    Spoil::Expired => not_after = issued - 1,
+                TestAuthority::grant(&state)
+            }
+            ("POST", ["bindings", route, "grant"]) => {
+                if node != GATEWAY || route.parse::<u64>() != Ok(state.route_id) {
+                    return refused(404, "not a binding of this node");
                 }
-                let mut grant = vec![1u8];
-                grant.extend_from_slice(&Sha256::digest(key.verifying_key().to_bytes())[..8]);
-                grant.extend_from_slice(&state.route_id.to_le_bytes());
-                grant.extend_from_slice(&state.generation.to_le_bytes());
-                grant.extend_from_slice(&issued.to_le_bytes());
-                grant.extend_from_slice(&not_after.to_le_bytes());
-                grant.push(1);
-                let mut message = b"OpenGoIP Node Link grant 1\0".to_vec();
-                message.extend_from_slice(&authority_descriptor(bank_wire).encode());
-                message.extend_from_slice(&grant);
-                grant.extend_from_slice(&key.sign(&message).to_bytes());
-                (
-                    200,
-                    json!({"route_id": state.route_id, "generation": state.generation, "issued_at": issued,
-                             "not_after": not_after, "grant": hex(&grant)}),
-                )
+                let generation = body.get("generation").and_then(Value::as_u64);
+                if state.released || !state.renewals || generation != Some(state.generation as u64) {
+                    return refused(409, "not the current generation");
+                }
+                if epoch_in_body != epoch {
+                    return refused(409, "not the registered epoch");
+                }
+                TestAuthority::grant(&state)
             }
             _ => refused(403, "not this node's call"),
         }
+    }
+
+    /// A grant of the current generation, signed as the authority does.
+    fn grant(state: &AuthorityState) -> (u16, Value) {
+        let (issued, mut not_after) = (unix_now(), unix_now() + state.lifetime);
+        let (mut key, mut bank_wire) = (vector_key(b"A"), 501);
+        match state.spoil {
+            Spoil::Nothing => {}
+            Spoil::OtherBankSlot => bank_wire = 502,
+            Spoil::UnpublishedKey => key = vector_key(b"unpublished"),
+            Spoil::Expired => not_after = issued - 1,
+        }
+        let mut grant = vec![1u8];
+        grant.extend_from_slice(&Sha256::digest(key.verifying_key().to_bytes())[..8]);
+        grant.extend_from_slice(&state.route_id.to_le_bytes());
+        grant.extend_from_slice(&state.generation.to_le_bytes());
+        grant.extend_from_slice(&issued.to_le_bytes());
+        grant.extend_from_slice(&not_after.to_le_bytes());
+        grant.push(1);
+        let mut message = b"OpenGoIP Node Link grant 1\0".to_vec();
+        message.extend_from_slice(&authority_descriptor(bank_wire).encode());
+        message.extend_from_slice(&grant);
+        grant.extend_from_slice(&key.sign(&message).to_bytes());
+        (
+            200,
+            json!({"route_id": state.route_id, "generation": state.generation, "issued_at": issued,
+                     "not_after": not_after, "grant": hex(&grant)}),
+        )
     }
 
     fn calls(&self, peer: Ipv4Addr, path_end: &str) -> usize {
@@ -867,6 +891,51 @@ fn a_sim_site_accepts_no_leg_before_it_has_the_keys() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(authority.state.lock().unwrap().nodes[&sim_ip].1.is_some());
+    for agent in [gateway, sim] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
+    drop((line, bank));
+}
+
+#[test]
+fn a_live_leg_is_renewed_and_closes_when_its_grant_expires() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority_renewal");
+    let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, 246, 1), Ipv4Addr::new(127, 6, 246, 2));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 246, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+        45,
+    );
+    // 14-second grants: a renewal after 7 seconds; a retry 5 seconds after a refusal would
+    // still come before the renewed grant expires. All within the bank's 35-second idle limit.
+    authority.state.lock().unwrap().lifetime = 14;
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 246, authority.address);
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    sim.wait_for("grant_keys", 5.0);
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+    gateway.wait_for("binding_added", 5.0);
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    let opened = sim.wait_for("leg_opened route=45 generation=1 ", 20.0);
+
+    // Half of the lifetime later the gateway renews the grant, and the SIM site takes it.
+    let renewed = gateway.wait_for("grant_renewal route=45 generation=1 ", 15.0);
+    sim.wait_for("grant_renewed route=45 generation=1", 5.0);
+    assert!(renewed - opened >= Duration::from_secs(6), "not before half of the lifetime");
+
+    // The authority stops renewing: the grant runs out and the SIM site closes the leg.
+    authority.state.lock().unwrap().renewals = false;
+    gateway.wait_for("grant_renewal_refused route=45 generation=1 ", 15.0);
+    let ended = sim.wait_for("leg_ended route=45 generation=1 reason=grant_expired", 20.0);
+    assert!(ended - opened > Duration::from_secs(14), "the renewal kept the leg past the first grant");
+    assert_eq!(gateway.lines_with("grant_renewal_refused").len(), 1, "a refused generation is not asked for again");
+    gateway.wait_for("route_closed binding=binding-remote bank_lost=true", 5.0);
+    // The binding is still the gateway's: it opens again with the next generation.
+    sim.wait_for("leg_opened route=45 generation=2 ", 20.0);
     for agent in [gateway, sim] {
         let (code, lines) = agent.stop();
         assert_eq!(code, 0, "{lines:#?}");

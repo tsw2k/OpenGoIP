@@ -221,6 +221,20 @@ class NodeAuthorityTests(PostgresCase):
             authority.revoke_key(db, self.key)
         self.assertEqual(self.open()[0], 503)
 
+    def test_an_ended_key_stays_published_while_its_grants_can_live(self):
+        now = int(time.time())
+        with Connection(self.settings) as db:
+            ending = authority.add_key(db, self.settings, not_before=now - 7200, not_after=now - 60)
+            ended = authority.add_key(db, self.settings, not_before=now - 7200,
+                                      not_after=now - authority.GRANT_SECONDS - 60)
+        published = [key.key_id for key in self.published()]
+        self.assertIn(ending, published, 'a grant it signed before its window ended may still be valid')
+        self.assertNotIn(ended, published)
+        # Signing still takes only a key whose window contains the present.
+        self.register()
+        _, reply = self.open()
+        self.assertEqual(self.verify(reply, 1).key_id, self.key)
+
     def signed_with(self, key_id):
         with Connection(self.settings) as db:
             row = db.execute('SELECT wrapped_private_key FROM node_link_grant_keys WHERE key_id = ?',

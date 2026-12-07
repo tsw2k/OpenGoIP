@@ -329,6 +329,7 @@ impl Control for Scripted {
                 let bank = world.legs[&leg_name(route_id, generation)].clone();
                 world.pending.insert(bank, (observed, reason));
             }
+            Record::LegGrant { .. } => panic!("this control never ends a grant: {record:?}"),
         }
     }
 }

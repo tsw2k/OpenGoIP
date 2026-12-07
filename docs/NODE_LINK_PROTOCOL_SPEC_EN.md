@@ -1,10 +1,12 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.3 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.4 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
 Changes from 0.2: the route grant format and its Ed25519 signature over the whole route descriptor (NL-17); key refresh and the signing key choice (NL-18); the control plane over plain HTTP inside WireGuard with source-address identification, and the version 1 operations (NL-27).
+
+Changes from 0.3: when the gateway node renews a grant, how the SIM node checks the grant in force and a renewed one, which exchange may finish after expiry and for how long (NL-22); keys stay published for one grant lifetime after their window, and a revoked key closes live routes at the next check (NL-18).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -133,7 +135,7 @@ The signature covers the ASCII text `OpenGoIP Node Link grant 1`, one zero byte,
 
 The check is against the **endpoints named in the grant, not the channel peer**, because with transit the channel peer is legitimately a third node. A transit node installs its forwarding entry only for a valid grant that names it. Nodes need clocks within a few seconds of the authority (NTP).
 
-NL-18. **Grant keys.** The authority publishes its current and next grant public keys with validity windows through the control plane (NL-27). A node refreshes the list at every heartbeat and accepts grants under any key on its latest list whose window contains the grant's `issued_at`, which allows rotation without a flag day. The authority signs with the newest key whose window contains the present. Revoking a key takes it off the list and ends acceptance of new grants under it; live routes under a revoked key are closed with `CLOSE(grant_revoked)`.
+NL-18. **Grant keys.** The authority publishes its current and next grant public keys with validity windows through the control plane (NL-27). A node refreshes the list at every heartbeat and accepts grants under any key on its latest list whose window contains the grant's `issued_at`, which allows rotation without a flag day. The authority signs with the newest key whose window contains the present. Revoking a key takes it off the list and ends acceptance of new grants under it; live routes under a revoked key are closed with `CLOSE(grant_revoked)`. A key that is not revoked stays on the list until one grant lifetime after its window ends, so that a grant it signed near the end of its window stays verifiable until it expires. The SIM node checks the grant in force of every live route against its latest list at each route check (`ROUTE_CHECK_INTERVAL_SECONDS`, 2 s); a grant whose key has left the list closes the route with `CLOSE(grant_revoked)`, even during an exchange.
 
 NL-19. **Epoch.** Each node keeps a persisted, strictly increasing `u32` epoch. On every process start, the node increments it and commits it durably **before** it accepts or dials any channel. An epoch is never reused. `generation` is likewise persisted and strictly increasing per route at the authority. This prevents a restarted node from reusing an epoch that a late frame could match (`ARCHITECTURE_EN.md`: a restart does not give an old event the right to confirm a new operation).
 
@@ -152,10 +154,10 @@ NL-21. The relay's timing decisions rely on knowing whether the device has recei
 
 ## 8. Authorization, timers and latency
 
-NL-22. **Grant renewal and expiry during an exchange.** The gateway node sends `GRANT` with a renewed grant before `not_after`, aligned with the relay's existing route authorization refresh (`ROUTE_AUTHORIZATION_SECONDS`). On expiry without renewal:
-- no new card exchange starts on the route;
-- an exchange already in progress — reset awaiting ATR, or APDU awaiting procedure bytes or GET RESPONSE — may complete within the active profile's maximum exchange time;
-- after that bound the SIM node closes the route with `CLOSE(grant_expired)`. Any exchange still open at close has an **unknown outcome** and is not replayed (`DIST-07`).
+NL-22. **Grant renewal and expiry during an exchange.** The gateway node asks the authority to renew the grant of each live route (`POST /bindings/{route}/grant`, NL-27) once half of the time from receipt to `not_after` has passed, and sends the renewed grant as `GRANT`. It retries a failed call after 5 seconds; after a refusal it stops renewing that generation and lets the grant expire. The SIM node checks a `GRANT` as it checks the grant of an `OPEN` (NL-17) and also requires the same profile flags. A valid one replaces the grant in force. Any other fails the route with `ERROR(grant_expired)` for an expired grant or `ERROR(grant_invalid)` otherwise. The SIM node checks the grant in force at each route check (NL-18), so it notices expiry within that interval. On expiry without renewal:
+- no new card exchange starts on the route. A reset, or a command when no exchange is in progress, closes the route with `CLOSE(grant_expired)` and does not reach the bank;
+- an exchange already in progress may complete. That is a reset awaiting its ATR, a command awaiting procedure bytes, data or status, or the GET RESPONSE that a `61xx` or `9Fxx` status calls for. The bound is `BANK_RESPONSE_SILENCE_SECONDS` (35 s), the route owner's own limit for a bank that does not answer;
+- the SIM node closes the route with `CLOSE(grant_expired)` when the exchange completes or at that bound. Any exchange still open at close has an **unknown outcome** and is not replayed (`DIST-07`). A route in this state takes no `GRANT`.
 
 NL-23. **Measurement and admission.** `PING`/`PONG` on a route travels end to end, including through a transit node, and measures the route RTT on the sender's monotonic clock. Version 1 reports RTT, RTT variation and loss; it does not claim one-way delay, which would need synchronized clocks. The relay timers run on the route owner and now include path RTT: `GET_RESPONSE_REPEAT_GAP_SECONDS` (2 s) and `BANK_RESET_REPEAT_GAP_SECONDS` (5 s) are the tightest. Admission must refuse or degrade a route whose measured RTT and variation would make these timers fire before a normal response can arrive, and must respect the modem/card T=0 tolerance of the active profile. No universal RTT limit is set without evidence (`DIST-06`).
 
@@ -198,7 +200,10 @@ IDLE    --OPEN sent / valid OPEN received-->         OPENING
 OPENING --OPEN_ACK-->                                LIVE
 LIVE    --FRAME / CONTROL / DELIVERED-->             LIVE   (generation and epoch checked on each)
 LIVE    --GRANT valid-->                             LIVE
+LIVE    --grant expiry, no exchange in progress-->   CLOSED (grant_expired)
 LIVE    --grant expiry-->                            DRAINING (no new exchange; in-progress exchange bounded)
+LIVE    --GRANT invalid | key revoked-->             CLOSED (ERROR grant_invalid | CLOSE grant_revoked)
+DRAINING--GRANT-->                                   DRAINING (ignored)
 DRAINING--exchange done | bound reached-->           CLOSED
 LIVE    --CLOSE | channel loss | stale fence | ERROR(route)--> CLOSED
 CLOSED  --new OPEN with a higher generation-->       OPENING

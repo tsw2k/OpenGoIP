@@ -11,7 +11,7 @@ use opengoip_agent::grant::{self, PublishedKey};
 use opengoip_agent::local::{LocalAuthority, LocalControl, SharedGranted};
 use opengoip_agent::node_link::RouteDescriptor;
 use opengoip_agent::owner::Check;
-use opengoip_agent::relay::Control;
+use opengoip_agent::relay::{Control, GrantCheck, Profile};
 use opengoip_agent::server::Authority;
 use opengoip_agent::wire::SignedFrame;
 use sha2::{Digest, Sha256};
@@ -81,16 +81,20 @@ fn the_store_keeps_registrations_and_bank_slot_holders() {
     }
 }
 
-/// A grant for route 7 at `generation`, signed with the vector test key A.
+/// A grant for route 7 at `generation`, signed with the vector test key A, valid for 600 s.
 fn signed(descriptor: &RouteDescriptor, generation: u32, flags: u8) -> Vec<u8> {
-    let key = SigningKey::from_bytes(&Sha256::digest(b"OpenGoIP grant vector key A").into());
     let now = grant::unix_now();
+    signed_at(descriptor, generation, flags, now, now + 600)
+}
+
+fn signed_at(descriptor: &RouteDescriptor, generation: u32, flags: u8, issued_at: i64, not_after: i64) -> Vec<u8> {
+    let key = SigningKey::from_bytes(&Sha256::digest(b"OpenGoIP grant vector key A").into());
     let mut raw = vec![1u8];
     raw.extend_from_slice(&grant::key_id(&key.verifying_key().to_bytes()));
     raw.extend_from_slice(&7u64.to_le_bytes());
     raw.extend_from_slice(&generation.to_le_bytes());
-    raw.extend_from_slice(&now.to_le_bytes());
-    raw.extend_from_slice(&(now + 600).to_le_bytes());
+    raw.extend_from_slice(&issued_at.to_le_bytes());
+    raw.extend_from_slice(&not_after.to_le_bytes());
     raw.push(flags);
     let mut message = grant::CONTEXT.to_vec();
     message.extend_from_slice(&descriptor.encode());
@@ -127,4 +131,39 @@ fn with_an_authority_bindings_and_card_legs_follow_what_it_published() {
     assert!(control.leg_profile(7, 5, &elsewhere, &for_elsewhere).is_none(), "a grant for another SIM node");
     // The shared text of a [card] section counts for nothing once there is an authority.
     assert!(control.leg_profile(1, 1, &route, b"token").is_none());
+}
+
+fn publish_key_a(shared: &SharedGranted) {
+    let key = SigningKey::from_bytes(&Sha256::digest(b"OpenGoIP grant vector key A").into()).verifying_key().to_bytes();
+    let now = grant::unix_now();
+    shared.lock().unwrap().keys = vec![PublishedKey::new(grant::key_id(&key), key, now - 3600, now + 3600).unwrap()];
+}
+
+#[test]
+fn a_live_leg_keeps_its_grant_while_it_verifies() {
+    let shared = SharedGranted::default();
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), Some(shared.clone()));
+    let route = descriptor(0x22, 201);
+    let profile = Profile { ghsfvt_long: true, require_bank_atr: false };
+    let now = grant::unix_now();
+    let raw = signed(&route, 5, grant::GHSFVT_LONG);
+    assert_eq!(control.leg_grant(7, 5, &route, &raw, &profile), GrantCheck::Revoked, "its key is not published");
+    publish_key_a(&shared);
+    assert_eq!(control.leg_grant(7, 5, &route, &raw, &profile), GrantCheck::Valid);
+    let other = Profile { ghsfvt_long: false, require_bank_atr: false };
+    assert_eq!(control.leg_grant(7, 5, &route, &raw, &other), GrantCheck::Invalid, "a renewal keeps the profile");
+    assert_eq!(control.leg_grant(7, 6, &route, &raw, &profile), GrantCheck::Invalid, "another generation");
+    let expired = signed_at(&route, 5, grant::GHSFVT_LONG, now - 700, now - 1);
+    assert_eq!(control.leg_grant(7, 5, &route, &expired, &profile), GrantCheck::Expired);
+    let ending = signed_at(&route, 5, grant::GHSFVT_LONG, now - 700, now + 2);
+    assert_eq!(control.leg_grant(7, 5, &route, &ending, &profile), GrantCheck::Valid, "not_after is still ahead");
+    shared.lock().unwrap().keys.clear();
+    assert_eq!(control.leg_grant(7, 5, &route, &raw, &profile), GrantCheck::Revoked, "the key was revoked");
+
+    // Without an authority the [card] section's grant never expires.
+    let mut control = LocalControl::new(&parse(CONFIG).unwrap(), None);
+    let card = Profile { ghsfvt_long: false, require_bank_atr: true };
+    assert_eq!(control.leg_grant(1, 1, &route, b"token", &card), GrantCheck::Valid);
+    assert_eq!(control.leg_grant(1, 1, &route, b"forged", &card), GrantCheck::Invalid);
+    assert_eq!(control.leg_grant(1, 1, &route, b"token", &profile), GrantCheck::Invalid);
 }

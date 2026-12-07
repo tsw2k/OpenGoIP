@@ -21,17 +21,27 @@
 //! registered bank session, answers bank keepalives itself (NL-34), reports startup ATRs
 //! itself (NL-35), and keeps the reader hints of the plain TCP bank stream from the card
 //! frames it carries (NL-36).
+//!
+//! The card device end checks the grant of each card leg again at every route check and
+//! takes renewed grants from `GRANT` (NL-22). When the grant expires, no new card exchange
+//! starts on the leg; one already in progress may finish within `GRANT_DRAIN_SECONDS`, and
+//! then the leg closes with `CLOSE(grant_expired)`. A grant whose key is no longer published
+//! closes the leg with `CLOSE(grant_revoked)` (NL-18).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::atr;
+use crate::card_trace::Response;
 use crate::card_trace::{Entry, Phase, Trace};
 use crate::listener::{self, Session, Sink};
 use crate::node_link::{
     close_reason, delivery_mode, error_code, read_open, Action, DeliveryTracker, Envelope, Reason, RouteDescriptor,
-    RouteEndpoint, RouteTable, Type,
+    RouteEndpoint, RouteTable, Type, Value,
 };
-use crate::owner::{get_response_block, Check, Config, Oracle, Output, Owner, Side, ROUTE_AUTHORIZATION_SECONDS};
+use crate::owner::{
+    get_response_block, Check, Config, Oracle, Output, Owner, Side, BANK_RESPONSE_SILENCE_SECONDS,
+    ROUTE_AUTHORIZATION_SECONDS,
+};
 use crate::wire::{self, SignedFrame, BANK, MODULE};
 
 /// Frames that start route planning in the Python relay (`ROUTE_DISCOVERY` with 50 and 200).
@@ -41,6 +51,9 @@ const BANK_REASONS: [&str; 4] =
     ["tcp_transport_timeout", "tcp_peer_reset", "bank_slot_idle_timeout", "sim_assignment_reconnect"];
 /// Bank reports after which the next card frame checks the route again.
 const BANK_REPORTS: [u16; 4] = [11, 93, 76, 77];
+/// How long a card exchange in progress may run on after its leg's grant expired (NL-22):
+/// the owner core's own limit for a bank that does not answer.
+pub const GRANT_DRAIN_SECONDS: f64 = BANK_RESPONSE_SILENCE_SECONDS;
 
 /// The writing half of a device socket, shared with the relay.
 pub trait Port: Sink {
@@ -69,6 +82,41 @@ pub trait Control {
     ) -> Option<Profile> {
         None
     }
+    /// Card device end: check the grant of a live card leg again, or a renewed grant for it
+    /// (NL-18, NL-22). `profile` is what the leg was opened with; a renewal may not change it.
+    fn leg_grant(
+        &mut self,
+        _route_id: u64,
+        _generation: u32,
+        _descriptor: &RouteDescriptor,
+        _grant: &[u8],
+        _profile: &Profile,
+    ) -> GrantCheck {
+        GrantCheck::Valid
+    }
+}
+
+/// A card leg's grant, checked again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantCheck {
+    Valid,
+    /// Past `not_after`.
+    Expired,
+    /// Its key is no longer published.
+    Revoked,
+    /// Any other reason, or a renewal that changes the profile.
+    Invalid,
+}
+
+/// What happened to a card leg's grant at the card device end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantEvent {
+    /// A `GRANT` brought a valid renewed grant.
+    Renewed,
+    /// The grant expired during an exchange, which may finish first.
+    Draining,
+    /// The leg closed for its grant: `grant_expired`, `grant_revoked` or `grant_invalid`.
+    Ended(&'static str),
 }
 
 /// Node Link channels to other nodes.
@@ -126,6 +174,12 @@ pub enum Record {
         observed: Vec<(&'static str, Option<u16>)>,
         reason: Option<&'static str>,
     },
+    /// Card device end: the grant of card leg `route_id` was renewed, expired or ended it.
+    LegGrant {
+        route_id: u64,
+        generation: u32,
+        event: GrantEvent,
+    },
 }
 
 /// The card leg of a binding whose bank slot is on another node.
@@ -153,7 +207,7 @@ pub struct Binding {
 }
 
 /// What the card device end needs to know of a binding.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub ghsfvt_long: bool,
     pub require_bank_atr: bool,
@@ -211,11 +265,18 @@ struct Hints {
     bank_data: bool,
     pending_get_response: Option<Vec<u8>>,
     trace: Trace,
+    /// A frame from the owner reached the bank, and no card frame answered it yet.
+    awaiting: bool,
+    /// The last status was 61xx or 9Fxx: its GET RESPONSE belongs to the same exchange.
+    more_data: bool,
 }
 
 impl Hints {
     /// A frame from the owner reached the bank.
     fn delivered(&mut self, frame: &SignedFrame) {
+        if matches!(frame.command, 0 | 50) {
+            (self.awaiting, self.more_data) = (true, false);
+        }
         match frame.command {
             50 => {
                 self.reset_sent = true;
@@ -239,7 +300,11 @@ impl Hints {
 
     /// A card frame from the bank goes to the owner.
     fn forwarded(&mut self, frame: &SignedFrame) {
-        if frame.command != 0 || !self.reset_sent {
+        if frame.command != 0 {
+            return;
+        }
+        self.awaiting = false;
+        if !self.reset_sent {
             return;
         }
         if !self.bank_data {
@@ -250,7 +315,9 @@ impl Hints {
             self.bank_data = true;
             self.trace.atr(&frame.payload, self.ghsfvt_long);
         } else {
-            self.trace.response(&frame.payload);
+            let status = self.trace.response(&frame.payload) == Response::Status;
+            let sw1 = frame.payload.len().checked_sub(2).map(|at| frame.payload[at]);
+            self.more_data = status && matches!(sw1, Some(0x61 | 0x9F));
             if self.trace.phase != Phase::Read {
                 self.pending_get_response = None;
             }
@@ -261,6 +328,22 @@ impl Hints {
     fn get_response_size(&self) -> Option<usize> {
         get_response_block(self.pending_get_response.as_deref().filter(|_| self.ghsfvt_long)?)
     }
+
+    /// A card exchange is in progress: a reset awaits its ATR, or a command its procedure
+    /// bytes, data, status or GET RESPONSE (NL-22).
+    fn in_exchange(&self) -> bool {
+        self.awaiting
+            || self.more_data
+            || matches!(
+                self.trace.phase,
+                Phase::Pps | Phase::Read | Phase::Response | Phase::WriteHeader | Phase::WriteData
+            )
+    }
+
+    /// Would this frame from the owner start a new card exchange?
+    fn starts_exchange(&self, frame: &SignedFrame) -> bool {
+        frame.command == 50 || (frame.command == 0 && !self.in_exchange())
+    }
 }
 
 /// Card device end of one card leg.
@@ -270,6 +353,13 @@ struct CardLeg {
     gateway_wire: u32,
     tracker: DeliveryTracker,
     hints: Hints,
+    generation: u32,
+    descriptor: RouteDescriptor,
+    /// The grant in force: the `OPEN`'s, or the last valid renewal.
+    grant: Vec<u8>,
+    profile: Profile,
+    /// The grant expired during an exchange: the leg closes when it ends or at this time.
+    draining: Option<f64>,
 }
 
 /// This node's Node Link routes.
@@ -561,6 +651,59 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             .collect();
         for id in lost {
             self.drive(id, |owner, oracle| owner.close_route(Side::Bank, true, now, oracle));
+        }
+        self.check_grants(now);
+    }
+
+    /// Card device end: check every card leg's grant again (NL-18, NL-22).
+    fn check_grants(&mut self, now: f64) {
+        let legs: Vec<u64> = self.node.legs.keys().copied().collect();
+        for leg in legs {
+            let card = &self.node.legs[&leg];
+            let check = self.control.leg_grant(leg, card.generation, &card.descriptor, &card.grant, &card.profile);
+            let card = self.node.legs.get_mut(&leg).unwrap();
+            match check {
+                GrantCheck::Valid if card.draining.is_none() => {}
+                GrantCheck::Revoked | GrantCheck::Invalid => self.end_leg(leg, close_reason::GRANT_REVOKED),
+                // Expired, and a grant that seems valid again does not undo DRAINING (NL-28).
+                _ => {
+                    let started = card.draining.is_none();
+                    let deadline = *card.draining.get_or_insert(now + GRANT_DRAIN_SECONDS);
+                    if !card.hints.in_exchange() || now >= deadline {
+                        self.end_leg(leg, close_reason::GRANT_EXPIRED);
+                    } else if started {
+                        let generation = card.generation;
+                        let event = GrantEvent::Draining;
+                        self.control.record(Record::LegGrant { route_id: leg, generation, event });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Card device end: close card leg `leg` for its grant and let the bank slot go free.
+    /// An exchange still open has an unknown outcome and is not replayed.
+    fn end_leg(&mut self, leg: u64, reason: u16) {
+        let Some(card) = self.node.legs.get(&leg) else { return };
+        let (peer, generation) = (card.peer, card.generation);
+        self.close_leg_end(leg, &peer, reason);
+        self.detach(leg);
+        let name = if reason == close_reason::GRANT_EXPIRED { "grant_expired" } else { "grant_revoked" };
+        self.control.record(Record::LegGrant { route_id: leg, generation, event: GrantEvent::Ended(name) });
+    }
+
+    /// Owner end: send the renewed `grant` on card leg `route_id` while it is live at
+    /// `generation` (NL-22); false when it is not.
+    pub fn renew_leg(&mut self, route_id: u64, generation: u32, grant: &[u8]) -> bool {
+        let Some(id) = self.node.owned.get(&route_id) else { return false };
+        let Some((_, peer)) = self.routes.get(id).and_then(|route| route.remote) else { return false };
+        let Some(card) = self.node.table.routes.get(&route_id) else { return false };
+        if !card.live() || card.generation != generation {
+            return false;
+        }
+        match card.renew(grant) {
+            Ok(envelope) => self.link.submit(&peer, envelope),
+            Err(_) => false,
         }
     }
 
@@ -883,6 +1026,11 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 gateway_wire: descriptor.gateway_wire_id,
                 tracker: DeliveryTracker::default(),
                 hints,
+                generation: envelope.generation,
+                descriptor,
+                grant,
+                profile,
+                draining: None,
             },
         );
         self.control.record(Record::LegOpened {
@@ -903,12 +1051,25 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         match outcome.action {
             Action::Deliver | Action::Control => {
                 let raw = outcome.frame.as_deref().unwrap();
+                let card = &self.node.legs[&leg];
+                if card.draining.is_some() && outcome.action == Action::Deliver {
+                    let frame = SignedFrame::decode(raw).expect("checked by the endpoint");
+                    if card.hints.starts_exchange(&frame) {
+                        // The grant expired: no new card exchange starts on the leg (NL-22).
+                        self.end_leg(leg, close_reason::GRANT_EXPIRED);
+                        return;
+                    }
+                }
                 if !self.deliver(leg, outcome.action, raw) {
                     self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
                     self.detach(leg);
                     return;
                 }
                 self.report_leg(leg);
+            }
+            Action::Grant => {
+                let Some(Value::Grant(raw)) = outcome.value else { return };
+                self.renewed(leg, envelope, raw);
             }
             Action::Close => {
                 let connection = self.detach(leg);
@@ -921,6 +1082,34 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             }
             _ => {}
         }
+    }
+
+    /// Card device end: a `GRANT` of card leg `leg`. A valid renewal replaces the grant in
+    /// force; any other ends the leg with `ERROR`. A draining leg takes no renewal (NL-28).
+    fn renewed(&mut self, leg: u64, envelope: &Envelope, raw: Vec<u8>) {
+        let card = &self.node.legs[&leg];
+        if card.draining.is_some() {
+            return;
+        }
+        let (peer, generation) = (card.peer, card.generation);
+        let check = self.control.leg_grant(leg, generation, &card.descriptor, &raw, &card.profile);
+        if check == GrantCheck::Valid {
+            self.node.legs.get_mut(&leg).unwrap().grant = raw;
+            self.control.record(Record::LegGrant { route_id: leg, generation, event: GrantEvent::Renewed });
+            return;
+        }
+        let (code, name) = match check {
+            GrantCheck::Expired => (error_code::GRANT_EXPIRED, "grant_expired"),
+            _ => (error_code::GRANT_INVALID, "grant_invalid"),
+        };
+        if let Some(endpoint) = self.node.table.route_mut(leg) {
+            endpoint.closed = Some(Reason::Error(code));
+        }
+        if let Some(reply) = self.node.table.refusal(envelope, code) {
+            self.link.submit(&peer, reply);
+        }
+        self.detach(leg);
+        self.control.record(Record::LegGrant { route_id: leg, generation, event: GrantEvent::Ended(name) });
     }
 
     /// Write a frame or control of card leg `leg` to its bank slot; false when it is gone.
@@ -1137,8 +1326,14 @@ impl<P: Port, C: Control, L: Link> listener::Relay for Routes<P, C, L> {
                 self.event(session, Some(0), "startup_atr_observed", "observed");
                 return;
             }
-            self.node.legs.get_mut(&leg).unwrap().hints.forwarded(frame);
+            let card = self.node.legs.get_mut(&leg).unwrap();
+            card.hints.forwarded(frame);
+            let finished = card.draining.is_some() && !card.hints.in_exchange();
             self.forward(leg, frame);
+            if finished && self.node.legs.contains_key(&leg) {
+                // The exchange that the expired grant let finish has ended (NL-22).
+                self.end_leg(leg, close_reason::GRANT_EXPIRED);
+            }
             return;
         }
         if !self.current(session) {

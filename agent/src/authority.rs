@@ -262,15 +262,31 @@ impl Client {
     /// Ask for the next generation of `route_id` and its grant.
     pub fn open(&self, route_id: u64, epoch: u32) -> Result<Opened, Error> {
         let reply = self.call("POST", &format!("/bindings/{route_id}/open"), Some(&json!({"epoch": epoch})))?;
-        let opened = Opened {
-            route_id: integer(&reply, "route_id")?,
-            generation: integer(&reply, "generation")?,
-            not_after: seconds(&reply, "not_after")?,
-            grant: hex(&reply, "grant")?,
-        };
-        if opened.route_id != route_id || opened.generation == 0 || opened.grant.len() != SIZE {
-            return Err(invalid("grant"));
-        }
-        Ok(opened)
+        granted(&reply, route_id, None)
     }
+
+    /// Ask for a renewed grant of `route_id` at its current `generation` (NL-22).
+    pub fn renew(&self, route_id: u64, generation: u32, epoch: u32) -> Result<Opened, Error> {
+        let body = json!({"epoch": epoch, "generation": generation});
+        let reply = self.call("POST", &format!("/bindings/{route_id}/grant"), Some(&body))?;
+        granted(&reply, route_id, Some(generation))
+    }
+}
+
+/// A grant reply for `route_id`, and for `generation` when it is known.
+fn granted(reply: &Value, route_id: u64, generation: Option<u32>) -> Result<Opened, Error> {
+    let opened = Opened {
+        route_id: integer(reply, "route_id")?,
+        generation: integer(reply, "generation")?,
+        not_after: seconds(reply, "not_after")?,
+        grant: hex(reply, "grant")?,
+    };
+    if opened.route_id != route_id
+        || opened.generation == 0
+        || generation.is_some_and(|generation| generation != opened.generation)
+        || opened.grant.len() != SIZE
+    {
+        return Err(invalid("grant"));
+    }
+    Ok(opened)
 }

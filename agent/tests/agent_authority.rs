@@ -160,3 +160,23 @@ fn a_reply_ends_with_its_body_even_on_an_open_connection() {
     assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     server.join().unwrap();
 }
+
+#[test]
+fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7420);
+    let grant = "00".repeat(102);
+    let body = format!(r#"{{"route_id": 9, "generation": 4, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
+    let seen = serve_once(address, reply("200 OK", &body));
+    let renewed = client(7420).renew(9, 4, 2).unwrap();
+    assert_eq!((renewed.route_id, renewed.generation, renewed.not_after, renewed.grant.len()), (9, 4, 601, 102));
+    let (_, request) = seen.recv().unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /node-link/v1/bindings/9/grant HTTP/1.1\r\n"));
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body, json!({"epoch": 2, "generation": 4}));
+
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7421);
+    let other = format!(r#"{{"route_id": 9, "generation": 5, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
+    let _seen = serve_once(address, reply("200 OK", &other));
+    assert_eq!(client(7421).renew(9, 4, 2), Err(Error::Invalid("grant".into())), "a grant of another generation");
+}

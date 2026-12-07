@@ -168,9 +168,11 @@ def revoke_key(db, key_id):
 
 
 def published_keys(db, now):
+    """Keys that are not revoked, each until one grant lifetime after its window ends: a grant it
+    signed near the end of its window stays verifiable until it expires (NL-18)."""
     rows = db.execute('SELECT key_id, public_key, not_before, not_after FROM node_link_grant_keys '
                       'WHERE revoked_at IS NULL AND not_after > ? ORDER BY not_before, key_id',
-                      (moment(now),)).fetchall()
+                      (moment(now - GRANT_SECONDS),)).fetchall()
     return [node_grant.PublishedKey(bytes(row['key_id']), bytes(row['public_key']), unix(row['not_before']),
                                     unix(row['not_after'])) for row in rows]
 

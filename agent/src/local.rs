@@ -9,8 +9,11 @@
 //! (NL-17), or, without an authority, when a `[card]` section names its gateway node, bank
 //! wire id and grant. `Opener` opens the bindings when their devices are registered and
 //! free; with an authority it also registers the node, sends heartbeats, refreshes the
-//! grant keys and the bindings, and asks the authority for the generation and grant of
-//! every `OPEN`.
+//! grant keys and the bindings, asks the authority for the generation and grant of
+//! every `OPEN`, and renews the grant of each live card leg when half of its lifetime has
+//! passed, sending it to the card device end as `GRANT` (NL-22). At the card device end
+//! `LocalControl` checks each leg's grant again at every route check: past `not_after` it
+//! has expired, and a grant whose key the authority no longer publishes is revoked.
 //!
 //! Records go to standard error as one line each, `event key=value ...`, for the
 //! service manager's journal. Rejected packets are logged at most `REJECTED_PER_MINUTE`
@@ -30,7 +33,7 @@ use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
 use crate::node_link::RouteDescriptor;
 use crate::owner::Check;
-use crate::relay::{Binding, Control, Profile, Record, Remote};
+use crate::relay::{Binding, Control, GrantCheck, GrantEvent, Profile, Record, Remote};
 use crate::server::{Authority, Shared};
 use crate::sockets;
 use crate::transport::md5;
@@ -295,6 +298,27 @@ impl LocalControl {
         let grant = check.verify(raw)?;
         Ok(Profile { ghsfvt_long: grant.ghsfvt_long(), require_bank_atr: grant.require_bank_atr() })
     }
+
+    /// The profile of a card leg's grant: signed, or, without an authority, a `[card]` rule.
+    fn leg_grant_profile(
+        &self,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+    ) -> Result<Profile, &'static str> {
+        match &self.granted {
+            Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant),
+            None => (self.cards.iter())
+                .find(|card| {
+                    card.gateway_node == descriptor.gateway_node
+                        && card.bank_wire == descriptor.sim_wire_id
+                        && card.grant == grant
+                })
+                .map(|card| card.profile.clone())
+                .ok_or("no_card_rule"),
+        }
+    }
 }
 
 impl Control for LocalControl {
@@ -327,17 +351,7 @@ impl Control for LocalControl {
         descriptor: &RouteDescriptor,
         grant: &[u8],
     ) -> Option<Profile> {
-        let outcome = match &self.granted {
-            Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant),
-            None => (self.cards.iter())
-                .find(|card| {
-                    card.gateway_node == descriptor.gateway_node
-                        && card.bank_wire == descriptor.sim_wire_id
-                        && card.grant == grant
-                })
-                .map(|card| card.profile.clone())
-                .ok_or("no_card_rule"),
-        };
+        let outcome = self.leg_grant_profile(route_id, generation, descriptor, grant);
         if let Err(reason) = outcome {
             log(
                 "leg_refused",
@@ -351,6 +365,23 @@ impl Control for LocalControl {
             );
         }
         outcome.ok()
+    }
+
+    fn leg_grant(
+        &mut self,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+        profile: &Profile,
+    ) -> GrantCheck {
+        match self.leg_grant_profile(route_id, generation, descriptor, grant) {
+            Ok(found) if found == *profile => GrantCheck::Valid,
+            Ok(_) => GrantCheck::Invalid,
+            Err("expired") => GrantCheck::Expired,
+            Err("unknown_key") => GrantCheck::Revoked,
+            Err(_) => GrantCheck::Invalid,
+        }
     }
 
     fn record(&mut self, record: Record) {
@@ -398,6 +429,13 @@ impl Control for LocalControl {
                     ],
                 );
             }
+            Record::LegGrant { route_id, generation, event } => match event {
+                GrantEvent::Renewed => log("grant_renewed", &[("route", &route_id), ("generation", &generation)]),
+                GrantEvent::Draining => log("leg_draining", &[("route", &route_id), ("generation", &generation)]),
+                GrantEvent::Ended(reason) => {
+                    log("leg_ended", &[("route", &route_id), ("generation", &generation), ("reason", &reason)])
+                }
+            },
         }
     }
 }
@@ -429,12 +467,21 @@ struct Attempt {
     delay: f64,
     next: f64,
     exhausted: bool,
+    /// The generation of the last authority `OPEN`, and when to renew its grant (Unix time).
+    lease: Option<(u32, i64)>,
 }
 
 impl Attempt {
     fn new(binding: Binding, plan: Plan) -> Attempt {
-        Attempt { binding, plan, count: 0, pending: false, delay: OPEN_INTERVAL_SECONDS, next: 0.0, exhausted: false }
+        let delay = OPEN_INTERVAL_SECONDS;
+        Attempt { binding, plan, count: 0, pending: false, delay, next: 0.0, exhausted: false, lease: None }
     }
+}
+
+/// When to renew a grant that ends at `not_after`: once half of what is left has passed.
+fn renewal_time(not_after: i64) -> i64 {
+    let now = grant::unix_now();
+    now + (not_after - now).max(0) / 2
 }
 
 /// The node's side of the control plane, run on its own thread so that a slow or
@@ -615,6 +662,7 @@ impl Opener {
             let attempt = &mut self.attempts[index];
             if live {
                 (attempt.pending, attempt.delay) = (false, OPEN_INTERVAL_SECONDS);
+                self.renew(index, relay);
                 continue;
             }
             if attempt.pending {
@@ -641,6 +689,7 @@ impl Opener {
                         }
                         None => continue,
                     };
+                    attempt.lease = Some((opened.generation, renewal_time(opened.not_after)));
                     let mut binding = attempt.binding.clone();
                     binding.remote =
                         Some(Remote { route_id, generation: opened.generation, descriptor, grant: opened.grant });
@@ -663,6 +712,38 @@ impl Opener {
                 }
                 let generation = binding.remote.as_ref().map_or(0, |remote| remote.generation);
                 log("route_opened", &[("binding", &binding.id), ("route", &route_id), ("generation", &generation)]);
+            }
+        }
+    }
+
+    /// Renew the grant of attempt `index`'s live card leg when it is due, and send it as
+    /// `GRANT`. A refusal stops the renewals of that generation: the card device end then
+    /// lets the grant expire and closes the leg (NL-22).
+    fn renew<C: Control>(&mut self, index: usize, relay: &Shared<C, Mesh>) {
+        let attempt = &mut self.attempts[index];
+        let (Plan::Authority { route_id, .. }, Some((generation, renew_at))) = (&attempt.plan, attempt.lease.as_mut())
+        else {
+            return;
+        };
+        let (route_id, generation, now) = (*route_id, *generation, grant::unix_now());
+        let Some((client, ..)) = &self.authority else { return };
+        if now < *renew_at {
+            return;
+        }
+        match client.renew(route_id, generation, self.epoch) {
+            Ok(renewed) => {
+                *renew_at = renewal_time(renewed.not_after);
+                if relay.lock().renew_leg(route_id, generation, &renewed.grant) {
+                    let fields: [(&str, &dyn std::fmt::Display); 3] =
+                        [("route", &route_id), ("generation", &generation), ("not_after", &renewed.not_after)];
+                    log("grant_renewal", &fields);
+                }
+            }
+            Err(error) => {
+                let refused = matches!(error, AuthorityError::Refused { status: 403 | 404 | 409, .. });
+                *renew_at = if refused { i64::MAX } else { now + AUTHORITY_RETRY_SECONDS as i64 };
+                let event = if refused { "grant_renewal_refused" } else { "grant_renewal_failed" };
+                log(event, &[("route", &route_id), ("generation", &generation), ("error", &error)]);
             }
         }
     }
