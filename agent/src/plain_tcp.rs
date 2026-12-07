@@ -31,6 +31,11 @@ pub trait Source {
     fn now(&self) -> f64;
     /// Up to `max` bytes; waits until data, end of stream or `deadline`.
     fn read(&mut self, max: usize, deadline: Option<f64>) -> Input;
+    /// After `Input::Eof`: the close reason of a transport error (`tcp_peer_reset`,
+    /// `tcp_transport_timeout`), which ends the connection at once, as the Python exception does.
+    fn failure(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

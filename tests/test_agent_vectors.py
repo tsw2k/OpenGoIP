@@ -72,6 +72,8 @@ class AgentVectorTests(unittest.TestCase):
         self.assertGreaterEqual(len(document['scenarios']), 250)
         self.assertEqual({item['mode'] for item in document['scenarios']}, {'tcp', 'tcp_rc4'})
         entries = [entry for item in document['scenarios'] for entry in item['expect']]
+        # Aborts (`expire_tcp_socket`) are logged apart from ordinary closes.
+        self.assertLessEqual({'write', 'close', 'abort', 'end'}, {entry[0] for entry in entries})
         self.assertEqual({tuple(entry[1:]) for entry in entries if entry[0] == 'closed'},
                          {(False, False), (False, True), (True, False)})
         self.assertEqual({entry[1] for entry in entries if entry[0] == 'open'}, {True, False})

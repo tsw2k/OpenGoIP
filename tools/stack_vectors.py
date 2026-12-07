@@ -163,15 +163,17 @@ class StackWriter:
     def is_closing(self):
         return self.closing
 
-    def close(self):
+    def close(self, kind='close'):
         if not self.closing:
-            self.log.append(['close', lv.at(self.loop), self.name])
+            self.log.append([kind, lv.at(self.loop), self.name])
         self.closing = True
         # The transport stops reading; bytes already received stay readable.
         self.ended.add(self.name)
         self.reader.feed_eof()
 
-    abort = close
+    def abort(self):
+        # `expire_tcp_socket`: a reset when data is unacknowledged, logged apart from close.
+        self.close('abort')
 
 
 def acknowledged(rule, end):

@@ -26,6 +26,10 @@ const RECOVERABLE: [&str; 3] = ["invalid_frame", "signature_mismatch", "unsuppor
 pub trait Sink {
     fn write(&mut self, data: &[u8]);
     fn close(&mut self);
+    /// Close without retransmitting unacknowledged data (`expire_tcp_socket`).
+    fn abort(&mut self) {
+        self.close();
+    }
     fn is_closing(&self) -> bool;
     /// Bytes accepted but not yet handed to the kernel.
     fn buffered(&self) -> usize;
@@ -263,6 +267,9 @@ impl<St: Store, R: Relay> Connection<'_, St, R> {
                 deadline,
                 &mut packet,
             );
+            if let (Step::Failed(_), Some(reason)) = (&outcome, socket.failure()) {
+                return reason;
+            }
             let result = match outcome {
                 Step::Continue => {
                     rejections = 0;
@@ -316,6 +323,9 @@ impl<St: Store, R: Relay> Connection<'_, St, R> {
                             if reader.bad_header.is_some() && rejected.reason != "endpoint_mismatch" {
                                 let identity = &admitted.as_ref().unwrap().identity;
                                 complete = reader.recover_header(socket, identity, deadline);
+                                if let Some(reason) = socket.failure() {
+                                    return reason;
+                                }
                             }
                             if complete && RECOVERABLE.contains(&rejected.reason) {
                                 self.relay.note(item, command, rejected.reason);

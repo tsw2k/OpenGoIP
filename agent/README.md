@@ -20,6 +20,8 @@ This revision holds the parts that must behave exactly like the Python reference
 | `admission` | `goipcontrol/remote_sim_listener.py` `register` | Device admission against a local credential table: registration, reject reasons, established-frame checks, startup identity and packet size |
 | `listener` | `goipcontrol/remote_sim_listener.py` `SimConnections.handle` | Connection loop for `tcp` and `tcp_rc4`: idle and frame deadlines, rejection limit and header recovery, registration echo, SMBT32 slot enable, bank startup identities, hand-off to the route owner through `Relay` |
 | `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37) |
+| `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
+| `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `NativeRelay.maintain_routes` | Accept loop for `tcp` and `tcp_rc4`: device networks, 256-connection limit, one thread per connection, the shared relay, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
@@ -30,8 +32,12 @@ supplies the card leg's delivery state from `DELIVERED`. `plain_tcp` reads from 
 over a `Source` and a `Sink`; `relay::Routes` joins those connections to owner cores
 when the authority opens a binding; a binding whose bank slot is on another node gets a
 card leg, whose envelopes go out through `relay::Link` and come back through
-`Routes::receive`. Sockets and the accept loop, the UDP registration path and the
-channel (TLS or WireGuard) are not part of this revision.
+`Routes::receive`. On Linux, `server::Listener` accepts device connections, serves each
+with `listener::Connection` over a `sockets::Socket` on its own thread, shares one relay
+among them (`server::Shared`) and runs the route checks; the authority supplies the
+credential table and the stores (`server::Authority`). The UDP registration path, the
+channel (TLS or WireGuard), the authority client and a `main` are not part of this
+revision.
 
 ## Conformance
 
@@ -62,11 +68,18 @@ cd agent && cargo test --locked
 - `vectors/stack.json`: a line and a bank slot connection (and sometimes a second one of
   each) served together by the unchanged `SimConnections.handle` and `NativeRelay` on the
   virtual clock, with scripted authority answers and TCP acknowledgement; one ordered log
-  of socket writes and closes, relay events, card trace entries, route opens and closes,
+  of socket writes, closes and aborts (`expire_tcp_socket`), relay events, card trace entries, route opens and closes,
   and connection observations. The relay traces in both transports, hand-written route
   cases and seeded mutations. `tests/relay_stack.rs` replays them twice: with one relay,
   and with the line on a gateway node and the bank slot on a SIM node joined by a card
   leg; both must give the Python log of the local relay.
+
+`tests/server_sockets.rs` (Linux) runs the full-stack scenarios that need no route check
+or scripted acknowledgement in real time over loopback TCP through `server::Listener`:
+every device must receive the bytes the Python reference wrote to it, with the same store
+and relay records, once with devices that end with FIN and once with devices that reset.
+It also checks the socket's deadlines, buffer, acknowledgement, close and abort, the
+device networks and connection limit, and the route checks on the listener's clock.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.

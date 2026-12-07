@@ -206,3 +206,5 @@ Stage 20 added the agent's listener connection loop, checked against the Python 
 Stage 21 added the agent's relay over the owner core for local routes, checked end to end against the Python listener and relay. Remote placement through Node Link, sockets, the UDP path and the channel are still pending, and no hardware or WAN test is claimed.
 
 Stage 22 added remote card legs to the agent's relay, checked against the Python log of the local relay with a zero-latency channel. Sockets, the UDP path and the channel are still pending, and no hardware or WAN test is claimed.
+
+Stage 23 added the agent's device sockets and TCP accept loop on Linux, checked by the full-stack scenarios run in real time over loopback TCP. The UDP path, the channel, the authority client and the agent's `main` are still pending, and no hardware or WAN test is claimed.

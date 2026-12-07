@@ -435,6 +435,11 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         self.connections.remove(connection_id);
     }
 
+    /// Connections accepted and not yet released.
+    pub fn connections(&self) -> usize {
+        self.connections.len()
+    }
+
     pub fn routes(&self) -> usize {
         self.routes.len()
     }
@@ -707,7 +712,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                         item.response_timeout = Some(reason);
                         item.delivery = delivery;
                         // Unacknowledged data is discarded, not retransmitted after the route expired.
-                        item.port.close();
+                        item.port.abort();
                     }
                 }
             }
@@ -873,7 +878,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 // The owner gave up on the bank slot's exchange (`Aborted`).
                 if outcome.reason == Some(Reason::Close(close_reason::CARD_LOST)) {
                     if let Some(item) = connection.and_then(|id| self.connections.get_mut(&id)) {
-                        item.port.close();
+                        item.port.abort();
                     }
                 }
             }
@@ -1055,7 +1060,7 @@ impl<P: Port, C: Control, L: Link> listener::Relay for Routes<P, C, L> {
             });
             self.connections.get_mut(&session.connection_id).unwrap().delivery = delivery;
         }
-        self.connections.get_mut(&session.connection_id).unwrap().port.close();
+        self.connections.get_mut(&session.connection_id).unwrap().port.abort();
     }
 
     fn note(&mut self, session: &Session, command: Option<u16>, reason: &'static str) {

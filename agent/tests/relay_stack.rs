@@ -168,6 +168,22 @@ impl Source for End {
     }
 }
 
+impl End {
+    fn end(&mut self, kind: &str) {
+        let mut world = lock(&self.shared);
+        let now = world.now;
+        let wire = &mut world.wires[self.index];
+        let first = !wire.closing;
+        // The transport stops reading; bytes already received stay readable.
+        wire.closing = true;
+        wire.eof = true;
+        if first {
+            let name = wire.name.clone();
+            world.log.push(json!([kind, now, name]));
+        }
+    }
+}
+
 impl Sink for End {
     fn write(&mut self, data: &[u8]) {
         let mut world = lock(&self.shared);
@@ -179,17 +195,11 @@ impl Sink for End {
     }
 
     fn close(&mut self) {
-        let mut world = lock(&self.shared);
-        let now = world.now;
-        let wire = &mut world.wires[self.index];
-        let first = !wire.closing;
-        // The transport stops reading; bytes already received stay readable.
-        wire.closing = true;
-        wire.eof = true;
-        if first {
-            let name = wire.name.clone();
-            world.log.push(json!(["close", now, name]));
-        }
+        self.end("close");
+    }
+
+    fn abort(&mut self) {
+        self.end("abort");
     }
 
     fn is_closing(&self) -> bool {
@@ -860,7 +870,7 @@ fn replay(registry: &Arc<Registry>, scenario: &Value, remote: bool) -> (Vec<Valu
     (world.log.clone(), remote && world.inexpressible)
 }
 
-const TIMED: [&str; 3] = ["write", "close", "end"];
+const TIMED: [&str; 4] = ["write", "close", "abort", "end"];
 
 fn same(actual: &Value, expected: &Value) -> bool {
     let (Some(actual), Some(expected)) = (actual.as_array(), expected.as_array()) else { return false };
