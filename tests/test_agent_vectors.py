@@ -67,6 +67,20 @@ class AgentVectorTests(unittest.TestCase):
         self.assertTrue(any('rejected' not in result and result['reply'] for result in results))
         self.assertGreaterEqual(len({result.get('rejected') for result in results}), 12)
 
+    def test_datagram_vectors_cover_the_udp_path(self):
+        document = json.loads((agent_vectors.VECTORS / 'listener.json').read_text(encoding='utf-8'))
+        scenarios = document['datagrams']
+        self.assertGreaterEqual(len(scenarios), 200)
+        self.assertEqual({item['mode'] for item in scenarios}, {'udp', 'udp_rc4'})
+        entries = [entry for item in scenarios for entry in item['expect']]
+        self.assertLessEqual({'sendto', 'rejected', 'seen', 'connection', 'burst_served'}, {entry[0] for entry in entries})
+        reasons = {entry[1] for entry in entries if entry[0] == 'rejected'}
+        self.assertLessEqual({'signature_mismatch', 'transport_mismatch', 'unsupported_message', 'encrypted_frame',
+                              'registration_required', 'invalid_frame'}, reasons)
+        # A burst larger than the queue loses its tail without a record.
+        overflow = next(item for item in scenarios if item['name'] == 'queue_keeps_sixty_four')
+        self.assertEqual(sum(entry[0] == 'sendto' for entry in overflow['expect']), 65)
+
     def test_stack_vectors_cover_route_outcomes(self):
         document = json.loads((agent_vectors.VECTORS / 'stack.json').read_text(encoding='utf-8'))
         self.assertGreaterEqual(len(document['scenarios']), 250)

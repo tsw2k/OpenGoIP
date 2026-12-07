@@ -208,3 +208,5 @@ Stage 21 added the agent's relay over the owner core for local routes, checked e
 Stage 22 added remote card legs to the agent's relay, checked against the Python log of the local relay with a zero-latency channel. Sockets, the UDP path and the channel are still pending, and no hardware or WAN test is claimed.
 
 Stage 23 added the agent's device sockets and TCP accept loop on Linux, checked by the full-stack scenarios run in real time over loopback TCP. The UDP path, the channel, the authority client and the agent's `main` are still pending, and no hardware or WAN test is claimed.
+
+Stage 24 added the agent's UDP registration path, checked against the Python listener and over loopback UDP. The channel, the authority client and the agent's `main` are still pending, and no hardware or WAN test is claimed.

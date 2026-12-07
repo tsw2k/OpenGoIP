@@ -213,6 +213,13 @@ fn an_abort_resets_only_while_data_is_unacknowledged() {
 }
 
 #[test]
+fn the_listener_serves_all_four_transports_by_default() {
+    let settings = Settings::new(Ipv4Addr::UNSPECIFIED, DeviceNetworks::parse("192.0.2.0/24").unwrap());
+    let ports: Vec<(&str, u16)> = settings.ports.iter().map(|(mode, port)| (mode.name(), *port)).collect();
+    assert_eq!(ports, [("udp", 56011), ("tcp", 56012), ("udp_rc4", 56211), ("tcp_rc4", 56212)]);
+}
+
+#[test]
 fn device_networks_parse_as_ipv4_networks() {
     let networks = DeviceNetworks::parse("10.0.0.0/8, 192.168.1.5,172.16.0.0/255.255.0.0").unwrap();
     assert!(networks.contains(Ipv4Addr::new(10, 200, 1, 1)));
@@ -266,6 +273,10 @@ impl Authority for Lab {
     fn store(&self, connection_id: &str, peer: SocketAddr) -> Table {
         self.names.lock().unwrap().connections.insert(connection_id.to_string(), peer.port());
         Table { log: Arc::clone(&self.log), credentials: Arc::clone(&self.credentials), names: Arc::clone(&self.names) }
+    }
+
+    fn datagram_store(&self, _peer: SocketAddr) -> Table {
+        panic!("these listeners bind no UDP socket")
     }
 }
 

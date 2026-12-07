@@ -80,8 +80,8 @@
     },
     {
       "path": "agent/README.md",
-      "bytes": 7646,
-      "sha256": "303a6b86569670409132f11b7c73be2f93d2a6e18417bd749094aa6f9fb1b870"
+      "bytes": 8344,
+      "sha256": "fa713ca8825fc09fc19b6503c582c7502dc295428776abef2c42d3a9abed6035"
     },
     {
       "path": "agent/rustfmt.toml",
@@ -104,9 +104,14 @@
       "sha256": "89a5f28188c30f32de800530320eb99c3d96f9a0e122b46eb4c81e26f1d19a55"
     },
     {
+      "path": "agent/src/datagrams.rs",
+      "bytes": 2673,
+      "sha256": "67db8151aa6c4832b2cfa27c18cdee87e73980f046908912778e40b290165c1c"
+    },
+    {
       "path": "agent/src/lib.rs",
-      "bytes": 906,
-      "sha256": "5e35927d3b6370b1cf80c190d160c68670150052b2087645c730051fd0f93fa5"
+      "bytes": 938,
+      "sha256": "15f921c49f4010dbd88255c902a9d33b8f3414c8febe638d04443e2c6adb80b8"
     },
     {
       "path": "agent/src/link.rs",
@@ -140,8 +145,8 @@
     },
     {
       "path": "agent/src/server.rs",
-      "bytes": 13491,
-      "sha256": "1264bd332a2f542ff447a34260709d1d5fe6aa2319be9d870a06fcbb3fce3cff"
+      "bytes": 17765,
+      "sha256": "f5284b0f7a39fcd45ee5192c9b2cc230880462aed19b519d28faa770f2877903"
     },
     {
       "path": "agent/src/sockets.rs",
@@ -170,8 +175,8 @@
     },
     {
       "path": "agent/tests/listener_vectors.rs",
-      "bytes": 17992,
-      "sha256": "ed8ecda0cfb562d3d8026243b2b2f48dfdbbd131ab706135cfa3281c71088600"
+      "bytes": 19685,
+      "sha256": "6b86f899831fdfdcbf919c10be100c4a3ce65d5a8f8f81b5b8aa5801dc171846"
     },
     {
       "path": "agent/tests/node_link_vectors.rs",
@@ -199,9 +204,14 @@
       "sha256": "ad84f255c63af70c15506a8fe2744b28f126e752c6eab9924e97af682b93afe7"
     },
     {
+      "path": "agent/tests/server_datagrams.rs",
+      "bytes": 11919,
+      "sha256": "85c8d30d7a73fc97bd80c02ae90ef0dd006d44ca2cf484735d5fa77e2abb006d"
+    },
+    {
       "path": "agent/tests/server_sockets.rs",
-      "bytes": 32870,
-      "sha256": "c880d62cc6481023d10666d16d54caf9da5484bbc42dc77ee8c7e2aa8d1cb33b"
+      "bytes": 33368,
+      "sha256": "2bc094e96c7133f30857090e38a7afdc5c9bcf45766e74365a194feddec87990"
     },
     {
       "path": "agent/tests/wire_vectors.rs",
@@ -210,8 +220,8 @@
     },
     {
       "path": "agent/vectors/listener.json",
-      "bytes": 2172803,
-      "sha256": "9dd368a25b9d9da42f7cf445c007dd1c45732bfbd9f7a5e07d7cc875a4c42310"
+      "bytes": 2828173,
+      "sha256": "a36232043b8bb835740f3dc1cf34df390c736db2bca2eb7180ec1b8d1b230768"
     },
     {
       "path": "agent/vectors/node_link.json",
@@ -455,8 +465,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 23660,
-      "sha256": "4ac925f2965def606acd627984663df7ef10c3b6861f59af145f144d6d6da76a"
+      "bytes": 23823,
+      "sha256": "8d33aa2e26b60bb2ae6ce7d31db63bd0e386db9fcde29a3cdd2be3541d11830e"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -465,8 +475,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 32000,
-      "sha256": "cfbd97989715a858686ccaffa259cd285fd1faaf8c46161d2c013d445fd97761"
+      "bytes": 32449,
+      "sha256": "5deabe2d61ae42e5ef7110f04a7826b6f078f9bf6db2306c20815d441d94c382"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -545,8 +555,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 27992,
-      "sha256": "0014795dab72a22b0c267ff6a0a098a0d8a4968057361b0b751cd914e4d458b3"
+      "bytes": 28218,
+      "sha256": "7c08c5c0592a25ef3c03bd10530ba59bc43214e582983efc841d085e51331820"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -947,6 +957,11 @@
       "path": "docs/stage_reports/23_RESULT_EN.md",
       "bytes": 10517,
       "sha256": "e2e12c9d278c08345e4e9c3832722614e17d01103bff56a60e54d991411a4fb3"
+    },
+    {
+      "path": "docs/stage_reports/24_RESULT_EN.md",
+      "bytes": 6128,
+      "sha256": "570ae0106a39c2a159f8b14b0699adc601c39d2f97e4dcb9f61f15f8b7ba849c"
     },
     {
       "path": "docs/summary_dashboard_references.json",
@@ -131325,8 +131340,8 @@
     },
     {
       "path": "tests/test_agent_vectors.py",
-      "bytes": 5455,
-      "sha256": "52fd8258b93425587c21861af60ca1e7b1b15c7123e6de7b4eb5692673f36c61"
+      "bytes": 6522,
+      "sha256": "af2fbaf744e41d1a302927e42fa9d962ceeb81a350428995e1af0cb1ad2f9731"
     },
     {
       "path": "tests/test_card_transport.py",
@@ -131560,8 +131575,8 @@
     },
     {
       "path": "tools/listener_vectors.py",
-      "bytes": 51060,
-      "sha256": "6d6c71add20a43a5c3555d160a286e326bb2319088d53d1bb4622d10fb806927"
+      "bytes": 58170,
+      "sha256": "0bee6e1cee18a87294618f366cd141cc32a541d405f1af4fb097f011a2aba731"
     },
     {
       "path": "tools/node_link_vectors.py",

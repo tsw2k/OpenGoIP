@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use opengoip_agent::admission::{established_frame, Endpoint, Identity, Packet, Registry, Store};
+use opengoip_agent::datagrams::{self, Inbox};
 use opengoip_agent::listener::StartupIdentities;
 use opengoip_agent::plain_tcp::{Input, PlainTcpPackets, ReadContext, ReadError, Source};
 use opengoip_agent::transport::{self, EncryptedFrames, Rc4, Transport};
@@ -468,4 +469,41 @@ fn admission_matches_the_reference() {
         }
     }
     assert!(failures.is_empty(), "{} admission cases differ:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn datagrams_match_the_reference() {
+    let document = vectors();
+    let registry = registry(&document);
+    let scenarios = document["datagrams"].as_array().unwrap();
+    assert!(scenarios.len() >= 200);
+    let mut failures = Vec::new();
+    for scenario in scenarios {
+        let mode = mode(&scenario["mode"]);
+        let mut store = Scripted::from(&scenario["state"]);
+        let mut inbox: Inbox<(String, u64)> = Inbox::default();
+        for burst in scenario["bursts"].as_array().unwrap() {
+            for datagram in burst.as_array().unwrap() {
+                let source = datagram[1].as_str().unwrap();
+                // The reference's device networks.
+                let allowed = source.starts_with("192.0.2.");
+                inbox.offer(&unhex(&datagram[0]), (source.to_string(), datagram[2].as_u64().unwrap()), allowed);
+            }
+            while let Some((packet, (source, port))) = inbox.take() {
+                if let Some(reply) = datagrams::serve(&registry, &mut store, mode, &packet, &source) {
+                    store.observed.push(json!(["sendto", source, port, hex(&reply)]));
+                }
+            }
+            store.observed.push(json!(["burst_served"]));
+        }
+        if Value::Array(store.observed.clone()) != scenario["expect"] {
+            failures.push(format!(
+                "{}:\n  expected {}\n  actual   {}",
+                scenario["name"],
+                scenario["expect"],
+                Value::Array(store.observed)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{} datagram scenarios differ:\n{}", failures.len(), failures.join("\n"));
 }

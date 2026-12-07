@@ -10,6 +10,9 @@ Imported by ``tools/agent_vectors.py``, which writes ``agent/vectors/listener.js
   with its time.
 - ``admission``: ``register`` and the frame checks of an established session against a
   scripted credential table. Database writes become recorded observations.
+- ``sessions``: ``SimConnections.handle`` on the virtual clock with a recording route owner.
+- ``datagrams``: the ``udp`` and ``udp_rc4`` registration path, ``SimDatagrams``: bursts of
+  datagrams reach ``datagram_received`` before its queue is served, then ``run`` serves it.
 """
 
 import asyncio
@@ -708,7 +711,7 @@ def admission_vectors():
 
 def generate():
     return {'format': 1, 'endpoints': endpoint_vectors(), 'transport': transport_vectors(), 'plain': plain_vectors(),
-            'admission': admission_vectors(), 'sessions': session_vectors()}
+            'admission': admission_vectors(), 'sessions': session_vectors(), 'datagrams': datagram_vectors()}
 
 
 # Connection loop ------------------------------------------------------------------------
@@ -1004,3 +1007,133 @@ def session_handwritten():
 def session_vectors():
     rng = random.Random(SESSION_SEED)
     return session_handwritten() + [session_run(session_fuzz(rng, index)) for index in range(SESSION_FUZZ_COUNT)]
+
+
+# UDP registration path ------------------------------------------------------------------
+#
+# ``SimDatagrams`` runs unchanged. Each burst of datagrams reaches ``datagram_received``
+# before ``run`` gets the loop, so the bounded queue decides which are served; ``run`` then
+# serves the queue. Replies, rejections and database writes go to one ordered log.
+
+DATAGRAM_SEED = 20261212
+DATAGRAM_FUZZ_COUNT = 200
+BLOCKED_SOURCE = '198.51.100.7'
+UDP_WIRES = (601, 701)
+
+
+class Datagrams:
+    def __init__(self, log):
+        self.log = log
+
+    def sendto(self, data, peer):
+        self.log.append(['sendto', peer[0], peer[1], bytes(data).hex()])
+
+
+def datagram_run(scenario):
+    state = new_state(**scenario['state'])
+    log = state['observed']
+    errors = []
+
+    async def main():
+        with scripted(state) as connect:
+            def rejected(_settings, _service, _transport, _peer, *, reason='', wire_id=None, role=None, command=None):
+                log.append(['rejected', reason, wire_id, role, command])
+
+            with patch.object(device_connections, 'rejected', rejected), \
+                    patch.object(listener.asyncio, 'to_thread', run_now), \
+                    patch.object(listener.LOG, 'error', lambda message, *args: errors.append(message)):
+                datagrams = listener.SimDatagrams(None, None, Allowed(), scenario['mode'], connect=connect)
+                datagrams.connection_made(Datagrams(log))
+                served = asyncio.create_task(datagrams.run())
+                for burst in scenario['bursts']:
+                    for data, source, port in burst:
+                        datagrams.datagram_received(bytes.fromhex(data), (source, port))
+                    for _ in range(3):
+                        await asyncio.sleep(0)
+                    if not datagrams.queue.empty():
+                        raise AssertionError('the queue was not served')
+                    log.append(['burst_served'])
+                served.cancel()
+
+    asyncio.run(main())
+    if errors:
+        raise AssertionError(f'{scenario["name"]}: {errors}')
+    return {**scenario, 'expect': log}
+
+
+def udp_packet(wire_id, command, sequence, payload=b'', *, password=None, transport=None, key=None):
+    entry = BY_WIRE[wire_id]
+    raw = raw_frame(wire_id, command, entry[3], sequence, password or entry[7], payload)
+    transport = transport or entry[5]
+    return encode_for(transport, raw, entry[8] if key is None else key)
+
+
+def datagram_case(name, mode, bursts, **state):
+    values = {'smbt32': [], 'stale_bank': [], 'disabled': [], 'connections': {}, 'recent': []}
+    values.update(state)
+    return datagram_run({'name': name, 'mode': mode, 'state': values,
+                         'bursts': [[[data.hex(), source, port] for data, source, port in burst] for burst in bursts]})
+
+
+def datagram_handwritten():
+    line = udp_packet(601, 1, 7)
+    rc4_line = udp_packet(701, 1, 7)
+    report = udp_packet(701, 31, 8)
+    peer = (SOURCE, 40001)
+    return [
+        datagram_case('udp_line_registers', 'udp', [[(line, OTHER_SOURCE, 40001)]]),
+        datagram_case('udp_rc4_line_registers', 'udp_rc4', [[(rc4_line, *peer)]]),
+        datagram_case('udp_rc4_report_after_registration', 'udp_rc4', [[(report, *peer)], [(rc4_line, *peer)],
+                                                                       [(report, *peer)]]),
+        datagram_case('blocked_source_is_dropped', 'udp', [[(line, BLOCKED_SOURCE, 40001)]]),
+        datagram_case('short_datagram_is_dropped', 'udp', [[(line[:31], SOURCE, 40001)], [(line[:32], SOURCE, 40001)]]),
+        datagram_case('long_datagram_is_dropped', 'udp', [[(line + b'x' * (wire.MAX_FRAME - 4 - len(line) + 1), SOURCE, 40001)],
+                                                          [(line + b'x' * (wire.MAX_FRAME - 4 - len(line)), SOURCE, 40001)]]),
+        datagram_case('wrong_password_is_rejected', 'udp', [[(udp_packet(601, 1, 7, password=b'nope'), SOURCE, 40001)]]),
+        datagram_case('card_data_is_unsupported', 'udp', [[(udp_packet(601, 0, 7, b'\xa0\xa4'), SOURCE, 40001)]]),
+        datagram_case('tcp_endpoint_over_udp', 'udp', [[(udp_packet(101, 1, 7, transport='udp'), SOURCE, 40001)]]),
+        datagram_case('wrong_key', 'udp_rc4', [[(udp_packet(701, 1, 7, key=b'other'), *peer)]]),
+        datagram_case('disabled_endpoint', 'udp', [[(line, SOURCE, 40001)]], disabled=['gen-udp-line']),
+        datagram_case('queue_keeps_sixty_four', 'udp',
+                      [[(udp_packet(601, 1, 100 + index), SOURCE, 41000 + index) for index in range(70)],
+                       [(line, SOURCE, 40001)]]),
+        datagram_case('replies_go_to_each_peer', 'udp', [[(line, SOURCE, 40001), (line, OTHER_SOURCE, 40002),
+                                                          (line, BLOCKED_SOURCE, 40003)]]),
+    ]
+
+
+def datagram_fuzz(rng, index):
+    mode = rng.choice(('udp', 'udp_rc4'))
+    bursts = []
+    for _ in range(rng.randrange(1, 5)):
+        size = rng.choice((1, 1, 2, 3, 5, 63, 64, 65, 70)) if rng.random() < 0.15 else rng.randrange(1, 6)
+        burst = []
+        for _ in range(size):
+            wire_id = rng.choice(UDP_WIRES) if rng.random() < 0.85 else rng.choice(tuple(BY_WIRE))
+            entry = BY_WIRE[wire_id]
+            command = rng.choice((1, 1, 1, 3, 101, 31, 72, 30, 20, 0, 50))
+            flaw = rng.random()
+            password = b'wrongpw' if flaw < 0.06 else None
+            key = b'wrong-key' if 0.06 <= flaw < 0.1 else None
+            transport = mode if rng.random() < 0.9 else rng.choice(('udp', 'udp_rc4', 'tcp'))
+            if key is None and transport.endswith('_rc4') and not entry[8]:
+                key = b'udp-rc4-key'
+            data = udp_packet(wire_id, command, rng.randrange(-3, 5000), body(rng, entry[3], command),
+                              password=password, transport=transport, key=key)
+            if flaw > 0.96:
+                data = data[:rng.randrange(0, len(data))]
+            elif flaw > 0.94:
+                data = data + rng.randbytes(rng.randrange(1, 8))
+            source = rng.choice((SOURCE, SOURCE, OTHER_SOURCE, BLOCKED_SOURCE)) if rng.random() < 0.2 else SOURCE
+            burst.append([data.hex(), source, rng.choice((40001, 40002, 50000))])
+        bursts.append(burst)
+    generations = [item[0] for item in ENDPOINTS]
+    state = {'smbt32': [], 'stale_bank': [], 'connections': {},
+             'disabled': [name for name in generations if rng.random() < 0.05],
+             'recent': [name for name in generations if rng.random() < 0.4]}
+    return datagram_run({'name': f'fuzz_{index:03d}', 'mode': mode, 'state': state, 'bursts': bursts})
+
+
+def datagram_vectors():
+    rng = random.Random(DATAGRAM_SEED)
+    return datagram_handwritten() + [datagram_fuzz(rng, index) for index in range(DATAGRAM_FUZZ_COUNT)]
