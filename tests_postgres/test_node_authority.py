@@ -157,6 +157,32 @@ class NodeAuthorityTests(PostgresCase):
         # Not registered at all: no epoch matches.
         self.assertEqual(self.call('POST', f'/bindings/{self.route}/open', {'epoch': 1}, node=OTHER)[0], 409)
 
+    def test_peers_follow_the_live_bindings(self):
+        def peers(node):
+            status, value = self.call('GET', f'/nodes/{node}/peers', node=node)
+            self.assertEqual(status, 200, value)
+            return value['peers']
+
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': None}],
+                         'not registered yet, so not dialled')
+        self.call('POST', f'/nodes/{SIM}/register', {'epoch': 1, 'listen_port': 7402, 'features': 0}, node=SIM)
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': 7402}])
+        self.register()
+        self.assertEqual(peers(SIM), [{'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': 7400}])
+        self.assertEqual(peers(OTHER), [], 'no binding, no peer')
+        with Connection(self.settings) as db:
+            authority.add_binding(db, name='other-remote', gateway_node=OTHER, gateway_wire_id=402, sim_node=SIM,
+                                  sim_wire_id=502)
+            authority.enroll(db, SIM, '127.7.0.5')
+        self.assertEqual([item['node'] for item in peers(OTHER)], [str(SIM)])
+        self.assertEqual(peers(OTHER)[0]['address'], '127.7.0.5', 'a node moved to a new tunnel address')
+        status, _ = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
+        self.assertEqual(status, 403, 'the old address is no longer the node')
+        self.assertEqual(self.call('GET', f'/nodes/{SIM}/peers', node=GATEWAY)[0], 403, 'only its own peers')
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+        self.assertEqual(peers(GATEWAY), [], 'released')
+
     def test_concurrent_opens_get_distinct_generations(self):
         self.register()
         with ThreadPoolExecutor(8) as pool:

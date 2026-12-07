@@ -28,6 +28,12 @@
 //! shared relay (`relay::Routes::receive`). When the last channel to a peer closes, the
 //! relay ends every card leg to that peer (`relay::Routes::channel_lost`).
 //!
+//! The peers are fixed by the configuration, or follow the authority (NL-27):
+//! `Channels::set_peers` takes a new list while the channels run. A new public peer gets a
+//! dialer; a peer that left the list, or whose tunnel address changed, loses its channels
+//! (`peer_removed`, `peer_changed`) and so its card legs; a peer whose listen port changed
+//! is dialled on the new port, and its open channel stays.
+//!
 //! `Mesh` is the relay's `relay::Link`: it queues an envelope on the peer's kept channel,
 //! whose thread hands it to the kernel, and refuses it when no channel is up or the
 //! channel holds more than `BUFFER_LIMIT` unsent bytes.
@@ -134,7 +140,12 @@ impl Settings {
         if !(self.hello_timeout > 0.0 && self.redial > 0.0) {
             return Err("the hello timeout and the redial pause must be positive".into());
         }
-        for (index, peer) in self.peers.iter().enumerate() {
+        self.check_peers(&self.peers)
+    }
+
+    /// Every peer of `peers` has its own node and its own tunnel address, other than this node's.
+    pub fn check_peers(&self, peers: &[Peer]) -> Result<(), String> {
+        for (index, peer) in peers.iter().enumerate() {
             if peer.node == [0; 16] || peer.node == self.node {
                 return Err(format!("peer {index} has no node UUID of its own"));
             }
@@ -144,12 +155,28 @@ impl Settings {
             if peer.port == Some(0) {
                 return Err(format!("peer {index} has listen port 0"));
             }
-            let earlier = &self.peers[..index];
+            let earlier = &peers[..index];
             if earlier.iter().any(|other| other.node == peer.node || other.address == peer.address) {
                 return Err(format!("peer {index} repeats the node UUID or the address of another peer"));
             }
         }
         Ok(())
+    }
+}
+
+/// What `Channels::set_peers` changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerChanges {
+    pub added: Vec<Peer>,
+    /// The peers that left the list, as they were.
+    pub removed: Vec<Peer>,
+    /// The peers whose address or listen port changed, as they are now.
+    pub changed: Vec<Peer>,
+}
+
+impl PeerChanges {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
     }
 }
 
@@ -348,6 +375,15 @@ impl Mesh {
         }
         channels.closed.push_back(Closed { peer: channel.peer, outbound: channel.outbound, reason, lost });
         lost
+    }
+
+    /// Close every channel to `peer`; each one ends with `reason`.
+    fn close_peer(&self, peer: &[u8; 16], reason: &'static str) {
+        let mut channels = self.lock();
+        for channel in channels.open.values_mut().filter(|channel| channel.peer == *peer) {
+            channel.ending.get_or_insert(reason);
+            channel.socket.close();
+        }
     }
 
     /// Close every channel and accept no new one.
@@ -644,28 +680,55 @@ impl ChannelListener {
         assert_eq!(mesh.lock().node, self.settings.node, "the mesh belongs to this node");
         let stop = Arc::new(AtomicBool::new(false));
         let threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
+        let peers: SharedPeers = Arc::new(Mutex::new(self.settings.peers.clone()));
         let mut own = Vec::new();
-        let public: Vec<Peer> = self.settings.peers.iter().filter(|peer| peer.port.is_some()).cloned().collect();
-        for peer in public {
-            let (settings, mesh, relay, stop) =
-                (Arc::clone(&self.settings), mesh.clone(), relay.clone(), Arc::clone(&stop));
-            let dialer = thread::Builder::new()
-                .name("node-link-dial".into())
-                .spawn(move || dial(&peer, &settings, &mesh, &relay, &stop))
-                .expect("the dial thread starts");
-            own.push(dialer);
-        }
         if let Some(socket) = self.socket {
-            let (settings, mesh, threads, stop) =
-                (Arc::clone(&self.settings), mesh.clone(), Arc::clone(&threads), Arc::clone(&stop));
+            let (settings, mesh, peers, relay, threads, stop) = (
+                Arc::clone(&self.settings),
+                mesh.clone(),
+                Arc::clone(&peers),
+                relay.clone(),
+                Arc::clone(&threads),
+                Arc::clone(&stop),
+            );
             let accept = thread::Builder::new()
                 .name("node-link-accept".into())
-                .spawn(move || accept(&socket, &settings, &mesh, &relay, &threads, &stop))
+                .spawn(move || accept(&socket, &settings, &mesh, &peers, &relay, &threads, &stop))
                 .expect("the accept thread starts");
             own.push(accept);
         }
-        Channels { stop, mesh: mesh.clone(), threads, own }
+        let (settings, dial_mesh) = (Arc::clone(&self.settings), mesh.clone());
+        let spawn: Spawn = Box::new(move |peer: Peer, stop: Arc<AtomicBool>| {
+            let (settings, mesh, relay) = (Arc::clone(&settings), dial_mesh.clone(), relay.clone());
+            thread::Builder::new()
+                .name("node-link-dial".into())
+                .spawn(move || dial(&peer, &settings, &mesh, &relay, &stop))
+                .expect("the dial thread starts")
+        });
+        let mut channels = Channels {
+            settings: self.settings,
+            stop,
+            mesh: mesh.clone(),
+            peers,
+            spawn,
+            dialers: HashMap::new(),
+            retired: Vec::new(),
+            threads,
+            own,
+        };
+        let initial = channels.settings.peers.clone();
+        for peer in initial {
+            channels.dial(peer);
+        }
+        channels
     }
+}
+
+type SharedPeers = Arc<Mutex<Vec<Peer>>>;
+type Spawn = Box<dyn Fn(Peer, Arc<AtomicBool>) -> JoinHandle<()> + Send>;
+
+fn lock_peers(peers: &SharedPeers) -> MutexGuard<'_, Vec<Peer>> {
+    peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn dial<C: Control + Send + 'static>(
@@ -681,6 +744,12 @@ fn dial<C: Control + Send + 'static>(
         if !mesh.has_channel(&peer.node) {
             if let Ok(socket) = sys::connect_from(source, target, DIAL_TIMEOUT_MS).and_then(Socket::new) {
                 if let Some(id) = mesh.attach(peer.node, true, socket.clone()) {
+                    // `set_peers` stops the dialer before it closes the peer's channels: a
+                    // channel attached after that close sees the flag here.
+                    if stop.load(Ordering::Acquire) {
+                        mesh.detach(id, "peer_removed");
+                        break;
+                    }
                     run_channel(id, peer.node, socket, settings, mesh, relay);
                 }
             }
@@ -693,6 +762,7 @@ fn accept<C: Control + Send + 'static>(
     socket: &TcpListener,
     settings: &Arc<Settings>,
     mesh: &Mesh,
+    peers: &SharedPeers,
     relay: &Shared<C, Mesh>,
     threads: &Mutex<Vec<JoinHandle<()>>>,
     stop: &AtomicBool,
@@ -705,11 +775,16 @@ fn accept<C: Control + Send + 'static>(
         }
         while let Ok((stream, address)) = socket.accept() {
             let IpAddr::V4(address) = address.ip() else { continue };
-            // A refused channel is closed when `stream` drops.
-            let Some(peer) = settings.peers.iter().find(|peer| peer.address == address) else { continue };
-            let Ok(socket) = Socket::new(stream) else { continue };
-            let Some(id) = mesh.attach(peer.node, false, socket.clone()) else { continue };
-            let (node, shared, channels, relay) = (peer.node, Arc::clone(settings), mesh.clone(), relay.clone());
+            // A refused channel is closed when `stream` drops. The peer list stays locked
+            // until the channel is attached, so that `set_peers` closes it if it removes the peer.
+            let attached = {
+                let peers = lock_peers(peers);
+                let Some(peer) = peers.iter().find(|peer| peer.address == address) else { continue };
+                let Ok(socket) = Socket::new(stream) else { continue };
+                mesh.attach(peer.node, false, socket.clone()).map(|id| (id, peer.node, socket))
+            };
+            let Some((id, node, socket)) = attached else { continue };
+            let (shared, channels, relay) = (Arc::clone(settings), mesh.clone(), relay.clone());
             let spawned = thread::Builder::new()
                 .name("node-link".into())
                 .spawn(move || run_channel(id, node, socket, &shared, &channels, &relay));
@@ -725,20 +800,104 @@ fn accept<C: Control + Send + 'static>(
     }
 }
 
+struct Dialer {
+    peer: Peer,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
 /// The running channels of a node.
 pub struct Channels {
+    settings: Arc<Settings>,
     stop: Arc<AtomicBool>,
     mesh: Mesh,
+    /// The peers that the accept thread takes channels from.
+    peers: SharedPeers,
+    spawn: Spawn,
+    /// One dial thread per public peer.
+    dialers: HashMap<[u8; 16], Dialer>,
+    /// Stopped dial threads, which end once their channel has closed.
+    retired: Vec<JoinHandle<()>>,
     threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     own: Vec<JoinHandle<()>>,
 }
 
 impl Channels {
+    /// The current peers.
+    pub fn peers(&self) -> Vec<Peer> {
+        lock_peers(&self.peers).clone()
+    }
+
+    fn dial(&mut self, peer: Peer) {
+        if peer.port.is_none() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = (self.spawn)(peer.clone(), Arc::clone(&stop));
+        self.dialers.insert(peer.node, Dialer { peer, stop, thread });
+    }
+
+    fn stop_dialer(&mut self, node: &[u8; 16]) {
+        if let Some(dialer) = self.dialers.remove(node) {
+            dialer.stop.store(true, Ordering::Release);
+            self.retired.push(dialer.thread);
+        }
+    }
+
+    /// Follow a new peer list (NL-27). The list is refused, and nothing changes, when a
+    /// peer is this node or repeats another peer's node or address.
+    pub fn set_peers(&mut self, peers: Vec<Peer>) -> Result<PeerChanges, String> {
+        self.settings.check_peers(&peers)?;
+        let old = std::mem::replace(&mut *lock_peers(&self.peers), peers.clone());
+        let mut changes = PeerChanges::default();
+        for peer in &old {
+            match peers.iter().find(|new| new.node == peer.node) {
+                None => {
+                    self.stop_dialer(&peer.node);
+                    self.mesh.close_peer(&peer.node, "peer_removed");
+                    changes.removed.push(peer.clone());
+                }
+                Some(new) if new != peer => {
+                    if new.address != peer.address {
+                        self.stop_dialer(&peer.node);
+                        self.mesh.close_peer(&peer.node, "peer_changed");
+                        self.dial(new.clone());
+                    } else if self.dialers.get(&peer.node).map(|dialer| dialer.peer.port) != Some(new.port) {
+                        self.stop_dialer(&peer.node);
+                        self.dial(new.clone());
+                    }
+                    changes.changed.push(new.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        for peer in peers.iter().filter(|peer| !old.iter().any(|other| other.node == peer.node)) {
+            self.dial(peer.clone());
+            changes.added.push(peer.clone());
+        }
+        let (finished, running): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.retired).into_iter().partition(|thread| thread.is_finished());
+        for thread in finished {
+            let _ = thread.join();
+        }
+        self.retired = running;
+        Ok(changes)
+    }
+
     /// Close every channel and stop accepting and dialling.
     pub fn stop(self) {
         self.stop.store(true, Ordering::Release);
+        for dialer in self.dialers.values() {
+            dialer.stop.store(true, Ordering::Release);
+        }
         self.mesh.stop();
         for thread in self.own {
+            let _ = thread.join();
+        }
+        for dialer in self.dialers.into_values() {
+            let _ = dialer.thread.join();
+        }
+        for thread in self.retired {
             let _ = thread.join();
         }
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));

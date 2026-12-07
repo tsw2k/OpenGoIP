@@ -5,6 +5,7 @@
 //! pinning, the duplicate-channel rule, the violations that close a channel, `PING`,
 //! silence, and envelopes from and to the relay. Two nodes then find each other by
 //! themselves: a NAT node dials its public anchor, and two public nodes dial each other.
+//! Last, a node follows a changing peer list, as the authority sends it (NL-27).
 
 #![cfg(target_os = "linux")]
 
@@ -14,7 +15,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use opengoip_agent::channel::{ChannelListener, Channels, Closed, Mesh, Peer, Settings};
+use opengoip_agent::channel::{ChannelListener, Channels, Closed, Mesh, Peer, PeerChanges, Settings};
 use opengoip_agent::node_link::{
     self, close_reason, error_code, reason_payload, Direction, Envelope, EnvelopeReader, Reason, Type,
 };
@@ -139,9 +140,20 @@ impl Raw {
         raw
     }
 
+    /// The node's next dial, within 5 seconds.
     fn accept(listener: &TcpListener) -> Raw {
-        listener.set_nonblocking(false).unwrap();
-        let (stream, from) = listener.accept().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (stream, from) = loop {
+            match listener.accept() {
+                Ok(accepted) => break accepted,
+                Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("no dial within 5 seconds: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         assert_eq!(from.ip(), HERE, "the node dials from its own tunnel address");
         Raw::new(stream)
     }
@@ -575,4 +587,91 @@ fn a_channel_that_does_not_drain_refuses_more_envelopes() {
     assert!(accepted < 20_000, "the channel refused envelopes past its buffer limit");
     assert!(accepted * big.encode().len() > opengoip_agent::channel::BUFFER_LIMIT);
     assert!(node.mesh.connected(&LOWER), "a full channel stays up");
+}
+
+impl Node {
+    fn set_peers(&mut self, peers: Vec<Peer>) -> Result<PeerChanges, String> {
+        self.channels.as_mut().unwrap().set_peers(peers)
+    }
+}
+
+#[test]
+fn a_node_follows_a_changing_peer_list() {
+    let mut node = Node::start(settings(NODE, HERE, Some(0), Vec::new()));
+    let mut raw = Raw::connect(node.address.unwrap());
+    assert_eq!(raw.next(2.0), Got::End, "no peer yet");
+
+    // A NAT peer joins: its inbound channel is taken.
+    let nat = Peer { node: LOWER, address: THERE, port: None };
+    let changes = node.set_peers(vec![nat.clone()]).unwrap();
+    assert_eq!(changes, PeerChanges { added: vec![nat.clone()], ..PeerChanges::default() });
+    assert_eq!(node.set_peers(vec![nat.clone()]).unwrap(), PeerChanges::default(), "nothing changed");
+    let mut raw = Raw::connect(node.address.unwrap());
+    raw.handshake(LOWER);
+    within(2.0, "the channel is up", || node.mesh.connected(&LOWER));
+
+    // It leaves: its channel closes, and the relay loses the peer.
+    let changes = node.set_peers(Vec::new()).unwrap();
+    assert_eq!(changes, PeerChanges { removed: vec![nat.clone()], ..PeerChanges::default() });
+    raw.ends();
+    within(2.0, "the channel is gone", || node.mesh.channels().is_empty());
+    let closed = node.closed().last().cloned().unwrap();
+    assert_eq!((closed.peer, closed.reason, closed.lost), (LOWER, "peer_removed", true));
+
+    // It comes back public: the node dials it.
+    let first = TcpListener::bind((THERE, 0)).unwrap();
+    let public = Peer { port: Some(first.local_addr().unwrap().port()), ..nat.clone() };
+    let changes = node.set_peers(vec![public.clone()]).unwrap();
+    assert_eq!(changes.added, vec![public.clone()]);
+    let mut dialled = Raw::accept(&first);
+    dialled.handshake(LOWER);
+    within(2.0, "the dialled channel is up", || node.mesh.connected(&LOWER));
+    assert!(node.mesh.channels()[0].outbound);
+
+    // Its listen port changes: the channel stays, and the next dial goes to the new port.
+    let second = TcpListener::bind((THERE, 0)).unwrap();
+    let moved = Peer { port: Some(second.local_addr().unwrap().port()), ..nat.clone() };
+    let changes = node.set_peers(vec![moved.clone()]).unwrap();
+    assert_eq!(changes, PeerChanges { changed: vec![moved.clone()], ..PeerChanges::default() });
+    assert_ne!(dialled.next(0.5), Got::End, "the channel stays up");
+    assert!(node.mesh.connected(&LOWER));
+    dialled.send(&channel_reason(Type::Close, close_reason::NORMAL));
+    dialled.ends();
+    let mut redialled = Raw::accept(&second);
+    redialled.handshake(LOWER);
+    within(2.0, "the redialled channel is up", || node.mesh.connected(&LOWER));
+    first.set_nonblocking(true).unwrap();
+    assert!(first.accept().is_err(), "nothing dials the old port");
+
+    // Its tunnel address changes: the channel from the old address closes, and the node
+    // dials the new one.
+    let third = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), 0)).unwrap();
+    let elsewhere =
+        Peer { address: Ipv4Addr::new(127, 0, 0, 3), port: Some(third.local_addr().unwrap().port()), ..nat.clone() };
+    let changes = node.set_peers(vec![elsewhere.clone()]).unwrap();
+    assert_eq!(changes, PeerChanges { changed: vec![elsewhere.clone()], ..PeerChanges::default() });
+    redialled.ends();
+    within(2.0, "the old channel closed", || last_reason(&node) == "peer_changed");
+    let mut moved_away = Raw::accept(&third);
+    moved_away.handshake(LOWER);
+    within(2.0, "the channel to the new address is up", || node.mesh.connected(&LOWER));
+
+    // A list that names this node, or one address twice, changes nothing.
+    let other = Peer { node: HIGHER, address: Ipv4Addr::new(127, 0, 0, 3), port: None };
+    for broken in [vec![Peer { node: NODE, ..nat.clone() }], vec![elsewhere.clone(), other]] {
+        assert!(node.set_peers(broken).is_err());
+    }
+    assert_eq!(node.channels.as_ref().unwrap().peers(), vec![elsewhere.clone()]);
+    assert!(node.mesh.connected(&LOWER));
+
+    // A public peer leaves: its channel closes and nothing dials it again.
+    let changes = node.set_peers(Vec::new()).unwrap();
+    assert_eq!(changes, PeerChanges { removed: vec![elsewhere], ..PeerChanges::default() });
+    moved_away.ends();
+    within(2.0, "the channel closed", || node.mesh.channels().is_empty());
+    assert_eq!(last_reason(&node), "peer_removed");
+    std::thread::sleep(Duration::from_millis(800));
+    third.set_nonblocking(true).unwrap();
+    assert!(third.accept().is_err(), "no dial after the removal");
+    assert!(node.mesh.channels().is_empty());
 }

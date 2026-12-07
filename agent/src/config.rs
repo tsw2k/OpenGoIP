@@ -21,9 +21,10 @@
 //! | `listen` | Node Link listen port; makes the node `public` |
 //! | `ping_interval`, `silence_limit`, `hello_timeout`, `redial` | Channel timers in seconds |
 //! | `authority` | The authority's tunnel address and port, `address:port` |
-//! | `authority_interval` | Seconds between heartbeats and refreshes of keys and bindings; default 30 |
+//! | `authority_interval` | Seconds between heartbeats and refreshes of keys, bindings and peers; default 30 |
 //!
-//! `[peer]`: `node`, `address` (its tunnel address) and, for a public peer, `port`.
+//! `[peer]`, without an authority only: `node`, `address` (its tunnel address) and, for a
+//! public peer, `port`. With an authority the peers come from the authority (NL-27).
 //! `[endpoint]`: one device credential: `generation`, `device_id`, `ordinal` (default 1),
 //! `role` (`line` or `bank`), `wire_id`, `transport`, `password`, `key` (required for the
 //! RC4 transports), `source_ip` (optional), `smbt32` (default false).
@@ -319,6 +320,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     for mut section in sections {
         let line = section.line;
         match section.kind.as_str() {
+            "peer" if authority.is_some() => {
+                return Err(at(line, "with an authority, peers come from the authority"));
+            }
             "peer" => {
                 let node = section.uuid("node")?;
                 let address = section.number("address")?;
@@ -416,7 +420,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             return Err(at(*line, "`gateway_node` is not a configured peer"));
         }
     }
-    let channels = if channels.peers.is_empty() && listen.is_none() {
+    let channels = if channels.peers.is_empty() && listen.is_none() && authority.is_none() {
         None
     } else {
         if tunnel.is_none() {

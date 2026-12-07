@@ -127,12 +127,12 @@ class AuthorityWithAgentsTests(PostgresCase):
         self.addCleanup(stop)
         self.directory = tempfile.mkdtemp(prefix='goip-agents-')
 
-    def config(self, node, address, peer, peer_address, extra, document, role):
+    def config(self, node, address, extra, document, role):
+        # No [peer]: the peers come from the authority, as the bindings do.
         return (f'node = {node}\nepoch_file = {self.directory}/{node}.epoch\ndevice_networks = 127.0.0.1\n'
                 f'device_host = {address}\ntransports = tcp_rc4:56300\ntunnel_address = {address}\n'
                 f'ping_interval = 1\nredial = 0.2\nauthority = {AUTHORITY_IP}:{self.port}\nauthority_interval = 1\n'
-                f'{extra}[peer]\nnode = {peer}\naddress = {peer_address}\n'
-                + ('port = 7400\n' if role == 1 else '') + endpoints(document, role))
+                f'{extra}' + endpoints(document, role))
 
     def agent(self, name, config):
         agent = Agent(self.directory, name, config)
@@ -146,16 +146,22 @@ class AuthorityWithAgentsTests(PostgresCase):
 
     def test_agents_open_the_binding_with_grants_of_the_authority(self):
         document, registrations = stack()
-        gateway_config = self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2)
-        sim_config = self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1)
+        gateway_config = self.config(GATEWAY, GATEWAY_IP, 'listen = 7400\n', document, 2)
+        sim_config = self.config(SIM, SIM_IP, '', document, 1)
         sim = self.agent('sim', sim_config)
         sim.wait_for('grant_keys')
+        # Before the gateway registered, the SIM site knows it with no listen port.
+        sim.wait_for(f'peer_added peer={GATEWAY} address={GATEWAY_IP} port=-')
         bank = socket.create_connection((SIM_IP, 56300))
         self.addCleanup(bank.close)
         bank.sendall(registrations['bank'])
         for round in (1, 2):
             gateway = self.agent('gateway', gateway_config)
             gateway.wait_for(f'binding_added binding=binding-remote route={self.route}')
+            # The peers come from the authority: the SIM site is NAT and dials the gateway
+            # once the gateway registered its listen port.
+            gateway.wait_for(f'peer_added peer={SIM} address={SIM_IP} port=-')
+            sim.wait_for(f'peer_changed peer={GATEWAY} address={GATEWAY_IP} port=7400')
             gateway.wait_for('channel_up')
             sim.wait_for('channel_up', round)
             line = socket.create_connection((GATEWAY_IP, 56300))
@@ -179,6 +185,13 @@ class AuthorityWithAgentsTests(PostgresCase):
             authority.release_binding(db, self.route)
         gateway.wait_for(f'binding_released binding=binding-remote route={self.route}')
         gateway.wait_for('route_closed')
+        # No live binding is left between the two sites: neither keeps the other as a peer.
+        gateway.wait_for(f'peer_removed peer={SIM} address={SIM_IP} port=-')
+        sim.wait_for(f'peer_removed peer={GATEWAY} address={GATEWAY_IP} port=7400')
+        sim.wait_for('channel_down', 2)
+        gateway.wait_for('channel_down')
+        downs = gateway.with_prefix('channel_down') + sim.with_prefix('channel_down')
+        self.assertTrue(any(line.endswith('reason=peer_removed') for line in downs), downs)
         self.assertEqual(self.generation(), 3, 'the release raised the generation')
         time.sleep(2)
         self.assertEqual(self.generation(), 3, 'no OPEN after the release')
@@ -190,7 +203,7 @@ class AuthorityWithAgentsTests(PostgresCase):
         document, registrations = stack()
         with Connection(self.settings) as db:
             first = bytes(db.execute('SELECT key_id FROM node_link_grant_keys').fetchone()['key_id'])
-        sim = self.agent('sim', self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
         sim.wait_for('grant_keys')
         bank = socket.create_connection((SIM_IP, 56300))
         self.addCleanup(bank.close)
@@ -201,7 +214,7 @@ class AuthorityWithAgentsTests(PostgresCase):
             second = authority.add_key(db, self.settings, not_before=now - 1, not_after=now + 3600)
         sim.wait_for('grant_keys', 2)
         self.assertIn(f'keys={first.hex()},{second.hex()}', sim.with_prefix('grant_keys')[-1])
-        gateway_config = self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2)
+        gateway_config = self.config(GATEWAY, GATEWAY_IP, 'listen = 7400\n', document, 2)
         gateway = self.agent('gateway', gateway_config)
         gateway.wait_for('binding_added')
         sim.wait_for('channel_up')
@@ -234,12 +247,12 @@ class AuthorityWithAgentsTests(PostgresCase):
         patch = mock.patch.object(authority, 'GRANT_SECONDS', 10)
         patch.start()
         self.addCleanup(patch.stop)
-        sim = self.agent('sim', self.config(SIM, SIM_IP, GATEWAY, GATEWAY_IP, '', document, 1))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
         sim.wait_for('grant_keys')
         bank = socket.create_connection((SIM_IP, 56300))
         self.addCleanup(bank.close)
         bank.sendall(registrations['bank'])
-        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, SIM, SIM_IP, 'listen = 7400\n', document, 2))
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, 'listen = 7400\n', document, 2))
         gateway.wait_for('binding_added')
         sim.wait_for('channel_up')
         line = socket.create_connection((GATEWAY_IP, 56300))

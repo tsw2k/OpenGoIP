@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::channel::Peer;
 use crate::config::{format_uuid, parse_uuid};
 use crate::grant::{PublishedKey, SIZE};
 use crate::node_link::RouteDescriptor;
@@ -218,6 +219,23 @@ impl Client {
                 let public_key = hex(item, "public_key")?.try_into().map_err(|_| invalid("public_key"))?;
                 PublishedKey::new(key_id, public_key, seconds(item, "not_before")?, seconds(item, "not_after")?)
                     .map_err(Error::Invalid)
+            })
+            .collect()
+    }
+
+    /// The nodes this node must hold channels to: those that share a live binding with it.
+    pub fn peers(&self) -> Result<Vec<Peer>, Error> {
+        let reply = self.call("GET", &self.node_path("peers"), None)?;
+        let items = field(&reply, "peers")?.as_array().ok_or_else(|| invalid("peers"))?;
+        items
+            .iter()
+            .map(|item| {
+                let address = text(item, "address")?.parse().map_err(|_| invalid("address"))?;
+                let port = match field(item, "port")? {
+                    Value::Null => None,
+                    _ => Some(integer(item, "port")?),
+                };
+                Ok(Peer { node: uuid(item, "node")?, address, port })
             })
             .collect()
     }

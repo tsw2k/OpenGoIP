@@ -268,6 +268,19 @@ def bindings(db, node, address):
     } for item in rows]}
 
 
+def peers(db, node, address):
+    """The nodes that share a live binding with `node`, as it must hold channels to them: each
+    with its tunnel address and, once it registered as `public`, its listen port."""
+    row = caller(db, node, address)
+    rows = db.execute(
+        'SELECT node_id, host(tunnel_address) AS address, listen_port FROM node_link_nodes WHERE node_id <> ? '
+        'AND node_id IN (SELECT sim_node FROM node_link_bindings WHERE gateway_node = ? AND released_at IS NULL '
+        'UNION SELECT gateway_node FROM node_link_bindings WHERE sim_node = ? AND released_at IS NULL) '
+        'ORDER BY node_id', (row['node_id'], row['node_id'], row['node_id'])).fetchall()
+    return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port']}
+                      for item in rows]}
+
+
 def granted(db, settings, row, generation, now):
     issued = int(now)
     not_after = issued + GRANT_SECONDS
@@ -353,6 +366,8 @@ def application(settings, *, clock=time.time, connect=Connection):
                 return register(db, path[1], address, body, now)
             if path[0] == 'nodes' and path[2] == 'heartbeat':
                 return heartbeat(db, path[1], address, body, now)
+            if path[0] == 'nodes' and path[2] == 'peers':
+                return peers(db, path[1], address)
             if path[0] == 'nodes':
                 return bindings(db, path[1], address)
             if path[0] == 'grant-keys':
@@ -377,6 +392,7 @@ def application(settings, *, clock=time.time, connect=Connection):
         Route(PREFIX + '/nodes/{key}/register', endpoint(('nodes', 'register'), body=True), methods=['POST']),
         Route(PREFIX + '/nodes/{key}/heartbeat', endpoint(('nodes', 'heartbeat'), body=True), methods=['POST']),
         Route(PREFIX + '/nodes/{key}/bindings', endpoint(('nodes', 'bindings'), body=False), methods=['GET']),
+        Route(PREFIX + '/nodes/{key}/peers', endpoint(('nodes', 'peers'), body=False), methods=['GET']),
         Route(PREFIX + '/grant-keys', endpoint(('grant-keys', None), body=False), methods=['GET']),
         Route(PREFIX + '/bindings/{key}/open', endpoint(('bindings', 'open'), body=True), methods=['POST']),
         Route(PREFIX + '/bindings/{key}/grant', endpoint(('bindings', 'grant'), body=True), methods=['POST']),

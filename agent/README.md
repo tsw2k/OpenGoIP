@@ -24,11 +24,11 @@ This revision holds the parts that must behave exactly like the Python reference
 | `relay` | `goipcontrol/native_sim_relay.py` `NativeRelay` sessions and routes | `Relay` over the owner core: session table, route open on a binding, socket offsets for TCP delivery, bank close reasons and delivery observations, route attach requests, authority calls through `Control`; for a remote bank slot the card leg on Node Link (owner end) and, on the bank's node, the card device end with startup ATRs, reader hints and `DELIVERED` (NL-34 to NL-37); grants of live card legs: `GRANT` from the owner end, and at the card device end the grant checked again at every route check, expiry with the exchange in progress allowed to finish, and revocation (NL-18, NL-22) |
 | `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
-| `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
-| `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers, the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
+| `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; a peer list that changes while the channels run (`Channels::set_peers`); `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
+| `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers (without an authority), the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
 | `grant` | `goipcore/node_grant.py` | Signed card-leg grants (NL-17): the published keys and their ids, the 102-byte grant, and every check in the order the specification gives |
-| `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat, grant keys, the node's bindings, `OPEN` with a signed grant, grant renewal |
-| `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys and bindings, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
+| `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat, grant keys, the node's bindings and peers, `OPEN` with a signed grant, grant renewal |
+| `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys, bindings and peers, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
@@ -49,7 +49,7 @@ public and dials every public peer, and the relay sends through `channel::Mesh`.
 agent relies on WireGuard for peer authentication and encryption; it holds no key
 material. The `opengoip-agent` binary (`src/main.rs`) runs all of this from a
 configuration file. With an `authority` key, `authority::Client` fetches the cross-site
-bindings and the grant keys, and every card leg needs a grant that the authority signed
+bindings, the peers and the grant keys, the channels follow the peer list, and every card leg needs a grant that the authority signed
 for its route, generation and descriptor (`grant::Check`). The gateway agent renews the
 grant of each live card leg and sends it as `GRANT`; the SIM agent checks the grant in
 force at every route check and closes the leg when it expires or its key is revoked.
@@ -107,7 +107,9 @@ the reference's records in order.
 `tests/node_link_channels.rs` (Linux) checks the channel protocol over loopback TCP, with
 loopback addresses as tunnel addresses: the handshake, the address pinning, the
 duplicate-channel rule, the violations that close a channel, `PING`, silence, the buffer
-limit, and two nodes that find each other. `tests/server_channels.rs` (Linux) runs the
+limit, two nodes that find each other, and a node that follows a changing peer list: a
+peer that joins, leaves, moves to another listen port or another tunnel address, and a
+list that is refused. `tests/server_channels.rs` (Linux) runs the
 real-time stack scenarios across a real channel between two full nodes, with the lines on
 the gateway node and the bank slots on the SIM node: every device must receive the bytes
 the Python reference wrote to it with a local bank. It also checks that a lost channel ends
@@ -119,20 +121,23 @@ real-time stack scenario with one route open plays across them: the gateway agen
 the route by itself, and every device must receive the bytes the Python reference wrote
 to it with a local bank. The test also covers `--check`, the epoch and the stop on
 SIGTERM, and a restarted gateway that opens the route again with a higher generation.
-With a test authority in the test process, it also checks that the gateway agent opens
-every generation the authority assigns and that a released binding closes its route, that
+With a test authority in the test process, it also checks that both sites take their peers
+from the authority, that the gateway agent asks for no generation while its line device is
+absent and opens every generation the authority assigns, that a released binding closes
+its route and the channel between the sites, that
 the SIM site refuses legs with a bad signature, an unknown key or an expired grant, that it
 accepts no leg before it has the keys, and that a silent authority does not hold up local
 bindings, and that the gateway renews a live leg's grant at half its lifetime until the
 authority refuses, after which the SIM site closes the leg when the grant expires and the
 gateway opens the next generation. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
-client against real sockets (source address, status, `Content-Length`, malformed replies),
+client against real sockets (source address, status, `Content-Length`, malformed replies, peers),
 and `tests/agent_config.rs` and `tests/agent_local.rs` the configuration file and the
 authority's part.
 
 `tests_postgres/test_node_authority_agents.py` runs the Python authority on PostgreSQL
-with two agent processes: the gateway agent opens a binding with grants the Python
-authority signed, a restart raises the generation, a release closes the route, the
+with two agent processes and no `[peer]` in either file: the sites take their peers from
+the authority, the gateway agent opens a binding with grants the Python authority signed,
+a restart raises the generation, a release closes the route and the channel, the
 grant keys rotate while the sites run, and live legs are renewed every five seconds with
 short grants until their key is revoked, which closes the leg. Set `GOIP_AGENT_BINARY` to the built binary.
 
@@ -156,20 +161,25 @@ opengoip-agent --config /etc/opengoip-agent/agent.conf
 ```
 
 The agent reads its configuration, commits the next node epoch to `epoch_file` (NL-19),
-binds the device sockets and, with peers or a `listen` port, the Node Link channels, and
-serves until SIGTERM or SIGINT. The configuration file always holds:
+binds the device sockets and, with peers, a `listen` port or an authority, the Node Link
+channels, and serves until SIGTERM or SIGINT. The configuration file always holds:
 
 - the credential table (`[endpoint]`);
-- the peers and their tunnel addresses (`[peer]`);
 - the bindings with a local bank slot (`[binding]`).
 
-With `authority = address:port`, the node authority holds the cross-site bindings and
-signs their grants. The agent registers with its epoch, heartbeats and refreshes the
-grant keys and its bindings every `authority_interval` seconds (30 by default) on a
-thread of its own, so a slow authority never holds up the relay. A `[binding]` with
-`sim_node` and any `[card]` section are errors in this mode. Without `authority`, the file
-plays the authority's part for a lab: it also holds the cross-site bindings with their
-`route_id` and grant, and the card legs that the node accepts (`[card]`).
+With `authority = address:port`, the node authority holds the cross-site bindings and the
+peers and signs the grants. The agent registers with its epoch and listen port, heartbeats,
+and refreshes the grant keys, its bindings and its peers every `authority_interval`
+seconds (30 by default) on a thread of its own, so a slow authority never holds up the
+relay. Its peers are the nodes that share an unreleased binding with it, each with its
+tunnel address and registered listen port (NL-08): the agent dials the public ones,
+accepts channels only from their addresses, and follows the list. A peer that leaves the
+list, or whose tunnel address changes, loses its channel and with it its card legs; a peer
+whose listen port changes is dialled there next. A `[peer]`, a `[binding]` with `sim_node`
+and any `[card]` section are errors in this mode. Without `authority`, the file plays the
+authority's part for a lab: it also holds the peers and their tunnel addresses
+(`[peer]`), the cross-site bindings with their `route_id` and grant, and the card legs
+that the node accepts (`[card]`).
 
 `src/config.rs` documents every key. `deploy/gateway.conf.example` and
 `deploy/sim-site.conf.example` describe a gateway site and a NAT SIM site joined by
@@ -178,7 +188,8 @@ user, and passes it the root-only configuration as a credential.
 
 The agent opens a binding when its line is registered and, for a remote bank slot, the
 channel to the SIM node is up. It tries again while the line has no route. With an
-authority, each `OPEN` asks it for the next generation and a grant valid for 10 minutes;
+authority, each `OPEN` asks it for the next generation, only once the line device is
+attached and in no route, and a grant valid for 10 minutes;
 the authority refuses a node whose epoch is not the registered one. Without an authority,
 a remote binding's generation is `epoch << 16 | n` for its n-th `OPEN` in this process,
 so every `OPEN` after a restart has a higher generation than any before it (NL-19, NL-20),
@@ -216,7 +227,10 @@ Records go to standard error, one line each (`event key=value ...`), for the jou
 - grants of live legs: renewals sent (`grant_renewal`) and refused or failed, renewals
   taken (`grant_renewed`), expiry during an exchange (`leg_draining`), and legs ended for
   their grant (`leg_ended` with `grant_expired`, `grant_revoked` or `grant_invalid`);
-- channels that come up or go down.
+- peers added, removed or changed from the authority's list (`peer_added`,
+  `peer_removed`, `peer_changed`), and a list refused (`peers_refused`);
+- channels that come up or go down, with the reason (`peer_removed` and `peer_changed`
+  for a peer that left the list or moved).
 
 Exit status: 0 after a signal or a good `--check`, 1 when the agent cannot start (for
 example an unreadable epoch file), 2 for a bad command line or configuration.

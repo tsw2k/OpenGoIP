@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::admission::{Endpoint, Registry, Store};
 use crate::authority::{Client, Error as AuthorityError, RemoteBinding};
-use crate::channel::Mesh;
+use crate::channel::{Mesh, Peer};
 use crate::config::{format_uuid, CardRule, Config};
 use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
@@ -252,8 +252,9 @@ pub struct Granted {
 
 pub type SharedGranted = Arc<Mutex<Granted>>;
 
-/// The bindings of the last good refresh, until the opener takes them.
+/// The bindings and the peers of the last good refresh, until the opener takes them.
 type Latest = Arc<Mutex<Option<Vec<RemoteBinding>>>>;
+type LatestPeers = Arc<Mutex<Option<Vec<Peer>>>>;
 
 fn granted(shared: &SharedGranted) -> MutexGuard<'_, Granted> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -493,11 +494,12 @@ struct Refresh {
     listen: Option<u16>,
     granted: SharedGranted,
     latest: Latest,
+    peers: LatestPeers,
     stop: Arc<AtomicBool>,
 }
 
 impl Refresh {
-    /// Register or send a heartbeat, then refresh the grant keys and the bindings.
+    /// Register or send a heartbeat, then refresh the grant keys, the bindings and the peers.
     fn round(&self, registered: &mut bool) -> Result<(), AuthorityError> {
         if *registered {
             if let Err(error) = self.client.heartbeat(self.epoch) {
@@ -512,6 +514,7 @@ impl Refresh {
         }
         let keys = self.client.grant_keys()?;
         let bindings = self.client.bindings()?;
+        let peers = self.client.peers()?;
         let mut granted = granted(&self.granted);
         if granted.keys != keys {
             let ids: Vec<String> =
@@ -521,6 +524,7 @@ impl Refresh {
         }
         drop(granted);
         *self.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bindings);
+        *self.peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(peers);
         Ok(())
     }
 
@@ -553,6 +557,7 @@ pub struct Opener {
     connected: HashSet<[u8; 16]>,
     /// The control plane: the client for `OPEN`s, and the refresh thread until it starts.
     authority: Option<(Client, SharedGranted, Latest)>,
+    peers: LatestPeers,
     sync: Option<Refresh>,
     stop: Arc<AtomicBool>,
 }
@@ -576,7 +581,7 @@ impl Opener {
             })
             .collect();
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut authority, mut sync) = (None, None);
+        let (mut authority, mut sync, peers) = (None, None, LatestPeers::default());
         if let Some(settings) = &config.authority {
             let client = Client::new(settings.address, settings.source, config.node);
             let (granted, latest) = (SharedGranted::default(), Arc::default());
@@ -588,10 +593,11 @@ impl Opener {
                 listen: config.channels.as_ref().and_then(|channels| channels.listen),
                 granted,
                 latest,
+                peers: Arc::clone(&peers),
                 stop: Arc::clone(&stop),
             });
         }
-        Ok(Opener { node: config.node, epoch, attempts, connected: HashSet::new(), authority, sync, stop })
+        Ok(Opener { node: config.node, epoch, attempts, connected: HashSet::new(), authority, peers, sync, stop })
     }
 
     /// Start the refresh thread of the control plane, if the node has an authority.
@@ -610,6 +616,11 @@ impl Opener {
     /// What the authority published, for the relay's `LocalControl`; None without an authority.
     pub fn granted(&self) -> Option<SharedGranted> {
         self.authority.as_ref().map(|(_, granted, _)| Arc::clone(granted))
+    }
+
+    /// The peers of the last good refresh, once; None without a new refresh or an authority.
+    pub fn take_peers(&self) -> Option<Vec<Peer>> {
+        self.peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 
     fn static_binding(&self, attempt: &Attempt) -> Binding {
@@ -672,6 +683,10 @@ impl Opener {
                 attempt.next = now + attempt.delay;
             }
             if now < attempt.next {
+                continue;
+            }
+            if !relay.lock().line_free(attempt.binding.line_wire) {
+                // `open` would decline: no generation is asked for or used up.
                 continue;
             }
             let binding = match &attempt.plan {

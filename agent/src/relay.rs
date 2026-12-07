@@ -559,6 +559,12 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
     /// Open a route for `binding`; false when the line or a local bank slot is missing or
     /// closing, or already has a route. A remote binding sends `OPEN` to the bank slot's
     /// node, whose refusal later drops the route without a close record.
+    /// The line device of `line_wire` is attached and in no route: `open` can take it.
+    pub fn line_free(&self, line_wire: u32) -> bool {
+        let line = self.sessions.get(&(MODULE, line_wire));
+        line.is_some_and(|id| self.connections.get(id).is_some_and(Connection::free))
+    }
+
     pub fn open(&mut self, binding: &Binding, now: f64) -> bool {
         let line = self.sessions.get(&(MODULE, binding.line_wire)).cloned();
         let Some(line) = line.filter(|id| self.connections.get(id).is_some_and(Connection::free)) else {

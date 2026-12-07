@@ -491,6 +491,8 @@ struct AuthorityState {
     lifetime: i64,
     /// Renewals are granted (NL-22); otherwise refused with 409.
     renewals: bool,
+    /// The listen port each node registered with.
+    ports: HashMap<Ipv4Addr, Option<u16>>,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -542,6 +544,7 @@ impl TestAuthority {
             spoil: Spoil::Nothing,
             lifetime: 600,
             renewals: true,
+            ports: HashMap::new(),
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -602,6 +605,8 @@ impl TestAuthority {
                     return refused(409, "older epoch");
                 }
                 state.nodes.get_mut(&peer).unwrap().1 = Some(new);
+                let port = body.get("listen_port").and_then(Value::as_u64).map(|port| port as u16);
+                state.ports.insert(peer, port);
                 (200, json!({"epoch": new}))
             }
             ("POST", ["nodes", name, "heartbeat"]) if *name == node => match epoch_in_body == epoch {
@@ -631,6 +636,17 @@ impl TestAuthority {
                     .into_iter()
                     .collect();
                 (200, json!({"bindings": bindings}))
+            }
+            ("GET", ["nodes", name, "peers"]) if *name == node => {
+                // The two nodes share the one binding while it is live.
+                let peers: Vec<Value> = (state.nodes.iter())
+                    .filter(|(address, _)| !state.released && **address != peer)
+                    .map(|(address, (other, _))| {
+                        let port = state.ports.get(address).copied().flatten();
+                        json!({"node": other, "address": address.to_string(), "port": port})
+                    })
+                    .collect();
+                (200, json!({"peers": peers}))
             }
             ("POST", ["bindings", route, "open"]) => {
                 if node != GATEWAY || route.parse::<u64>() != Ok(state.route_id) {
@@ -696,7 +712,7 @@ impl TestAuthority {
     }
 }
 
-/// A gateway and a SIM site with an authority: no binding or card leg in either file.
+/// A gateway and a SIM site with an authority: no peer, binding or card leg in either file.
 fn authority_sites(document: &Value, dir: &Path, base: u8, authority: SocketAddrV4) -> (String, String) {
     let common = |node: &str, address: &str| {
         format!(
@@ -707,16 +723,8 @@ fn authority_sites(document: &Value, dir: &Path, base: u8, authority: SocketAddr
         )
     };
     let (gateway, sim) = (format!("127.6.{base}.1"), format!("127.6.{base}.2"));
-    let gateway_config = format!(
-        "{}listen = 7400\n[peer]\nnode = {SIM}\naddress = {sim}\n{}",
-        common(GATEWAY, &gateway),
-        endpoints(document, 2)
-    );
-    let sim_config = format!(
-        "{}[peer]\nnode = {GATEWAY}\naddress = {gateway}\nport = 7400\n{}",
-        common(SIM, &sim),
-        endpoints(document, 1)
-    );
+    let gateway_config = format!("{}listen = 7400\n{}", common(GATEWAY, &gateway), endpoints(document, 2));
+    let sim_config = format!("{}{}", common(SIM, &sim), endpoints(document, 1));
     (gateway_config, sim_config)
 }
 
@@ -754,11 +762,22 @@ fn the_authority_assigns_every_generation_and_signs_the_grant() {
     let (gateway_config, sim_config) = authority_sites(&document, &dir, 240, authority.address);
     let sim = Agent::start(&dir, "sim", &sim_config);
     sim.wait_for("grant_keys", 5.0);
+    // Before the gateway registered, the SIM site knows it with no listen port.
+    sim.wait_for(&format!("peer_added peer={GATEWAY} address={gateway_ip} port=-"), 5.0);
     let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
     bank.write_all(&registration("bank")).unwrap();
     for round in 1..=2usize {
         let gateway = Agent::start(&dir, "gateway", &gateway_config);
         gateway.wait_for("binding_added binding=binding-remote route=42", 5.0);
+        // The peers come from the authority: the SIM site is NAT, the gateway public.
+        gateway.wait_for(&format!("peer_added peer={SIM} address={sim_ip} port=-"), 5.0);
+        sim.wait_for(&format!("peer_changed peer={GATEWAY} address={gateway_ip} port=7400"), 5.0);
+        if round == 1 {
+            // Without its line device the binding asks for no generation.
+            gateway.wait_for("channel_up", 5.0);
+            thread::sleep(Duration::from_millis(2500));
+            assert_eq!(authority.calls(gateway_ip, "/open"), 0);
+        }
         let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
         line.write_all(&registration("line")).unwrap();
         sim.wait_for_count("leg_opened", round, 10.0);
@@ -792,10 +811,17 @@ fn the_authority_assigns_every_generation_and_signs_the_grant() {
     sim.wait_for_count("leg_opened", 4, 15.0);
     assert_eq!(generations(&sim), vec![1, 2, 3, 4]);
 
-    // Released at the authority: the gateway drops the binding and closes the live route.
+    // Released at the authority: the gateway drops the binding and closes the live route,
+    // and neither node keeps the other as a peer.
     authority.state.lock().unwrap().released = true;
     gateway.wait_for("binding_released binding=binding-remote route=42", 5.0);
     gateway.wait_for_count("route_closed", 2, 20.0);
+    gateway.wait_for(&format!("peer_removed peer={SIM} address={sim_ip} port=-"), 5.0);
+    sim.wait_for(&format!("peer_removed peer={GATEWAY} address={gateway_ip} port=7400"), 5.0);
+    sim.wait_for_count("channel_down", 3, 10.0);
+    gateway.wait_for("channel_down", 10.0);
+    let downs = [gateway.lines_with("channel_down"), sim.lines_with("channel_down")].concat();
+    assert!(downs.iter().any(|line| line.ends_with("reason=peer_removed")), "{downs:#?}");
     let opens = authority.calls(gateway_ip, "/open");
     thread::sleep(Duration::from_secs(3));
     assert_eq!(authority.calls(gateway_ip, "/open"), opens, "no OPEN after the release");

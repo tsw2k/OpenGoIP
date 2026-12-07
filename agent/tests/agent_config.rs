@@ -46,6 +46,20 @@ fn the_examples_describe_a_gateway_site_and_a_sim_site() {
     assert_eq!((sim.cards[0].gateway_node, sim.cards[0].bank_wire), (gateway.node, 501));
     assert_eq!(sim.cards[0].grant, remote.grant);
     assert!(sim.cards[0].profile.ghsfvt_long && !sim.cards[0].profile.require_bank_atr);
+
+    // With an authority, the cross-site binding and the peers come from the authority.
+    let follower = example("gateway-authority.conf.example");
+    assert_eq!(follower.node, gateway.node);
+    let authority = follower.authority.as_ref().unwrap();
+    assert_eq!((authority.address, authority.source), ("10.70.0.9:7401".parse().unwrap(), channels_address(&follower)));
+    let channels = follower.channels.as_ref().unwrap();
+    assert!(channels.peers.is_empty() && channels.listen == Some(7400));
+    assert_eq!(follower.bindings.len(), 1);
+    assert!(follower.bindings[0].remote.is_none());
+}
+
+fn channels_address(config: &Config) -> Ipv4Addr {
+    config.channels.as_ref().unwrap().address
 }
 
 const NODE: &str = "11111111-1111-1111-1111-111111111111";
@@ -139,6 +153,9 @@ fn an_authority_holds_the_cross_site_bindings() {
         + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\n";
     assert_eq!(parse(&local).unwrap().bindings.len(), 1);
     assert!(parse(&base()).unwrap().authority.is_none());
+    // The channels run with an authority even with no listen port: the peers come later.
+    let channels = parse(&local).unwrap().channels.expect("channels with an authority");
+    assert!(channels.peers.is_empty() && channels.listen.is_none());
 
     let authority = with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\n");
     let cases: Vec<(String, &str)> = vec![
@@ -150,14 +167,17 @@ fn an_authority_holds_the_cross_site_bindings() {
         (
             authority.clone()
                 + &format!(
-                    "[peer]\nnode = {PEER}\naddress = 10.9.0.2\n[binding]\nid = r\nline_wire = 101\nbank_wire = 501\n\
-                     sim_node = {PEER}\nroute_id = 4\ngrant = g\n"
+                    "[binding]\nid = r\nline_wire = 101\nbank_wire = 501\nsim_node = {PEER}\nroute_id = 4\ngrant = g\n"
                 ),
-            "line 27: with an authority, cross-site bindings come from the authority",
+            "line 24: with an authority, cross-site bindings come from the authority",
         ),
         (
-            authority.clone() + &format!("[peer]\nnode = {PEER}\naddress = 10.9.0.2\n[card]\ngateway_node = {PEER}\n"),
-            "line 23: with an authority, card legs are accepted by their signed grants",
+            authority.clone() + &format!("[card]\ngateway_node = {PEER}\n"),
+            "line 20: with an authority, card legs are accepted by their signed grants",
+        ),
+        (
+            authority.clone() + &format!("[peer]\nnode = {PEER}\naddress = 10.9.0.2\nport = 7400\n"),
+            "line 20: with an authority, peers come from the authority",
         ),
     ];
     for (text, expected) in cases {

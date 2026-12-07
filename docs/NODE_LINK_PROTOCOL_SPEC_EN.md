@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.4 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.5 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -38,6 +38,7 @@ NL-08. Channel establishment follows reachability, not route roles:
 - A `nat` node dials at least one `public` node, its **anchor**, and may dial a second public node for redundancy. It keeps each channel alive with `PING` at an interval below the NAT mapping timeout recorded for its site (`DIST-05`).
 - Two `public` nodes may each dial the other. The pair keeps exactly one channel: if two channels exist, both sides keep the channel dialled by the node with the lower node UUID and close the other with session-level `CLOSE(duplicate_channel)`.
 - Two `nat` nodes never have a direct channel.
+- A node's **peers** are the nodes that share an unreleased binding with it, as gateway or SIM node; the authority lists them with their tunnel addresses and registered listen ports (`GET /nodes/{node}/peers`, NL-27). A node dials its public peers, accepts channels only from its peers' addresses, and follows the list as it changes: a node that leaves the list loses its channels, and so its routes; a node whose address changes loses the channel from the old address; a node whose listen port changes is dialled there next, and its open channel stays. Two `nat` peers have no channel, so their routes need a transit node (NL-10).
 
 NL-09. **Dialer and OPEN initiator are independent.** Once a channel is up it is symmetric. The gateway node always initiates `OPEN` for its routes (NL-04), whichever side dialled the channel. A NAT gateway node therefore opens routes towards public SIM nodes over its own outbound channel, and a public gateway node opens routes towards a NAT SIM node over the channel that SIM node dialled.
 
@@ -183,6 +184,7 @@ Version 1 operations, under the prefix `/node-link/v1`:
 | `GET /nodes/{node}/bindings` | the gateway node | `bindings`: the node's unreleased cross-site bindings with `route_id`, `name`, the route descriptor fields (`gateway_line`, `gateway_wire_id`, `sim_node`, `sim_source`, `sim_wire_id`, `source_kind`, `transit_node`) and the profile flags `ghsfvt_long` and `require_bank_atr`. |
 | `POST /bindings/{route}/open` | the route's gateway node | Body `epoch`, which must be the registered one. Raises the route's `generation` by one, durably, and returns `route_id`, `generation`, `not_after` and the signed `grant`. |
 | `POST /bindings/{route}/grant` | the route's gateway node | Body `epoch` and `generation`, which must be the current one. Returns a renewed grant for the same generation (NL-22). |
+| `GET /nodes/{node}/peers` | the node | `peers`: each other node that shares an unreleased binding with the caller, as gateway or SIM node, with `node`, its tunnel `address` and its registered listen `port` (null for a NAT node or one that has not registered yet) (NL-08). |
 | `PUT /catalogue/{node}/...` | the node | Inventory projection keyed by `(node_id, local_uuid)`. Not in version 1. |
 | `GET /policy/...` | any node | Roaming, activity and scope policy. Not in version 1. |
 | `POST /observations`, `POST /events` | any node | Network observations and events with provenance. Not in version 1. |
@@ -228,6 +230,7 @@ Channel loss never replays traffic: the route closes, and reuse requires a new g
 | NL-T12 | A `CONTROL` directed at the sender's own side, or a `FRAME` whose role contradicts the direction bit, is answered with `ERROR(role_mismatch)` and not delivered. |
 | NL-T13 | Revoking a binding at the authority reaches a NAT node as `CLOSE` over its existing channel. |
 | NL-T14 | No channel uses obfuscation or DPI-evasion; envelopes are identifiable by `NODE_LINK_MAGIC`; all legs are standard mutually-authenticated encrypted transport over operator-controlled paths. |
+| NL-T15 | With an authority, a node holds channels only with the peers the authority lists. Releasing the last binding between two nodes closes their channel; a peer that registers a new listen port is dialled there without losing its open channel. |
 
 ## 13. Owner end and device end
 

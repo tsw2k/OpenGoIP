@@ -1,7 +1,7 @@
 # opengoip-agent on a gateway site that takes its cross-site bindings from a node
-# authority (Node Link NL-27). The authority runs on 10.70.0.9 inside the same WireGuard
-# network; the SIM site of sim-site.conf.example uses the same two lines, `authority` and
-# `authority_interval`, and drops its [card] section.
+# authority (Node Link NL-27), and its peers with them. The authority runs on 10.70.0.9
+# inside the same WireGuard network; the SIM site of sim-site.conf.example uses the same
+# two lines, `authority` and `authority_interval`, and drops its [peer] and [card] sections.
 #
 # On the authority host, as the operator (the node ids are the `node` lines of the sites):
 #   python -m goipcontrol node-grant-key
@@ -20,15 +20,13 @@ epoch_file = /var/lib/opengoip-agent/epoch
 device_networks = 192.168.10.0/24
 transports = tcp:56012, tcp_rc4:56212
 
-# The authority knows the node by this source address, pinned at enrollment.
+# The authority knows the node by this source address, pinned at enrollment. It names the
+# node's peers: the nodes that share a live binding with it, each with its tunnel address
+# and, once it registered, its listen port. So there is no [peer] section here.
 tunnel_address = 10.70.0.1
 listen = 7400
 authority = 10.70.0.9:7401
 authority_interval = 30
-
-[peer]
-node = 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f
-address = 10.70.0.2
 
 [endpoint]
 generation = gw-1-line-1

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use opengoip_agent::authority::{parse_reply, Client, Error};
+use opengoip_agent::channel::Peer;
 use serde_json::json;
 
 const NODE: [u8; 16] = [0x11; 16];
@@ -179,4 +180,37 @@ fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
     let other = format!(r#"{{"route_id": 9, "generation": 5, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
     let _seen = serve_once(address, reply("200 OK", &other));
     assert_eq!(client(7421).renew(9, 4, 2), Err(Error::Invalid("grant".into())), "a grant of another generation");
+}
+
+#[test]
+fn peers_come_with_their_tunnel_address_and_listen_port() {
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7422);
+    let body = json!({"peers": [
+        {"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 7400},
+        {"node": "33333333-3333-3333-3333-333333333333", "address": "10.9.0.3", "port": null}]});
+    let seen = serve_once(address, reply("200 OK", &body.to_string()));
+    let peers = client(7422).peers().unwrap();
+    assert_eq!(
+        peers,
+        vec![
+            Peer { node: [0x22; 16], address: Ipv4Addr::new(10, 9, 0, 2), port: Some(7400) },
+            Peer { node: [0x33; 16], address: Ipv4Addr::new(10, 9, 0, 3), port: None },
+        ]
+    );
+    let (_, request) = seen.recv().unwrap();
+    assert!(request.starts_with("GET /node-link/v1/nodes/11111111-1111-1111-1111-111111111111/peers HTTP/1.1\r\n"));
+
+    for (port, broken) in [
+        (7423, r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0", "port": 1}]}"#),
+        (
+            7424,
+            r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 70000}]}"#,
+        ),
+        (7425, r#"{"peers": [{"address": "10.9.0.2", "port": null}]}"#),
+        (7426, r#"{"peers": {}}"#),
+    ] {
+        let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
+        let _seen = serve_once(address, reply("200 OK", broken));
+        assert!(matches!(client(port).peers(), Err(Error::Invalid(_))), "{broken}");
+    }
 }
