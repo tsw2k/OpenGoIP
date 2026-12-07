@@ -1,0 +1,31 @@
+# opengoip-agent on a SIM site behind NAT: a SIM bank connects here, and the agent is the
+# card device end of the gateway site's binding-remote. It dials the gateway site.
+
+node = 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f
+epoch_file = /var/lib/opengoip-agent/epoch
+
+device_networks = 192.168.20.0/24
+transports = tcp:56012, tcp_rc4:56212
+
+tunnel_address = 10.70.0.2
+
+[peer]
+node = 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181
+address = 10.70.0.1
+port = 7400
+
+[endpoint]
+generation = bank-2-slot-1
+device_id = bank-2
+ordinal = 1
+role = bank
+wire_id = 501
+transport = tcp_rc4
+password = change-me
+key = change-me-too
+
+[card]
+gateway_node = 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181
+bank_wire = 501
+grant = shared-grant-for-binding-remote
+ghsfvt_long = true

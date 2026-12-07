@@ -24,6 +24,8 @@ This revision holds the parts that must behave exactly like the Python reference
 | `sockets` (Linux) | asyncio streams in `remote_sim_listener.py` and `native_sim_relay.py` | Device socket as `Source`, `Sink` and `Port`: read deadlines, user-space write buffer flushed by the reading thread, wakeups from other threads, `TIOCOUTQ` acknowledgement, transport failures as close reasons (`tcp_peer_reset`, `tcp_transport_timeout`), reset on abort while data is unacknowledged (`expire_tcp_socket`), TCP keepalive 45/15/3 |
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
+| `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers, the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
+| `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | Until the authority client exists: the credential table and an in-memory store from `config`, the relay's authority answers, and the opener that opens configured bindings |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
@@ -42,7 +44,8 @@ credential table and the stores (`server::Authority`). `channel::ChannelListener
 the node to its peers: it accepts channels on the node's tunnel address when the node is
 public and dials every public peer, and the relay sends through `channel::Mesh`. The
 agent relies on WireGuard for peer authentication and encryption; it holds no key
-material. The authority client and a `main` are not part of this revision.
+material. The `opengoip-agent` binary (`src/main.rs`) runs all of this from a
+configuration file. The authority client is not part of this revision.
 
 ## Conformance
 
@@ -101,11 +104,59 @@ the gateway node and the bank slots on the SIM node: every device must receive t
 the Python reference wrote to it with a local bank. It also checks that a lost channel ends
 the route on both nodes. `tests/epoch.rs` checks the persisted epoch.
 
+`tests/agent_process.rs` (Linux) runs the binary itself. A gateway site and a SIM site run
+as two agent processes that take everything from their configuration files. Each
+real-time stack scenario with one route open plays across them: the gateway agent opens
+the route by itself, and every device must receive the bytes the Python reference wrote
+to it with a local bank. The test also covers `--check`, the epoch and the stop on
+SIGTERM, and a restarted gateway that opens the route again with a higher generation.
+`tests/agent_config.rs` and `tests/agent_local.rs` check the configuration file and the
+authority's part played from it.
+
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.
 
 `tests/test_agent_vectors.py` in the Python suite fails when the reference changes and the
 vectors were not regenerated. A change to either implementation needs both suites to pass.
+
+## Running the agent
+
+```bash
+opengoip-agent --config /etc/opengoip-agent/agent.conf --check
+opengoip-agent --config /etc/opengoip-agent/agent.conf
+```
+
+The agent reads its configuration, commits the next node epoch to `epoch_file` (NL-19),
+binds the device sockets and, with peers or a `listen` port, the Node Link channels, and
+serves until SIGTERM or SIGINT. Until the authority client exists, the configuration file
+plays the authority's part:
+
+- the credential table (`[endpoint]`);
+- the peers and their tunnel addresses (`[peer]`);
+- the bindings that this node opens (`[binding]`);
+- the card legs that it accepts for its bank slots (`[card]`).
+
+`src/config.rs` documents every key. `deploy/gateway.conf.example` and
+`deploy/sim-site.conf.example` describe a gateway site and a NAT SIM site joined by
+WireGuard. `deploy/opengoip-agent.service` runs the agent under systemd with a dynamic
+user, and passes it the root-only configuration as a credential.
+
+The agent opens a binding when its line is registered and, for a remote bank slot, the
+channel to the SIM node is up. It tries again while the line has no route. A remote
+binding's generation is `epoch << 16 | n` for its n-th `OPEN` in this process, so every
+`OPEN` after a restart has a higher generation than any before it (NL-19, NL-20). The
+pause between `OPEN`s of a leg that does not come up doubles up to 60 seconds. Until the
+authority signs grants (NL-17), a grant is a text that the gateway site's `[binding]` and
+the SIM site's `[card]` share.
+
+Records go to standard error, one line each (`event key=value ...`), for the journal:
+
+- device observations, rejections (at most 20 a minute), and session and leg closes;
+- relay events, route opens and closes;
+- channels that come up or go down.
+
+Exit status: 0 after a signal or a good `--check`, 1 when the agent cannot start (for
+example an unreadable epoch file), 2 for a bad command line or configuration.
 
 ## Release build
 
@@ -113,5 +164,4 @@ vectors were not regenerated. A change to either implementation needs both suite
 cargo build --release --target aarch64-unknown-linux-musl
 ```
 
-The release profile optimizes for size and builds one static binary once the agent has a
-`main`.
+The release profile optimizes for size and builds one static binary, `opengoip-agent`.

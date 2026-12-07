@@ -1,0 +1,28 @@
+[Unit]
+Description=OpenGoIP site agent
+Documentation=https://github.com/lparakhin/OpenGoIP/blob/main/agent/README.md
+# Node Link runs inside the WireGuard tunnel; start after it.
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+# The configuration holds device passwords: keep it root-only (0600) and hand it to the
+# dynamic service user as a credential.
+LoadCredential=agent.conf:/etc/opengoip-agent/agent.conf
+ExecStartPre=/usr/local/bin/opengoip-agent --config ${CREDENTIALS_DIRECTORY}/agent.conf --check
+ExecStart=/usr/local/bin/opengoip-agent --config ${CREDENTIALS_DIRECTORY}/agent.conf
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+# Holds the epoch file (epoch_file = /var/lib/opengoip-agent/epoch).
+StateDirectory=opengoip-agent
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+# The standard device ports are above 1024; no capabilities are needed.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -212,3 +212,5 @@ Stage 23 added the agent's device sockets and TCP accept loop on Linux, checked 
 Stage 24 added the agent's UDP registration path, checked against the Python listener and over loopback UDP. The channel, the authority client and the agent's `main` are still pending, and no hardware or WAN test is claimed.
 
 Stage 25 added the agent's Node Link channel as plain TCP inside WireGuard and the persisted node epoch, checked over loopback TCP between two agents. Transit forwarding, route-level `PING` for admission, the authority client and the agent's `main` are still pending, and no WireGuard, hardware or WAN test is claimed.
+
+Stage 26 added the `opengoip-agent` binary with a configuration file in place of the authority, checked with two agent processes over loopback. The authority client (stage 27, HTTP inside the WireGuard tunnel), grant signatures, transit forwarding and route-level `PING` are still pending, and no WireGuard, hardware or WAN test is claimed.
