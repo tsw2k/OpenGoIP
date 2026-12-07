@@ -1,14 +1,18 @@
-"""Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-17, NL-18, NL-27).
+"""Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-12, NL-17, NL-18, NL-27).
 
-The authority enrolls nodes with the tunnel address they call from, keeps the
+The authority enrolls nodes with the tunnel address they call from and, optionally,
+their WireGuard public key and underlay endpoint, keeps the
 Ed25519 grant keys and the ledger of cross-site bindings, and serves the node
 control plane as plain HTTP on its WireGuard tunnel address. A caller is
 identified by its source address; nothing in the request can claim another node.
 """
 
+import base64
+import binascii
 from datetime import datetime, timezone
-from ipaddress import IPv4Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 import json
+import os
 from os import urandom
 import re
 import time
@@ -37,6 +41,10 @@ RTT_CEILING_MS = 2000
 MAX_BODY = 4096
 MAX_U32 = 0xFFFFFFFF
 NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
+LABEL = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
+# The keepalive toward a peer with an endpoint, below common NAT timeouts (as the agent).
+KEEPALIVE_SECONDS = 25
+PEERS_HEADER = '# WireGuard peers of the enrolled nodes, written by the OpenGoIP authority.\n'
 WRAP_CONTEXT = b'OpenGoIP Node Link grant key\x00'
 NIL = UUID(int=0)
 
@@ -82,19 +90,93 @@ def tunnel_ipv4(value):
     return address
 
 
+def wireguard_key(value):
+    """A WireGuard public key as `wg` prints it: 32 bytes in canonical padded base64."""
+    try:
+        key = base64.b64decode(str(value), validate=True)
+    except (binascii.Error, ValueError):
+        key = b''
+    if len(key) != 32 or base64.b64encode(key).decode() != value:
+        raise AuthorityError(400, 'Expected a WireGuard public key: 32 bytes in base64')
+    return key
+
+
+def valid_endpoint(value):
+    """`host:port` as the agent takes it: an IPv4 address or a DNS name, or an IPv6 address
+    in brackets, and a port from 1 to 65535 without a leading zero."""
+    if not isinstance(value, str) or ':' not in value:
+        return False
+    host, port = value.rsplit(':', 1)
+    if not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535:
+        return False
+    if host.startswith('[') and host.endswith(']'):
+        try:
+            return isinstance(ip_address(host[1:-1]), IPv6Address) and '%' not in host
+        except ValueError:
+            return False
+    if re.fullmatch(r'[0-9.]+', host):
+        try:
+            return isinstance(ip_address(host), IPv4Address)
+        except ValueError:
+            return False
+    return len(host) <= 253 and all(LABEL.fullmatch(label) for label in host.split('.'))
+
+
 # Operator side: enrollment, keys and the binding ledger.
 
-def enroll(db, node, tunnel_address):
-    """Enroll `node`, or move it to a new tunnel address."""
+def enroll(db, node, tunnel_address, *, wg_public_key=None, wg_endpoint=None):
+    """Enroll `node`, or enroll it again: with a new tunnel address, WireGuard key or endpoint.
+    Each enrollment states the whole identity, so one without a key leaves the node without
+    WireGuard peers. A WireGuard key names one node; an endpoint needs a key (NL-12)."""
     node, address = node_uuid(node), tunnel_ipv4(tunnel_address)
+    key = None if wg_public_key is None else wireguard_key(wg_public_key)
+    if wg_endpoint is not None and (key is None or not valid_endpoint(wg_endpoint)):
+        raise AuthorityError(400, 'A WireGuard endpoint is host:port and needs a WireGuard key')
     with db.write_transaction():
         owner = db.execute('SELECT node_id FROM node_link_nodes WHERE tunnel_address = ?', (str(address),)).fetchone()
         if owner and owner['node_id'] != node:
             raise AuthorityError(409, f'Tunnel address {address} belongs to node {owner["node_id"]}')
-        db.execute('INSERT INTO node_link_nodes(node_id, tunnel_address) VALUES (?, ?) '
-                   'ON CONFLICT (node_id) DO UPDATE SET tunnel_address = EXCLUDED.tunnel_address',
-                   (node, str(address)))
+        if key is not None:
+            owner = db.execute('SELECT node_id FROM node_link_nodes WHERE wg_public_key = ?', (key,)).fetchone()
+            if owner and owner['node_id'] != node:
+                raise AuthorityError(409, f'The WireGuard key belongs to node {owner["node_id"]}')
+        db.execute('INSERT INTO node_link_nodes(node_id, tunnel_address, wg_public_key, wg_endpoint) '
+                   'VALUES (?, ?, ?, ?) ON CONFLICT (node_id) DO UPDATE SET '
+                   'tunnel_address = EXCLUDED.tunnel_address, wg_public_key = EXCLUDED.wg_public_key, '
+                   'wg_endpoint = EXCLUDED.wg_endpoint',
+                   (node, str(address), key, wg_endpoint))
     return node
+
+
+def encoded_key(value):
+    return None if value is None else base64.b64encode(bytes(value)).decode()
+
+
+def wireguard_peers(db):
+    """The `[Peer]` sections of every enrolled node with a WireGuard key, in the agent's
+    format, for the authority host's interface: it holds a peer for each node. The root
+    helper (`opengoip-agent --wireguard-apply`) applies the text there too."""
+    rows = db.execute('SELECT node_id, host(tunnel_address) AS address, wg_public_key, wg_endpoint '
+                      'FROM node_link_nodes WHERE wg_public_key IS NOT NULL ORDER BY tunnel_address').fetchall()
+    text = PEERS_HEADER
+    for item in rows:
+        text += (f'\n[Peer]\n# node {item["node_id"]}\nPublicKey = {encoded_key(item["wg_public_key"])}\n'
+                 f'AllowedIPs = {item["address"]}/32\n')
+        if item['wg_endpoint'] is not None:
+            text += f'Endpoint = {item["wg_endpoint"]}\n'
+    return text, len(rows)
+
+
+def write_peers(path, text):
+    """Replace `path` in one step, as the agent does: a reader sees the old file or the new."""
+    directory, name = os.path.split(os.path.abspath(path))
+    partial = os.path.join(directory, f'.{name}.partial')
+    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(descriptor, 'w') as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(partial, path)
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
@@ -286,12 +368,13 @@ def bindings(db, node, address):
 def peers(db, node, address):
     """The nodes that `node` must hold channels to for its live bindings: the other end of a
     direct binding, the transit node of a binding through a transit node, and both ends of a
-    binding that `node` carries as transit node. Each with its tunnel address and, once it
-    registered as `public`, its listen port."""
+    binding that `node` carries as transit node. Each with its tunnel address, once it
+    registered as `public` its listen port, and its WireGuard key and endpoint (NL-12)."""
     row = caller(db, node, address)
     me = row['node_id']
     rows = db.execute(
-        'SELECT node_id, host(tunnel_address) AS address, listen_port FROM node_link_nodes WHERE node_id <> ? '
+        'SELECT node_id, host(tunnel_address) AS address, listen_port, wg_public_key, wg_endpoint '
+        'FROM node_link_nodes WHERE node_id <> ? '
         'AND node_id IN (SELECT COALESCE(transit_node, sim_node) FROM node_link_bindings '
         'WHERE gateway_node = ? AND released_at IS NULL '
         'UNION SELECT COALESCE(transit_node, gateway_node) FROM node_link_bindings '
@@ -299,7 +382,8 @@ def peers(db, node, address):
         'UNION SELECT gateway_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL '
         'UNION SELECT sim_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL) '
         'ORDER BY node_id', (me, me, me, me, me)).fetchall()
-    return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port']}
+    return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port'],
+                       'wg_public_key': encoded_key(item['wg_public_key']), 'wg_endpoint': item['wg_endpoint']}
                       for item in rows]}
 
 

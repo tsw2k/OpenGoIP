@@ -165,6 +165,10 @@ fn an_authority_holds_the_cross_site_bindings() {
     assert_eq!((authority.source, authority.interval), (Ipv4Addr::new(10, 9, 0, 1), 30.0));
     let faster = parse(&with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\nauthority_interval = 5\n"));
     assert_eq!(faster.unwrap().authority.unwrap().interval, 5.0);
+    assert_eq!(authority.wireguard_peers, None);
+    let wireguard = with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\nwireguard_peers = /run/a/wg.conf\n");
+    let wireguard = parse(&wireguard).unwrap().authority.unwrap().wireguard_peers;
+    assert_eq!(wireguard, Some(std::path::PathBuf::from("/run/a/wg.conf")));
     // Local bindings stay in the file.
     let local = with("tunnel_address = 10.9.0.1\nauthority = 10.9.0.254:7401\n")
         + "[binding]\nid = b\nline_wire = 101\nbank_wire = 201\n";
@@ -181,6 +185,12 @@ fn an_authority_holds_the_cross_site_bindings() {
         (with("tunnel_address = 10.9.0.1\nauthority_interval = 5\n"), "line 4: `authority_interval` needs `authority`"),
         (authority.replace("7401\n", "7401\nauthority_interval = 0.5\n"), "line 5: `authority_interval` needs"),
         (authority.replace("7401\n", "7401\nauthority_interval = soon\n"), "line 5: `authority_interval` is not valid"),
+        (
+            with("tunnel_address = 10.9.0.1\nwireguard_peers = /run/a/wg.conf\n"),
+            "line 4: `wireguard_peers` needs `authority`",
+        ),
+        (authority.replace("7401\n", "7401\nwireguard_peers = wg.conf\n"), "line 5: `wireguard_peers` needs"),
+        (authority.replace("7401\n", "7401\nwireguard_peers = /\n"), "line 5: `wireguard_peers` needs"),
         (
             authority.clone()
                 + &format!(

@@ -61,6 +61,11 @@ def main():
     enroll = commands.add_parser('node-enroll', help='Enroll a Node Link node with its tunnel address')
     enroll.add_argument('node')
     enroll.add_argument('tunnel_address')
+    enroll.add_argument('--wg-public-key', help="The node's WireGuard public key, as `wg pubkey` prints it")
+    enroll.add_argument('--wg-endpoint', help="The node's underlay host:port, for a node that others reach directly")
+    wg_peers = commands.add_parser('node-wg-peers',
+                                   help="Write the authority host's WireGuard peers: one per enrolled node with a key")
+    wg_peers.add_argument('--output', help='The file to replace; standard output without it')
     binding = commands.add_parser('node-binding-add', help='Create a cross-site binding; prints its route id')
     binding.add_argument('name')
     binding.add_argument('--gateway-node', required=True)
@@ -165,7 +170,18 @@ def main():
             with Connection(settings) as db:
                 require_current_schema(db)
                 if args.command == 'node-enroll':
-                    print(authority.enroll(db, args.node, args.tunnel_address))
+                    print(authority.enroll(db, args.node, args.tunnel_address, wg_public_key=args.wg_public_key,
+                                           wg_endpoint=args.wg_endpoint))
+                elif args.command == 'node-wg-peers':
+                    text, count = authority.wireguard_peers(db)
+                    if args.output is None:
+                        print(text, end='')
+                    else:
+                        try:
+                            authority.write_peers(args.output, text)
+                        except OSError as error:
+                            raise ValueError(f'{args.output}: {error.strerror}') from None
+                        print(f'{count} WireGuard peers written to {args.output}.')
                 elif args.command == 'node-binding-add':
                     print(authority.add_binding(db, name=args.name, gateway_node=args.gateway_node,
                                                 gateway_wire_id=args.line_wire, sim_node=args.sim_node,

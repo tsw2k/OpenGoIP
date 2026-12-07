@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply the WireGuard peers that opengoip-agent writes
+Documentation=https://github.com/lparakhin/OpenGoIP/blob/main/agent/README.md
+
+[Path]
+PathChanged=/run/opengoip-agent/wg-peers.conf
+Unit=opengoip-wg-peers.service
+
+[Install]
+WantedBy=multi-user.target

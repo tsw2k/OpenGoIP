@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenGoIP WireGuard peers from the node authority
+Documentation=https://github.com/lparakhin/OpenGoIP/blob/main/agent/README.md
+# Sets the running wg0 to /etc/wireguard/wg0.conf, without its wg-quick keys, and the
+# peers the agent wrote, after checking them: only [Peer] sections, each one /32 of the
+# tunnel network, no key or address of the base. Runs when the file changes and when
+# wg-quick@wg0 starts.
+After=wg-quick@wg0.service
+Requisite=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opengoip-agent --wireguard-apply --interface wg0 --network 10.70.0.0/16
+# Holds the merged configuration with the private key (mode 0600).
+RuntimeDirectory=opengoip-wireguard
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=wg-quick@wg0.service

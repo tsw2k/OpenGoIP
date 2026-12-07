@@ -1,15 +1,21 @@
 """Node Link authority: ledger, grant keys and the control plane over real HTTP (NL-17, NL-18, NL-27)."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import http.client
 import json
+import os
 import socket
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import psycopg
 import uvicorn
 
 from goipcontrol import node_authority as authority
@@ -164,12 +170,12 @@ class NodeAuthorityTests(PostgresCase):
             self.assertEqual(status, 200, value)
             return value['peers']
 
-        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': None}],
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': None, 'wg_public_key': None, 'wg_endpoint': None}],
                          'not registered yet, so not dialled')
         self.call('POST', f'/nodes/{SIM}/register', {'epoch': 1, 'listen_port': 7402, 'features': 0}, node=SIM)
-        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': 7402}])
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': 7402, 'wg_public_key': None, 'wg_endpoint': None}])
         self.register()
-        self.assertEqual(peers(SIM), [{'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': 7400}])
+        self.assertEqual(peers(SIM), [{'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': 7400, 'wg_public_key': None, 'wg_endpoint': None}])
         self.assertEqual(peers(OTHER), [], 'no binding, no peer')
         with Connection(self.settings) as db:
             authority.add_binding(db, name='other-remote', gateway_node=OTHER, gateway_wire_id=402, sim_node=SIM,
@@ -183,6 +189,74 @@ class NodeAuthorityTests(PostgresCase):
         with Connection(self.settings) as db:
             authority.release_binding(db, self.route)
         self.assertEqual(peers(GATEWAY), [], 'released')
+
+    def test_wireguard_keys_and_endpoints_at_enrollment(self):
+        gateway_key, sim_key = base64.b64encode(bytes([0x61]) * 32).decode(), base64.b64encode(bytes([0x62]) * 32).decode()
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, ADDRESSES[GATEWAY], wg_public_key=gateway_key,
+                             wg_endpoint='gateway.example.net:51820')
+            authority.enroll(db, SIM, ADDRESSES[SIM], wg_public_key=sim_key)
+        status, value = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
+        self.assertEqual((status, value['peers']), (200, [{
+            'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': None, 'wg_public_key': gateway_key,
+            'wg_endpoint': 'gateway.example.net:51820'}]))
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/peers', node=GATEWAY)
+        self.assertEqual((value['peers'][0]['wg_public_key'], value['peers'][0]['wg_endpoint']), (sim_key, None))
+
+        # The authority host's peers: every enrolled node with a key, in address order.
+        with Connection(self.settings) as db:
+            text, count = authority.wireguard_peers(db)
+        self.assertEqual(count, 2)
+        self.assertEqual(text, authority.PEERS_HEADER
+                         + f'\n[Peer]\n# node {GATEWAY}\nPublicKey = {gateway_key}\nAllowedIPs = 127.7.0.2/32\n'
+                           'Endpoint = gateway.example.net:51820\n'
+                         + f'\n[Peer]\n# node {SIM}\nPublicKey = {sim_key}\nAllowedIPs = 127.7.0.3/32\n')
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, 'wg-peers.conf')
+            env = {**os.environ, 'GOIP_DATABASE_URL': self.settings.database_url.get_secret_value()}
+            result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-wg-peers', '--output', output],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual((result.returncode, result.stdout), (0, f'2 WireGuard peers written to {output}.\n'))
+            with open(output) as file:
+                self.assertEqual(file.read(), text)
+            self.assertEqual(os.listdir(directory), ['wg-peers.conf'])
+            missing = os.path.join(directory, 'absent', 'wg-peers.conf')
+            result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-wg-peers', '--output', missing],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('No such file or directory', result.stderr)
+            result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-enroll', str(OTHER),
+                                     ADDRESSES[OTHER], '--wg-public-key', gateway_key], env=env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual((result.returncode, result.stderr.strip()),
+                             (1, f'The WireGuard key belongs to node {GATEWAY}'))
+
+        with Connection(self.settings) as db:
+            for key, endpoint in ((sim_key, None), ('AQID', None), (gateway_key[:-2] + 'F=', None),
+                                  ('not base64!', None), (None, 'other.example.net:51820'),
+                                  (base64.b64encode(bytes(32)).decode(), 'other.example.net'),
+                                  (base64.b64encode(bytes(32)).decode(), 'other.example.net:51820\nAllowedIPs = 0/0'),
+                                  (base64.b64encode(bytes(32)).decode(), '[127.0.0.1]:51820'),
+                                  (base64.b64encode(bytes(32)).decode(), '999.1.1.1:51820'),
+                                  (base64.b64encode(bytes(32)).decode(), 'a:051820'),
+                                  (base64.b64encode(bytes(32)).decode(), 'a:01820'),
+                                  (base64.b64encode(bytes(32)).decode(), 'a:0')):
+                with self.assertRaises(authority.AuthorityError, msg=(key, endpoint)) as caught:
+                    authority.enroll(db, OTHER, ADDRESSES[OTHER], wg_public_key=key, wg_endpoint=endpoint)
+                self.assertEqual(caught.exception.status, 409 if key == sim_key else 400, (key, endpoint))
+            # IPv6 endpoints in brackets.
+            authority.enroll(db, OTHER, ADDRESSES[OTHER], wg_public_key=base64.b64encode(bytes(32)).decode(),
+                             wg_endpoint='[2001:db8::1]:51820')
+            # Enrolled again without a key: the node has no WireGuard peers any more.
+            authority.enroll(db, GATEWAY, ADDRESSES[GATEWAY])
+            self.assertEqual(authority.wireguard_peers(db)[1], 2)
+            # The database holds the same rules.
+            for column, value in (('wg_public_key', b'short'), ('wg_endpoint', 'no port')):
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    with db.write_transaction():
+                        db.execute(f'UPDATE node_link_nodes SET {column} = ? WHERE node_id = ?', (value, SIM))
+        status, value = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
+        self.assertEqual((value['peers'][0]['wg_public_key'], value['peers'][0]['wg_endpoint']), (None, None))
 
     def test_a_binding_through_a_transit_node(self):
         transit = OTHER

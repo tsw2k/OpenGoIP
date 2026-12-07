@@ -394,6 +394,11 @@ fn a_path_slower_than_the_binding_limit_degrades_the_route() {
 }
 
 #[test]
+fn the_hold_is_one_channel_ping_interval() {
+    assert_eq!(PATH_HOLD_SECONDS, opengoip_agent::channel::PING_INTERVAL_SECONDS);
+}
+
+#[test]
 fn the_ceiling_bounds_every_limit() {
     assert_eq!(path_limit(None), PATH_RTT_CEILING_SECONDS);
     assert_eq!(path_limit(Some(150)), 0.150);

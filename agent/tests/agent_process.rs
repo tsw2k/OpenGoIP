@@ -511,6 +511,8 @@ struct AuthorityState {
     rtt_limit: Option<u32>,
     /// A port to name in the peers in place of the one a node registered: a proxy's.
     port_override: HashMap<Ipv4Addr, u16>,
+    /// Each node's WireGuard public key and endpoint, as enrolled (NL-27).
+    wireguard: HashMap<Ipv4Addr, (String, Option<String>)>,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -566,6 +568,7 @@ impl TestAuthority {
             transit: None,
             rtt_limit: None,
             port_override: HashMap::new(),
+            wireguard: HashMap::new(),
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -672,7 +675,9 @@ impl TestAuthority {
                     .map(|(address, (other, _))| {
                         let registered = state.ports.get(address).copied().flatten();
                         let port = registered.map(|port| state.port_override.get(address).copied().unwrap_or(port));
-                        json!({"node": other, "address": address.to_string(), "port": port})
+                        let (key, endpoint) = state.wireguard.get(address).cloned().unzip();
+                        json!({"node": other, "address": address.to_string(), "port": port,
+                               "wg_public_key": key, "wg_endpoint": endpoint.flatten()})
                     })
                     .collect();
                 (200, json!({"peers": peers}))
@@ -1242,4 +1247,116 @@ fn a_route_whose_path_slows_down_is_degraded_and_admitted_again() {
         assert_eq!(code, 0, "{lines:#?}");
     }
     drop((line, bank));
+}
+
+#[test]
+fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_them() {
+    use opengoip_agent::wireguard::base64_encode;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (document, _) = rc4_scenario();
+    let dir = directory("authority_wireguard");
+    let (gateway_ip, sim_ip) = (Ipv4Addr::new(127, 6, 249, 1), Ipv4Addr::new(127, 6, 249, 2));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(Ipv4Addr::new(127, 6, 249, 9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM)],
+        49,
+    );
+    let (gateway_key, sim_key) = (base64_encode(&[0x61; 32]), base64_encode(&[0x62; 32]));
+    // The gateway is enrolled with a key and the endpoint others dial; the SIM site not yet.
+    let endpoint = "198.51.100.1:51820".to_string();
+    authority.state.lock().unwrap().wireguard.insert(gateway_ip, (gateway_key.clone(), Some(endpoint.clone())));
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 249, authority.address);
+    let with_file = |config: String, name: &str| {
+        let line = format!("authority_interval = 1\nwireguard_peers = {}\n", dir.join(name).display());
+        config.replacen("authority_interval = 1\n", &line, 1)
+    };
+    let gateway = Agent::start(&dir, "gateway", &with_file(gateway_config, "gateway-wg.conf"));
+    let sim = Agent::start(&dir, "sim", &with_file(sim_config, "sim-wg.conf"));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+    // The SIM site has no key yet: the gateway leaves it out and writes no peer.
+    gateway.wait_for("wireguard_peers path=", 5.0);
+    gateway.wait_for(&format!("wireguard_peer_left_out peer={SIM} reason=no_key"), 5.0);
+    assert!(!read("gateway-wg.conf").contains("[Peer]"));
+    // The SIM site is NAT: it keeps the gateway's endpoint alive.
+    sim.wait_for("wireguard_peers path=", 5.0);
+    sim.wait_for_count("wireguard_peers", 1, 5.0);
+    let sim_file = read("sim-wg.conf");
+    assert!(
+        sim_file.contains(&format!(
+            "[Peer]\n# node {GATEWAY}\nPublicKey = {gateway_key}\nAllowedIPs = {gateway_ip}/32\n\
+             Endpoint = {endpoint}\nPersistentKeepalive = 25\n"
+        )),
+        "{sim_file}"
+    );
+
+    // Enrolled with a key: the gateway adds the SIM site, without an endpoint to dial.
+    authority.state.lock().unwrap().wireguard.insert(sim_ip, (sim_key.clone(), None));
+    gateway.wait_for_count("wireguard_peers path=", 2, 5.0);
+    assert!(gateway.lines_with("wireguard_peers").last().unwrap().ends_with("peers=1"));
+    let gateway_file = read("gateway-wg.conf");
+    assert!(gateway_file.ends_with(&format!("[Peer]\n# node {SIM}\nPublicKey = {sim_key}\nAllowedIPs = {sim_ip}/32\n")));
+    // The same list again and again: the file is written once per change.
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(gateway.lines_with("wireguard_peers path=").len(), 2);
+    assert_eq!(sim.lines_with("wireguard_peers path=").len(), 1);
+
+    // Root applies the SIM site's file to an interface whose base has the authority's peer.
+    let base = format!(
+        "[Interface]\nAddress = {sim_ip}/32\nPrivateKey = {}\nTable = off\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 127.6.249.9/32\nEndpoint = 192.0.2.9:51820\n",
+        base64_encode(&[0x63; 32]),
+        base64_encode(&[0x64; 32])
+    );
+    std::fs::write(dir.join("base.conf"), base).unwrap();
+    let wg = dir.join("wg");
+    let script = format!("#!/bin/sh\necho \"$@\" > {0}/wg-args\ncp \"$3\" {0}/wg-seen\n", dir.display());
+    std::fs::write(&wg, script).unwrap();
+    std::fs::set_permissions(&wg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let apply = |peers: &str| {
+        let output = Command::new(AGENT)
+            .args(["--wireguard-apply", "--interface", "wg-ogip", "--network", "127.6.0.0/16"])
+            .arg("--base")
+            .arg(dir.join("base.conf"))
+            .arg("--peers")
+            .arg(dir.join(peers))
+            .arg("--merged")
+            .arg(dir.join("merged.conf"))
+            .arg("--wg")
+            .arg(&wg)
+            .output()
+            .unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, log) = apply("sim-wg.conf");
+    assert_eq!((code, log.starts_with("wireguard_applied interface=wg-ogip peers=1")), (0, true), "{log}");
+    assert_eq!(read("wg-args").trim(), format!("syncconf wg-ogip {}", dir.join("merged.conf").display()));
+    let merged = read("wg-seen");
+    assert!(merged.contains("AllowedIPs = 127.6.249.9/32") && !merged.contains("Address"), "{merged}");
+    assert!(merged.contains(&format!("PublicKey = {gateway_key}\nAllowedIPs = {gateway_ip}/32\n")), "{merged}");
+    // A file that names the authority's address is refused, and wg is not run.
+    std::fs::remove_file(dir.join("wg-args")).unwrap();
+    std::fs::write(dir.join("forged.conf"), sim_file.replace(&format!("{gateway_ip}/32"), "127.6.249.9/32")).unwrap();
+    let (code, log) = apply("forged.conf");
+    assert_eq!((code, log.starts_with("wireguard_refused interface=wg-ogip")), (1, true), "{log}");
+    assert!(!dir.join("wg-args").exists());
+    let (code, log) = apply("absent.conf");
+    assert_eq!(
+        (code, log.starts_with("wireguard_unchanged interface=wg-ogip reason=no_peers_file")),
+        (0, true),
+        "{log}"
+    );
+    let usage = Command::new(AGENT).args(["--wireguard-apply", "--interface", "wg0"]).output().unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+
+    // Released: no peer is listed, and both files lose their peers.
+    authority.state.lock().unwrap().released = true;
+    gateway.wait_for_count("wireguard_peers path=", 3, 5.0);
+    sim.wait_for_count("wireguard_peers path=", 2, 5.0);
+    assert!(!read("gateway-wg.conf").contains("[Peer]") && !read("sim-wg.conf").contains("[Peer]"));
+    for agent in [gateway, sim] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
 }

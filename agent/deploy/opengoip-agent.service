@@ -16,6 +16,10 @@ RestartSec=5
 DynamicUser=yes
 # Holds the epoch file (epoch_file = /var/lib/opengoip-agent/epoch).
 StateDirectory=opengoip-agent
+# Holds the WireGuard peers file (wireguard_peers = /run/opengoip-agent/wg-peers.conf),
+# kept over a restart so the interface keeps its peers.
+RuntimeDirectory=opengoip-agent
+RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.7 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.8 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -9,6 +9,8 @@ Changes from 0.2: the route grant format and its Ed25519 signature over the whol
 Changes from 0.3: when the gateway node renews a grant, how the SIM node checks the grant in force and a renewed one, which exchange may finish after expiry and for how long (NL-22); keys stay published for one grant lifetime after their window, and a revoked key closes live routes at the next check (NL-18).
 
 Changes from 0.5: transit forwarding in detail: how the transit node is named, which `OPEN` it takes, what it forwards and refuses, and how it closes a route when it loses one side (NL-10, NL-25); each end's peers with a transit node (NL-08); the `transit_node` of a binding and an `OPEN` through a transit node that is not public (NL-27).
+
+Changes from 0.7: WireGuard peers from enrollment: each node's WireGuard peer for another node allows exactly that node's tunnel address, the operator enrolls a node's public key and underlay endpoint at the authority, and the peer list carries both (NL-12, NL-27).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -55,6 +57,12 @@ NL-11. Direct NAT traversal (for example WireGuard endpoint discovery between tw
 ## 4. Channel and envelope
 
 NL-12. All Node Link traffic runs inside one mutually-authenticated, confidential, order-preserving channel per node pair: either mutual-TLS TCP, or plain TCP inside a WireGuard tunnel. Peer authenticity and confidentiality are per hop and are provided by the channel; the envelope adds no second encryption layer. Channels run over operator-controlled network paths and are openly identifiable; the protocol contains no obfuscation or DPI-evasion (`NODE-20`).
+
+With WireGuard, a node's identity on a channel and at the authority is its tunnel address, so the WireGuard peer that may send from that address must be that node's key and nothing wider:
+- Each node's WireGuard peer for another node has that node's public key and exactly that node's tunnel address as its allowed IPs (`/32`), with the node's underlay endpoint when it has one. A node behind NAT keeps each peer with an endpoint alive with a persistent keepalive below common NAT timeouts.
+- A node's WireGuard peers are its Node Link peers (NL-08), from the authority's peer list (NL-27), and the authority's own peer. The authority's host has a peer for every enrolled node with a key.
+- The node's interface, its private key and the authority's peer are the operator's base configuration; the peers from the list never replace them. A peer list entry without a key gives no WireGuard peer, and one at the node's own or the authority's tunnel address is not applied.
+- The process that applies the peers checks them again before the interface takes them: only peer sections, one `/32` inside the tunnel network each, no key or address twice or already in the base, and a bounded number of peers. A process that speaks Node Link therefore needs no WireGuard key and cannot widen what a peer may send.
 
 Every message is one length-delimited envelope:
 
@@ -195,12 +203,12 @@ Version 1 operations, under the prefix `/node-link/v1`:
 | `GET /nodes/{node}/bindings` | the gateway node | `bindings`: the node's unreleased cross-site bindings with `route_id`, `name`, the route descriptor fields (`gateway_line`, `gateway_wire_id`, `sim_node`, `sim_source`, `sim_wire_id`, `source_kind`, `transit_node`, null for a direct binding), the profile flags `ghsfvt_long` and `require_bank_atr`, and `rtt_limit_ms`, null for the ceiling (NL-23). |
 | `POST /bindings/{route}/open` | the route's gateway node | Body `epoch`, which must be the registered one. Raises the route's `generation` by one, durably, and returns `route_id`, `generation`, `not_after` and the signed `grant`. Refused with 409, using no generation, when the binding's transit node has not registered with a listen port. |
 | `POST /bindings/{route}/grant` | the route's gateway node | Body `epoch` and `generation`, which must be the current one. Returns a renewed grant for the same generation (NL-22). |
-| `GET /nodes/{node}/peers` | the node | `peers`: each other node that shares an unreleased binding with the caller, as gateway or SIM node, or the binding's transit node in place of the other end, and both ends of each binding the caller carries as transit node; with `node`, its tunnel `address` and its registered listen `port` (null for a NAT node or one that has not registered yet) (NL-08). |
+| `GET /nodes/{node}/peers` | the node | `peers`: each other node that shares an unreleased binding with the caller, as gateway or SIM node, or the binding's transit node in place of the other end, and both ends of each binding the caller carries as transit node; with `node`, its tunnel `address`, its registered listen `port` (null for a NAT node or one that has not registered yet) (NL-08), and its WireGuard `wg_public_key` (base64, as `wg` prints it) and underlay `wg_endpoint` (`host:port`), each null when the operator enrolled none; an endpoint comes only with a key (NL-12). |
 | `PUT /catalogue/{node}/...` | the node | Inventory projection keyed by `(node_id, local_uuid)`. Not in version 1. |
 | `GET /policy/...` | any node | Roaming, activity and scope policy. Not in version 1. |
 | `POST /observations`, `POST /events` | any node | Network observations and events with provenance. Not in version 1. |
 
-The operator enrolls nodes, creates and releases bindings, names the transit node of a binding between two NAT nodes, and adds grant keys through the authority's administration commands, not over the node control plane. Creating a binding assigns its `route_id`; releasing it raises its generation, so no grant issued before the release can open it again.
+The operator enrolls nodes with their tunnel address and, for WireGuard, their public key and, for a node that others reach directly, its underlay endpoint; a key names one node, and enrolling a node again states its whole identity. The operator also creates and releases bindings, names the transit node of a binding between two NAT nodes, and adds grant keys through the authority's administration commands, not over the node control plane. Creating a binding assigns its `route_id`; releasing it raises its generation, so no grant issued before the release can open it again.
 
 Authority-initiated actions (revoke, rebind) reach a node as Node Link `CLOSE` on the channel that node already holds; the authority never needs to dial a NAT node. Projected observations keep `source_adapter`, source node, epoch, generation and `received_at`; a projection never overwrites a confirmed value with an empty keepalive and never rolls back state on out-of-order arrival (NODE-17, `ROAM-T11`).
 

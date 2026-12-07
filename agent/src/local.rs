@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::admission::{Endpoint, Registry, Store};
-use crate::authority::{Client, Error as AuthorityError, RemoteBinding};
-use crate::channel::{Mesh, Peer};
+use crate::authority::{Client, Error as AuthorityError, Listed, RemoteBinding};
+use crate::channel::Mesh;
 use crate::config::{format_uuid, CardRule, Config};
 use crate::grant::{self, PublishedKey};
 use crate::listener::StartupIdentities;
@@ -257,7 +257,7 @@ pub type SharedGranted = Arc<Mutex<Granted>>;
 
 /// The bindings and the peers of the last good refresh, until the opener takes them.
 type Latest = Arc<Mutex<Option<Vec<RemoteBinding>>>>;
-type LatestPeers = Arc<Mutex<Option<Vec<Peer>>>>;
+type LatestPeers = Arc<Mutex<Option<Vec<Listed>>>>;
 
 fn granted(shared: &SharedGranted) -> MutexGuard<'_, Granted> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -683,7 +683,7 @@ impl Opener {
     }
 
     /// The peers of the last good refresh, once; None without a new refresh or an authority.
-    pub fn take_peers(&self) -> Option<Vec<Peer>> {
+    pub fn take_peers(&self) -> Option<Vec<Listed>> {
         self.peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 

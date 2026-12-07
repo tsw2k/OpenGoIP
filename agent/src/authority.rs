@@ -17,6 +17,7 @@ use crate::grant::{PublishedKey, SIZE};
 use crate::node_link::RouteDescriptor;
 use crate::relay::PATH_RTT_CEILING_SECONDS;
 use crate::sockets::sys;
+use crate::wireguard::{parse_key, valid_endpoint, WireGuard};
 
 pub const PREFIX: &str = "/node-link/v1";
 /// Connect, write and read timeout of one call.
@@ -54,6 +55,14 @@ pub struct RemoteBinding {
     pub require_bank_atr: bool,
     /// The highest path RTT of the card leg in milliseconds, or None for the ceiling (NL-23).
     pub rtt_limit_ms: Option<u32>,
+}
+
+/// A peer as the authority lists it: what the channels need, and its WireGuard identity
+/// when the operator enrolled one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub peer: Peer,
+    pub wireguard: Option<WireGuard>,
 }
 
 /// A new generation of a binding and its grant.
@@ -239,7 +248,7 @@ impl Client {
     }
 
     /// The nodes this node must hold channels to: those that share a live binding with it.
-    pub fn peers(&self) -> Result<Vec<Peer>, Error> {
+    pub fn peers(&self) -> Result<Vec<Listed>, Error> {
         let reply = self.call("GET", &self.node_path("peers"), None)?;
         let items = field(&reply, "peers")?.as_array().ok_or_else(|| invalid("peers"))?;
         items
@@ -250,7 +259,23 @@ impl Client {
                     Value::Null => None,
                     _ => Some(integer(item, "port")?),
                 };
-                Ok(Peer { node: uuid(item, "node")?, address, port })
+                let wireguard = match (field(item, "wg_public_key")?, field(item, "wg_endpoint")?) {
+                    (Value::Null, Value::Null) => None,
+                    (Value::Null, _) => return Err(invalid("wg_endpoint")),
+                    (_, endpoint) => {
+                        let public_key =
+                            parse_key(text(item, "wg_public_key")?).ok_or_else(|| invalid("wg_public_key"))?;
+                        let endpoint = match endpoint {
+                            Value::Null => None,
+                            _ => Some(text(item, "wg_endpoint")?.to_string()),
+                        };
+                        if endpoint.as_deref().is_some_and(|endpoint| !valid_endpoint(endpoint)) {
+                            return Err(invalid("wg_endpoint"));
+                        }
+                        Some(WireGuard { public_key, endpoint })
+                    }
+                };
+                Ok(Listed { peer: Peer { node: uuid(item, "node")?, address, port }, wireguard })
             })
             .collect()
     }

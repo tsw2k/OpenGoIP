@@ -2,6 +2,8 @@
 //!
 //! ```text
 //! opengoip-agent [--config PATH] [--check]
+//! opengoip-agent --wireguard-apply --interface NAME --network A.B.C.D/N [--base PATH]
+//!                [--peers PATH] [--merged PATH] [--wg PATH]
 //! ```
 //!
 //! The agent reads its configuration (`config`), commits the next node epoch (NL-19),
@@ -12,6 +14,10 @@
 //! without it the configuration plays the authority's part (`local`). Records go to
 //! standard error, one line each. `--check` reads the configuration, prints a summary and
 //! exits.
+//!
+//! With `wireguard_peers` set the agent also writes the WireGuard peers of the authority's
+//! peer list to that file. `--wireguard-apply`, run as root, checks such a file and sets the
+//! interface to its base configuration and those peers (`wireguard`).
 //!
 //! Exit status: 0 after a stop by signal or a good `--check`, 1 when the agent cannot
 //! start, 2 for a bad command line or configuration.
@@ -25,6 +31,7 @@ mod agent {
     use std::thread;
     use std::time::Duration;
 
+    use opengoip_agent::authority::Listed;
     use opengoip_agent::channel::{ChannelListener, Channels, Mesh, Peer};
     use opengoip_agent::config::{format_uuid, Config};
     use opengoip_agent::epoch;
@@ -32,6 +39,7 @@ mod agent {
     use opengoip_agent::relay::Routes;
     use opengoip_agent::server::{Listener, Shared};
     use opengoip_agent::sockets;
+    use opengoip_agent::wireguard::{self, Apply, PeerFile};
 
     const DEFAULT_CONFIG: &str = "/etc/opengoip-agent.conf";
     const USAGE: &str = "usage: opengoip-agent [--config PATH] [--check]";
@@ -57,7 +65,11 @@ mod agent {
     }
 
     pub fn main() -> ExitCode {
-        let mut args = std::env::args().skip(1);
+        let mut args = std::env::args().skip(1).peekable();
+        if args.peek().map(String::as_str) == Some("--wireguard-apply") {
+            args.next();
+            return apply_wireguard(args);
+        }
         let (mut path, mut check) = (PathBuf::from(DEFAULT_CONFIG), false);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -116,6 +128,31 @@ mod agent {
         }
     }
 
+    /// Root's side: check the agent's peers file and apply it with the base configuration.
+    fn apply_wireguard(args: impl Iterator<Item = String>) -> ExitCode {
+        let apply = match Apply::parse(args) {
+            Ok(apply) => apply,
+            Err(error) => {
+                eprintln!("{error}\n{}", wireguard::APPLY_USAGE);
+                return ExitCode::from(2);
+            }
+        };
+        match apply.run() {
+            Ok(None) => {
+                log("wireguard_unchanged", &[("interface", &apply.interface), ("reason", &"no_peers_file")]);
+                ExitCode::SUCCESS
+            }
+            Ok(Some(count)) => {
+                log("wireguard_applied", &[("interface", &apply.interface), ("peers", &count)]);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                log("wireguard_refused", &[("interface", &apply.interface), ("error", &error)]);
+                ExitCode::from(1)
+            }
+        }
+    }
+
     fn run(config: Config) -> Result<(), String> {
         // NL-19: the epoch is committed before any channel is accepted or dialled.
         let epoch = epoch::advance(&config.epoch_file)
@@ -140,6 +177,11 @@ mod agent {
                 Some(listener.start(&mesh, relay.clone()))
             }
         };
+        let mut wireguard = config.authority.as_ref().and_then(|authority| {
+            let nat = config.channels.as_ref().map_or(true, |channels| channels.listen.is_none());
+            authority.wireguard_peers.clone().map(|path| PeerFile::new(path, nat))
+        });
+        let reserved = config.authority.as_ref().map(|authority| [authority.source, *authority.address.ip()]);
         let running = devices.start(relay.clone(), Arc::new(LocalAuthority::new(&config)));
         opener.start().map_err(|error| format!("authority thread: {error}"))?;
         log("ready", &[]);
@@ -149,8 +191,13 @@ mod agent {
             let now = sockets::now();
             if now >= next {
                 opener.pass(&relay, &mesh, now);
-                if let (Some(channels), Some(peers)) = (channels.as_mut(), opener.take_peers()) {
-                    follow_peers(channels, peers);
+                if let Some(listed) = opener.take_peers() {
+                    if let (Some(file), Some(reserved)) = (wireguard.as_mut(), reserved) {
+                        write_wireguard(file, &listed, &reserved);
+                    }
+                    if let Some(channels) = channels.as_mut() {
+                        follow_peers(channels, listed.into_iter().map(|item| item.peer).collect());
+                    }
                 }
                 next = now + OPEN_INTERVAL_SECONDS;
             }
@@ -164,6 +211,23 @@ mod agent {
         running.stop();
         log("stopped", &[]);
         Ok(())
+    }
+
+    /// Write the WireGuard peers of the authority's list when they changed. A peer without a
+    /// WireGuard key is left out, and so is one at this node's or the authority's tunnel
+    /// address, which the base configuration owns.
+    fn write_wireguard(file: &mut PeerFile, listed: &[Listed], reserved: &[std::net::Ipv4Addr; 2]) {
+        let (peers, left_out) = wireguard::select(listed, reserved);
+        match file.update(&peers) {
+            Ok(false) => {}
+            Ok(true) => {
+                log("wireguard_peers", &[("path", &file.path.display()), ("peers", &peers.len())]);
+                for (node, reason) in left_out {
+                    log("wireguard_peer_left_out", &[("peer", &format_uuid(&node)), ("reason", &reason.name())]);
+                }
+            }
+            Err(error) => log("wireguard_failed", &[("path", &file.path.display()), ("error", &error)]),
+        }
     }
 
     /// Take the authority's peer list (NL-27) and log what changed.

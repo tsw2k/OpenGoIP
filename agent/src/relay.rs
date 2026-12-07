@@ -86,7 +86,7 @@ pub const PATH_RTT_CEILING_SECONDS: f64 = GET_RESPONSE_REPEAT_GAP_SECONDS;
 pub const PATH_MIN_SAMPLES: u32 = 3;
 /// After a route was degraded, how long its next `OPEN` waits: one channel `PING`
 /// interval, so that the channel to the next hop has measured its RTT again.
-pub const PATH_HOLD_SECONDS: f64 = crate::channel::PING_INTERVAL_SECONDS;
+pub const PATH_HOLD_SECONDS: f64 = 10.0;
 /// Unanswered route `PING`s kept per route.
 const PATH_OUTSTANDING_LIMIT: usize = 16;
 

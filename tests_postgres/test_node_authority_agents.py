@@ -6,6 +6,7 @@ their own loopback addresses. The binding exists only at the authority. Set
 ``GOIP_AGENT_BINARY`` to the agent binary to run this module; without it the tests skip.
 """
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -199,6 +200,58 @@ class AuthorityWithAgentsTests(PostgresCase):
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)
         line.close()
+
+    def test_each_site_and_the_authority_host_write_their_wireguard_peers(self):
+        keys = {node: base64.b64encode(bytes([index]) * 32).decode()
+                for index, node in enumerate((GATEWAY, SIM), start=0x61)}
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, GATEWAY_IP, wg_public_key=keys[GATEWAY], wg_endpoint='198.51.100.1:51820')
+            authority.enroll(db, SIM, SIM_IP, wg_public_key=keys[SIM])
+        document, _ = stack()
+        files = {node: f'{self.directory}/{node}-wg.conf' for node in (GATEWAY, SIM)}
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, f'listen = 7400\nwireguard_peers = '
+                                                    f'{files[GATEWAY]}\n', document, 2))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, f'wireguard_peers = {files[SIM]}\n', document, 1))
+        gateway.wait_for(f'wireguard_peers path={files[GATEWAY]} peers=1')
+        sim.wait_for(f'wireguard_peers path={files[SIM]} peers=1')
+        with open(files[GATEWAY]) as file:
+            self.assertTrue(file.read().endswith(
+                f'[Peer]\n# node {SIM}\nPublicKey = {keys[SIM]}\nAllowedIPs = {SIM_IP}/32\n'))
+        with open(files[SIM]) as file:
+            self.assertTrue(file.read().endswith(
+                f'[Peer]\n# node {GATEWAY}\nPublicKey = {keys[GATEWAY]}\nAllowedIPs = {GATEWAY_IP}/32\n'
+                'Endpoint = 198.51.100.1:51820\nPersistentKeepalive = 25\n'), 'the NAT site keeps it alive')
+
+        # The authority host's peers pass the same root helper as a site's.
+        with Connection(self.settings) as db:
+            text, count = authority.wireguard_peers(db)
+        self.assertEqual(count, 2)
+        directory = Path(self.directory)
+        (directory / 'authority-wg.conf').write_text(text)
+        (directory / 'base.conf').write_text(
+            f'[Interface]\nAddress = {AUTHORITY_IP}/32\nPrivateKey = {base64.b64encode(bytes([9]) * 32).decode()}\n'
+            'ListenPort = 51820\n')
+        wg = directory / 'wg'
+        wg.write_text(f'#!/bin/sh\ncp "$3" {directory}/wg-seen\n')
+        wg.chmod(0o755)
+        for peers, applied in (('authority-wg.conf', 2), (f'{SIM}-wg.conf', 1)):
+            result = subprocess.run([AGENT, '--wireguard-apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
+                                     '--base', str(directory / 'base.conf'), '--peers', str(directory / peers),
+                                     '--merged', str(directory / 'merged.conf'), '--wg', str(wg)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stderr.startswith(f'wireguard_applied interface=wg-ogip peers={applied}'),
+                            result.stderr)
+        self.assertIn(f'AllowedIPs = {GATEWAY_IP}/32\nEndpoint = 198.51.100.1:51820\n',
+                      (directory / 'wg-seen').read_text())
+
+        # Released: no live binding, no peer.
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+        gateway.wait_for(f'wireguard_peers path={files[GATEWAY]} peers=0')
+        sim.wait_for(f'wireguard_peers path={files[SIM]} peers=0')
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)
 
     def test_the_gateway_measures_the_route_under_the_bindings_rtt_limit(self):
         with Connection(self.settings) as db:

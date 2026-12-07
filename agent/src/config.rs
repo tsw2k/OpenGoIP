@@ -22,6 +22,7 @@
 //! | `ping_interval`, `silence_limit`, `hello_timeout`, `redial` | Channel timers in seconds |
 //! | `authority` | The authority's tunnel address and port, `address:port` |
 //! | `authority_interval` | Seconds between heartbeats and refreshes of keys, bindings and peers; default 30 |
+//! | `wireguard_peers` | With `authority`: the file to write the WireGuard peers of the authority's peer list to, for `--wireguard-apply` |
 //!
 //! `[peer]`, without an authority only: `node`, `address` (its tunnel address) and, for a
 //! public peer, `port`. With an authority the peers come from the authority (NL-27).
@@ -84,6 +85,8 @@ pub struct AuthoritySettings {
     pub source: Ipv4Addr,
     /// Seconds between heartbeats and refreshes of keys and bindings.
     pub interval: f64,
+    /// Where to write the WireGuard peers of the authority's peer list, for root to apply.
+    pub wireguard_peers: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -316,7 +319,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             let Some(source) = tunnel else {
                 return Err(at(line, "`authority` needs `tunnel_address`"));
             };
-            Some(AuthoritySettings { address, source, interval: 30.0 })
+            Some(AuthoritySettings { address, source, interval: 30.0, wireguard_peers: None })
         }
     };
     if let Some((text, line)) = top.take("authority_interval") {
@@ -325,6 +328,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
             return Err(at(line, "`authority_interval` needs `authority` and at least 1 second"));
         };
         settings.interval = interval;
+    }
+    if let Some((text, line)) = top.take("wireguard_peers") {
+        let path = PathBuf::from(&text);
+        let Some(settings) = authority.as_mut().filter(|_| path.is_absolute() && path.file_name().is_some()) else {
+            return Err(at(line, "`wireguard_peers` needs `authority` and an absolute file path"));
+        };
+        settings.wireguard_peers = Some(path);
     }
     top.finish()?;
 

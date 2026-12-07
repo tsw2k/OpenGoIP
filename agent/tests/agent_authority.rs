@@ -9,8 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use opengoip_agent::authority::{parse_reply, Client, Error};
+use opengoip_agent::authority::{parse_reply, Client, Error, Listed};
 use opengoip_agent::channel::Peer;
+use opengoip_agent::wireguard::{self, WireGuard};
 use serde_json::json;
 
 const NODE: [u8; 16] = [0x11; 16];
@@ -127,10 +128,10 @@ fn bindings_and_keys_are_read_whole() {
 
     // The RTT limit is null, or 1 to the 2000 ms ceiling (NL-23).
     for (port, limit, expected) in [
-        (7420, "null", Ok(None)),
-        (7421, "0", Err(Error::Invalid("rtt_limit_ms".into()))),
-        (7422, "2000", Ok(Some(2000))),
-        (7423, "2001", Err(Error::Invalid("rtt_limit_ms".into()))),
+        (7440, "null", Ok(None)),
+        (7441, "0", Err(Error::Invalid("rtt_limit_ms".into()))),
+        (7442, "2000", Ok(Some(2000))),
+        (7443, "2001", Err(Error::Invalid("rtt_limit_ms".into()))),
     ] {
         let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
         let changed = body.to_string().replace("\"rtt_limit_ms\":250", &format!("\"rtt_limit_ms\":{limit}"));
@@ -200,32 +201,66 @@ fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
 #[test]
 fn peers_come_with_their_tunnel_address_and_listen_port() {
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7422);
+    let key = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+    let other = wireguard::base64_encode(&[7; 32]);
     let body = json!({"peers": [
-        {"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 7400},
-        {"node": "33333333-3333-3333-3333-333333333333", "address": "10.9.0.3", "port": null}]});
+        {"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 7400,
+         "wg_public_key": key, "wg_endpoint": "203.0.113.2:51820"},
+        {"node": "33333333-3333-3333-3333-333333333333", "address": "10.9.0.3", "port": null,
+         "wg_public_key": other, "wg_endpoint": null},
+        {"node": "44444444-4444-4444-4444-444444444444", "address": "10.9.0.4", "port": null,
+         "wg_public_key": null, "wg_endpoint": null}]});
     let seen = serve_once(address, reply("200 OK", &body.to_string()));
     let peers = client(7422).peers().unwrap();
+    let first: [u8; 32] = std::array::from_fn(|index| index as u8 + 1);
     assert_eq!(
         peers,
         vec![
-            Peer { node: [0x22; 16], address: Ipv4Addr::new(10, 9, 0, 2), port: Some(7400) },
-            Peer { node: [0x33; 16], address: Ipv4Addr::new(10, 9, 0, 3), port: None },
+            Listed {
+                peer: Peer { node: [0x22; 16], address: Ipv4Addr::new(10, 9, 0, 2), port: Some(7400) },
+                wireguard: Some(WireGuard { public_key: first, endpoint: Some("203.0.113.2:51820".into()) }),
+            },
+            Listed {
+                peer: Peer { node: [0x33; 16], address: Ipv4Addr::new(10, 9, 0, 3), port: None },
+                wireguard: Some(WireGuard { public_key: [7; 32], endpoint: None }),
+            },
+            Listed {
+                peer: Peer { node: [0x44; 16], address: Ipv4Addr::new(10, 9, 0, 4), port: None },
+                wireguard: None
+            },
         ]
     );
     let (_, request) = seen.recv().unwrap();
     assert!(request.starts_with("GET /node-link/v1/nodes/11111111-1111-1111-1111-111111111111/peers HTTP/1.1\r\n"));
 
+    let peer = |port: &str, key: &str, endpoint: &str| {
+        format!(
+            r#"{{"peers": [{{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": {port}, "wg_public_key": {key}, "wg_endpoint": {endpoint}}}]}}"#
+        )
+    };
+    let quoted = format!("\"{key}\"");
     for (port, broken) in [
-        (7423, r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0", "port": 1}]}"#),
+        (7423, peer("1", "null", "null").replace("10.9.0.2", "10.9.0")),
+        (7424, peer("70000", "null", "null")),
         (
-            7424,
-            r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 70000}]}"#,
+            7425,
+            r#"{"peers": [{"address": "10.9.0.2", "port": null, "wg_public_key": null, "wg_endpoint": null}]}"#.into(),
         ),
-        (7425, r#"{"peers": [{"address": "10.9.0.2", "port": null}]}"#),
-        (7426, r#"{"peers": {}}"#),
+        (7426, r#"{"peers": {}}"#.into()),
+        // WireGuard: an endpoint without a key, a key that is not 32 bytes, an endpoint that
+        // is not host:port or would add a line to the file, and fields left out.
+        (7450, peer("null", "null", "\"203.0.113.2:51820\"")),
+        (7451, peer("null", "\"AQID\"", "null")),
+        (7452, peer("null", &quoted, "\"203.0.113.2\"")),
+        (7453, peer("null", &quoted, "\"203.0.113.2:51820\\nAllowedIPs = 0.0.0.0/0\"")),
+        (
+            7454,
+            r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": null}]}"#
+                .into(),
+        ),
     ] {
         let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
-        let _seen = serve_once(address, reply("200 OK", broken));
+        let _seen = serve_once(address, reply("200 OK", &broken));
         assert!(matches!(client(port).peers(), Err(Error::Invalid(_))), "{broken}");
     }
 }
