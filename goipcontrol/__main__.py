@@ -63,6 +63,14 @@ def main():
     enroll.add_argument('tunnel_address')
     enroll.add_argument('--wg-public-key', help="The node's WireGuard public key, as `wg pubkey` prints it")
     enroll.add_argument('--wg-endpoint', help="The node's underlay host:port, for a node that others reach directly")
+    wg_key = commands.add_parser('node-wg-key-switch',
+                                 help="Schedule a node's switch to its next WireGuard key, or cancel one")
+    wg_key.add_argument('node')
+    switch = wg_key.add_mutually_exclusive_group(required=True)
+    switch.add_argument('--wg-public-key', help="The node's next WireGuard public key, as `wg pubkey` prints it")
+    switch.add_argument('--cancel', action='store_true', help='Cancel the pending switch')
+    wg_key.add_argument('--switch-at', type=int,
+                        help='The switch time in Unix seconds, 300 s to 30 days ahead; 600 s ahead without it')
     wg_peers = commands.add_parser('node-wg-peers',
                                    help="Write the authority host's WireGuard peers: one per enrolled node with a key")
     wg_peers.add_argument('--output', help='The file to replace; standard output without it')
@@ -174,16 +182,29 @@ def main():
                 if args.command == 'node-enroll':
                     print(authority.enroll(db, args.node, args.tunnel_address, wg_public_key=args.wg_public_key,
                                            wg_endpoint=args.wg_endpoint))
+                elif args.command == 'node-wg-key-switch':
+                    now = int(time.time())
+                    if args.cancel:
+                        if args.switch_at is not None:
+                            raise ValueError('--switch-at goes with --wg-public-key')
+                        authority.cancel_key_switch(db, args.node, now)
+                        print(f'The key switch of node {args.node} is cancelled.')
+                    else:
+                        switch_at = authority.schedule_key_switch(
+                            db, args.node, args.wg_public_key,
+                            now + 600 if args.switch_at is None else args.switch_at, now)
+                        print(f'Node {args.node} switches to {args.wg_public_key} at {switch_at} '
+                              f'({authority.moment(switch_at).isoformat()}).')
                 elif args.command == 'node-wg-peers':
-                    text, count = authority.wireguard_peers(db)
+                    text, count = authority.wireguard_peers(db, time.time())
                     if args.output is None:
                         print(text, end='')
                     else:
                         try:
-                            authority.write_peers(args.output, text)
+                            written = authority.write_peers(args.output, text)
                         except OSError as error:
                             raise ValueError(f'{args.output}: {error.strerror}') from None
-                        print(f'{count} WireGuard peers written to {args.output}.')
+                        print(f'{count} WireGuard peers {"written to" if written else "unchanged in"} {args.output}.')
                 elif args.command == 'node-binding-add':
                     print(authority.add_binding(db, name=args.name, gateway_node=args.gateway_node,
                                                 gateway_wire_id=args.line_wire, sim_node=args.sim_node,

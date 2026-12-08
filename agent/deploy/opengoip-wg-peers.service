@@ -3,7 +3,9 @@ Description=OpenGoIP WireGuard peers from the node authority
 Documentation=https://github.com/lparakhin/OpenGoIP/blob/main/agent/README.md
 # Sets the running wg0 to /etc/wireguard/wg0.conf, without its wg-quick keys, and the
 # peers the agent wrote, after checking them: only [Peer] sections, each one /32 of the
-# tunnel network, no key or address of the base. Runs when the file changes and when
+# tunnel network, no key or address of the base. The interface takes the private key whose
+# public key the file names: the base's, or the next one in /etc/wireguard/wg0.next.key
+# (owner-only) after a scheduled key switch. Runs when the file changes and when
 # wg-quick@wg0 starts.
 After=wg-quick@wg0.service
 Requisite=wg-quick@wg0.service

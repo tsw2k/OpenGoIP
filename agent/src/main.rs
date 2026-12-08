@@ -3,7 +3,7 @@
 //! ```text
 //! opengoip-agent [--config PATH] [--check]
 //! opengoip-agent --wireguard-apply --interface NAME --network A.B.C.D/N [--base PATH]
-//!                [--peers PATH] [--merged PATH] [--wg PATH]
+//!                [--peers PATH] [--merged PATH] [--wg PATH] [--next-key PATH]
 //! ```
 //!
 //! The agent reads its configuration (`config`), commits the next node epoch (NL-19),
@@ -16,8 +16,10 @@
 //! exits.
 //!
 //! With `wireguard_peers` set the agent also writes the WireGuard peers of the authority's
-//! peer list to that file. `--wireguard-apply`, run as root, checks such a file and sets the
-//! interface to its base configuration and those peers (`wireguard`).
+//! peer list to that file, each with its key in force by this node's clock, and the public
+//! key this node's interface must hold now. `--wireguard-apply`, run as root, checks such a
+//! file and sets the interface to its base configuration, the private key that file names
+//! (the base's or the next one) and those peers (`wireguard`).
 //!
 //! Exit status: 0 after a stop by signal or a good `--check`, 1 when the agent cannot
 //! start, 2 for a bad command line or configuration.
@@ -31,10 +33,11 @@ mod agent {
     use std::thread;
     use std::time::Duration;
 
-    use opengoip_agent::authority::Listed;
+    use opengoip_agent::authority::PeerList;
     use opengoip_agent::channel::{ChannelListener, Channels, Mesh, Peer};
     use opengoip_agent::config::{format_uuid, Config};
     use opengoip_agent::epoch;
+    use opengoip_agent::grant::unix_now;
     use opengoip_agent::local::{log, LocalAuthority, LocalControl, Opener, OPEN_INTERVAL_SECONDS};
     use opengoip_agent::relay::Routes;
     use opengoip_agent::server::{Listener, Shared};
@@ -142,8 +145,9 @@ mod agent {
                 log("wireguard_unchanged", &[("interface", &apply.interface), ("reason", &"no_peers_file")]);
                 ExitCode::SUCCESS
             }
-            Ok(Some(count)) => {
-                log("wireguard_applied", &[("interface", &apply.interface), ("peers", &count)]);
+            Ok(Some(applied)) => {
+                let key = applied.key.name();
+                log("wireguard_applied", &[("interface", &apply.interface), ("peers", &applied.peers), ("key", &key)]);
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -179,7 +183,11 @@ mod agent {
         };
         let mut wireguard = config.authority.as_ref().and_then(|authority| {
             let nat = config.channels.as_ref().map_or(true, |channels| channels.listen.is_none());
-            authority.wireguard_peers.clone().map(|path| PeerFile::new(path, nat))
+            authority.wireguard_peers.clone().map(|path| WireGuardFile {
+                file: PeerFile::new(path, nat),
+                list: None,
+                named: None,
+            })
         });
         let reserved = config.authority.as_ref().map(|authority| [authority.source, *authority.address.ip()]);
         let running = devices.start(relay.clone(), Arc::new(LocalAuthority::new(&config)));
@@ -191,13 +199,16 @@ mod agent {
             let now = sockets::now();
             if now >= next {
                 opener.pass(&relay, &mesh, now);
-                if let Some(listed) = opener.take_peers() {
-                    if let (Some(file), Some(reserved)) = (wireguard.as_mut(), reserved) {
-                        write_wireguard(file, &listed, &reserved);
+                let listed = opener.take_peers();
+                if let (Some(state), Some(reserved)) = (wireguard.as_mut(), reserved) {
+                    if let Some(list) = &listed {
+                        state.list = Some(list.clone());
                     }
-                    if let Some(channels) = channels.as_mut() {
-                        follow_peers(channels, listed.into_iter().map(|item| item.peer).collect());
-                    }
+                    // A scheduled key switch takes effect here, by this node's clock (NL-12).
+                    state.write(&reserved, unix_now());
+                }
+                if let (Some(list), Some(channels)) = (listed, channels.as_mut()) {
+                    follow_peers(channels, list.peers.into_iter().map(|item| item.peer).collect());
                 }
                 next = now + OPEN_INTERVAL_SECONDS;
             }
@@ -213,20 +224,37 @@ mod agent {
         Ok(())
     }
 
-    /// Write the WireGuard peers of the authority's list when they changed. A peer without a
-    /// WireGuard key is left out, and so is one at this node's or the authority's tunnel
-    /// address, which the base configuration owns.
-    fn write_wireguard(file: &mut PeerFile, listed: &[Listed], reserved: &[std::net::Ipv4Addr; 2]) {
-        let (peers, left_out) = wireguard::select(listed, reserved);
-        match file.update(&peers) {
-            Ok(false) => {}
-            Ok(true) => {
-                log("wireguard_peers", &[("path", &file.path.display()), ("peers", &peers.len())]);
-                for (node, reason) in left_out {
-                    log("wireguard_peer_left_out", &[("peer", &format_uuid(&node)), ("reason", &reason.name())]);
+    /// The WireGuard peers file and the authority's last peer list.
+    struct WireGuardFile {
+        file: PeerFile,
+        list: Option<PeerList>,
+        /// The interface key the file last named.
+        named: Option<[u8; 32]>,
+    }
+
+    impl WireGuardFile {
+        /// Write the WireGuard peers of the authority's last list, with the keys in force at
+        /// `now`, when they changed. A peer without a WireGuard key is left out, and so is one
+        /// at this node's or the authority's tunnel address, which the base configuration owns.
+        fn write(&mut self, reserved: &[std::net::Ipv4Addr; 2], now: i64) {
+            let Some(list) = &self.list else { return };
+            let (peers, left_out) = wireguard::select(&list.peers, reserved, now);
+            let own = list.own.map(|keys| keys.at(now));
+            match self.file.update(own.as_ref(), &peers) {
+                Ok(false) => {}
+                Ok(true) => {
+                    log("wireguard_peers", &[("path", &self.file.path.display()), ("peers", &peers.len())]);
+                    for (node, reason) in left_out {
+                        log("wireguard_peer_left_out", &[("peer", &format_uuid(&node)), ("reason", &reason.name())]);
+                    }
+                    if own != self.named {
+                        let key = own.map_or("-".into(), |key| wireguard::base64_encode(&key));
+                        log("wireguard_interface_key", &[("key", &key)]);
+                        self.named = own;
+                    }
                 }
+                Err(error) => log("wireguard_failed", &[("path", &self.file.path.display()), ("error", &error)]),
             }
-            Err(error) => log("wireguard_failed", &[("path", &file.path.display()), ("error", &error)]),
         }
     }
 

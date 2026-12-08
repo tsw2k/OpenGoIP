@@ -70,18 +70,18 @@
     },
     {
       "path": "agent/Cargo.lock",
-      "bytes": 7229,
-      "sha256": "3997beb39f7ab07c16a424562a346e2b78b687c592d81397917c084c756fd475"
+      "bytes": 7250,
+      "sha256": "e7a09c661573562f47836b67136211d40c8c2032a62d791b6a37dae56c54759d"
     },
     {
       "path": "agent/Cargo.toml",
-      "bytes": 510,
-      "sha256": "f0c75adb8bec53fed83eb99537f5e1374405f35532890cec9f73b0e524d4c535"
+      "bytes": 575,
+      "sha256": "f58a048ac52d932d976c0dccb16f55453da0383d25c07e771cce77731d582dea"
     },
     {
       "path": "agent/README.md",
-      "bytes": 31455,
-      "sha256": "3588cb82206efb0e2c5095a68c62ae20b10319a158ed7b42548c4129b394b41a"
+      "bytes": 34690,
+      "sha256": "cfd2e135cbc231f900e4b794dadd1ebfb85e196205c8de6e1208376a43d94d83"
     },
     {
       "path": "agent/deploy/gateway-authority.conf.example",
@@ -105,8 +105,8 @@
     },
     {
       "path": "agent/deploy/opengoip-wg-peers.service",
-      "bytes": 939,
-      "sha256": "429150ac5695fe10083675a82cb08597236c35f92e2f75f515bbfab20309463a"
+      "bytes": 1114,
+      "sha256": "8cd021ede5a24622d32dc48c7e4ca21cbe7e7e32f226594ebafb3d4526abf9f6"
     },
     {
       "path": "agent/deploy/sim-site.conf.example",
@@ -135,8 +135,8 @@
     },
     {
       "path": "agent/src/authority.rs",
-      "bytes": 17069,
-      "sha256": "4ea4632adfd4604cf3801e7bb62e47b4f87cf1ba5770b2ac7493668732b84c80"
+      "bytes": 18337,
+      "sha256": "ca9a1ac343303d43ea6962084ecc8fb80633a9b3492ef50d5d2a04eecb063c95"
     },
     {
       "path": "agent/src/card_trace.rs",
@@ -185,13 +185,13 @@
     },
     {
       "path": "agent/src/local.rs",
-      "bytes": 41196,
-      "sha256": "0765e7d635a29db26177c93dd88aa46031e953aed214f17d0111092eae250384"
+      "bytes": 41192,
+      "sha256": "e7bd1244d95c4c12e2998d202324afa63a922334808483c7a86d0e662120d566"
     },
     {
       "path": "agent/src/main.rs",
-      "bytes": 11018,
-      "sha256": "5f4d6d66438e44990f1c49c79193f0dce0646eff6ff8d3340d34051cb6b45dfe"
+      "bytes": 12407,
+      "sha256": "13fc77fa7d49933e37d860d383fcc4433933ec657af5c8e10c530f739abe3385"
     },
     {
       "path": "agent/src/node_link.rs",
@@ -235,13 +235,13 @@
     },
     {
       "path": "agent/src/wireguard.rs",
-      "bytes": 20329,
-      "sha256": "b1917256d0a2598c7fa05aafa5d1d0fd3e7b759d6689ee9fe1d01dfcdbd75987"
+      "bytes": 27513,
+      "sha256": "c3565c1acfe35247598cab54b436002d86c17709246946703a964a757eae09f4"
     },
     {
       "path": "agent/tests/agent_authority.rs",
-      "bytes": 19155,
-      "sha256": "09f8e1b1e9cf7d7833af5c72a905a0c35dc630bd052bb4c9335e9c1cd892ed2d"
+      "bytes": 23034,
+      "sha256": "12845a93e1f0ca14f65fc99fe1ba0cd4ce58e743cc96e74b0ac14c6fac13fd59"
     },
     {
       "path": "agent/tests/agent_config.rs",
@@ -260,8 +260,8 @@
     },
     {
       "path": "agent/tests/agent_process.rs",
-      "bytes": 75351,
-      "sha256": "ac014bf3a586ce8ed430230d9b0d80513ffa1cab47917d56e4c0051623525461"
+      "bytes": 82990,
+      "sha256": "2b0088a73e36ec22834e16aeb8bde52978c07dfb38c827bbc04ae75404ba6bd2"
     },
     {
       "path": "agent/tests/epoch.rs",
@@ -350,8 +350,8 @@
     },
     {
       "path": "agent/tests/wireguard_peers.rs",
-      "bytes": 15361,
-      "sha256": "25904e8382182a9ae90e6c836c13a14af226eb539016257e01e633a0756b9d09"
+      "bytes": 24450,
+      "sha256": "32419d26ae72754b25ecbd4a61d704abc323190b1a6d866a994e5f4d8b7154f9"
     },
     {
       "path": "agent/vectors/grants.json",
@@ -477,6 +477,16 @@
       "path": "deploy/native/opengoip-node-authority.service",
       "bytes": 924,
       "sha256": "abcbda521eeb99906e9a84379acb1f62acd1a0fae5d2a88d6418f66d669a2fd6"
+    },
+    {
+      "path": "deploy/native/opengoip-node-wg-peers.service",
+      "bytes": 1222,
+      "sha256": "e90e9bf4024d1a7a98324752b4b300d8003d143762debdaa45a1d50c4ae2067a"
+    },
+    {
+      "path": "deploy/native/opengoip-node-wg-peers.timer",
+      "bytes": 251,
+      "sha256": "aeaed1d0ff1f42c6d9076b72186fbaad9eed0744faf9011c01889ac7cce08408"
     },
     {
       "path": "deploy/native/opengoip-ports",
@@ -610,8 +620,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 27536,
-      "sha256": "79f15ac4cdf3e1212125710f626f27b0ee62680333d055b4cad31a7ee8bfacd2"
+      "bytes": 27892,
+      "sha256": "ae44d80a2d577fdfa06886b99cd1987c87f692daf1cd3b0e18d0726631b54b65"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -620,8 +630,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 42748,
-      "sha256": "561033a6c11bd9f64d07e3ed95c4bce81fb1058bf1bf0553f6ca668126dca9f6"
+      "bytes": 44201,
+      "sha256": "57898306ceb5c1c44c68ac5cdb8fa009c65a01ee464a09d5ab7e314be65bd0e2"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -700,8 +710,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 33756,
-      "sha256": "fe7a454d3fd45aaba5b502bcdcddbbc9fd315e393eef8862efaf39ce908b5924"
+      "bytes": 34749,
+      "sha256": "8cd0208708a85db496cfd01cf97c6b5adac23badaf8552f5c7c3749957d498a7"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -750,8 +760,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 45830,
-      "sha256": "1060747cf6d9313de53095100235a76283c8f14444f32a2c9914c2ad8b54a1d0"
+      "bytes": 48620,
+      "sha256": "0d5151311b6e26c6e5c746c0bed1fe454620cad91b6e3d92bb1becc932f6e140"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -1154,6 +1164,11 @@
       "sha256": "2b9da9c7986307fbe75d5fb63a2f1d50edda20df28d95022fe536a4076af3260"
     },
     {
+      "path": "docs/stage_reports/34_RESULT_EN.md",
+      "bytes": 16839,
+      "sha256": "9bb9cdd9f0370dc80f934b2e2e79608c801891adc173938dfc2d81d287002f30"
+    },
+    {
       "path": "docs/summary_dashboard_references.json",
       "bytes": 447,
       "sha256": "3a2064d1c8fa3c6c6cfe6dbec45810580491950f8f41fc28af2dfb7af4b41550"
@@ -1175,8 +1190,8 @@
     },
     {
       "path": "goipcontrol/__main__.py",
-      "bytes": 13461,
-      "sha256": "68ad2f1ccd316903604379abd7670eefd89f497ea3188fe8029ed883509d9069"
+      "bytes": 15001,
+      "sha256": "d8a65814a91a91706b045a1ff3f7990f00731feb4412ba4e97cdddf6d85a7273"
     },
     {
       "path": "goipcontrol/activity.py",
@@ -1225,8 +1240,8 @@
     },
     {
       "path": "goipcontrol/database.py",
-      "bytes": 5704,
-      "sha256": "a5573d9f85156e25544522836f51c0e56927033df4774ac8c460f557479a4c1d"
+      "bytes": 5763,
+      "sha256": "fd20353d7b0ddcf52851740b4eaaa6b684c92876b7b7ef1301695c9b67023081"
     },
     {
       "path": "goipcontrol/device_connections.py",
@@ -1554,6 +1569,11 @@
       "sha256": "80c9be380a6bffea786752bc3b2fc1335b1b7b1b67e842d80382189b27214324"
     },
     {
+      "path": "goipcontrol/migrations/050_node_link_wireguard_rotation.sql",
+      "bytes": 905,
+      "sha256": "5b7ac36400259e48a0622397be236ee7fb5b49993a08c2e1c1bff0646062f26a"
+    },
+    {
       "path": "goipcontrol/native_call.py",
       "bytes": 8708,
       "sha256": "2ed5ad48c792c830139ca2b8d72d9b796000bca477b905d47a16bb08b2f0b156"
@@ -1595,8 +1615,8 @@
     },
     {
       "path": "goipcontrol/node_authority.py",
-      "bytes": 31362,
-      "sha256": "4955b8f95531338c6f5339a369bc931040a70221b4aec02ed24b08d5c8abae37"
+      "bytes": 35395,
+      "sha256": "5d2adab4120b49d16abf1bd7f031fe901c57389def97f78219eed93c9ddc7101"
     },
     {
       "path": "goipcontrol/node_identity.py",
@@ -131690,13 +131710,13 @@
     },
     {
       "path": "tests_postgres/test_node_authority.py",
-      "bytes": 39970,
-      "sha256": "6f157e103f890ec8ef8708065a8223a43e1dafa5c09c8588eb9f5e91327f8c48"
+      "bytes": 49885,
+      "sha256": "2de8f143e18a6ec6fdbd7fa38aae99f30c123a78605cc0c422936de60094c411"
     },
     {
       "path": "tests_postgres/test_node_authority_agents.py",
-      "bytes": 25534,
-      "sha256": "f3ab3673198fb150e2a5e402fd0b2e2229fb9d831a765e831df38a963618bdd6"
+      "bytes": 30439,
+      "sha256": "1127ac6983bef47b01d34d6b9d40a6475e62a65af2488d8e686f2a0725d46eab"
     },
     {
       "path": "tests_postgres/test_node_link.py",

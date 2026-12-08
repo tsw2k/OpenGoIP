@@ -21,6 +21,8 @@ from uuid import UUID
 
 import uvicorn
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
 from goipcontrol import node_authority as authority
 from goipcontrol.database import Connection, migrate
 from goipcontrol.settings import Settings
@@ -37,6 +39,11 @@ SECOND = UUID('44444444-4444-4444-4444-444444444444')
 GATEWAY_IP, SIM_IP, TRANSIT_IP, AUTHORITY_IP = '127.9.0.1', '127.9.0.2', '127.9.0.3', '127.9.0.9'
 SECOND_IP = '127.9.0.4'
 SCENARIO = 'startup_select_get_response_tcp_rc4'
+
+
+def public_key(private):
+    """The WireGuard public key of `private`, as `wg pubkey` prints it."""
+    return base64.b64encode(X25519PrivateKey.from_private_bytes(private).public_key().public_bytes_raw()).decode()
 
 
 def stack():
@@ -204,8 +211,7 @@ class AuthorityWithAgentsTests(PostgresCase):
         line.close()
 
     def test_each_site_and_the_authority_host_write_their_wireguard_peers(self):
-        keys = {node: base64.b64encode(bytes([index]) * 32).decode()
-                for index, node in enumerate((GATEWAY, SIM), start=0x61)}
+        keys = {GATEWAY: base64.b64encode(bytes([0x61]) * 32).decode(), SIM: public_key(bytes([9]) * 32)}
         with Connection(self.settings) as db:
             authority.enroll(db, GATEWAY, GATEWAY_IP, wg_public_key=keys[GATEWAY], wg_endpoint='198.51.100.1:51820')
             authority.enroll(db, SIM, SIM_IP, wg_public_key=keys[SIM])
@@ -226,7 +232,7 @@ class AuthorityWithAgentsTests(PostgresCase):
 
         # The authority host's peers pass the same root helper as a site's.
         with Connection(self.settings) as db:
-            text, count = authority.wireguard_peers(db)
+            text, count = authority.wireguard_peers(db, time.time())
         self.assertEqual(count, 2)
         directory = Path(self.directory)
         (directory / 'authority-wg.conf').write_text(text)
@@ -252,6 +258,72 @@ class AuthorityWithAgentsTests(PostgresCase):
             authority.release_binding(db, self.route)
         gateway.wait_for(f'wireguard_peers path={files[GATEWAY]} peers=0')
         sim.wait_for(f'wireguard_peers path={files[SIM]} peers=0')
+        self.assertEqual(gateway.stop(), 0, gateway.lines)
+        self.assertEqual(sim.stop(), 0, sim.lines)
+
+    def test_the_sites_and_the_authority_host_switch_to_the_next_key_at_its_time(self):
+        base_private, next_private = bytes([0x41]) * 32, bytes([0x42]) * 32
+        current, following = public_key(base_private), public_key(next_private)
+        gateway_key = base64.b64encode(bytes([0x61]) * 32).decode()
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, GATEWAY_IP, wg_public_key=gateway_key, wg_endpoint='198.51.100.1:51820')
+            authority.enroll(db, SIM, SIM_IP, wg_public_key=current)
+            # Scheduled as the operator does, with the clock moved back by all but 6 s of the
+            # notice, so that the switch comes during the test.
+            switch_at = int(time.time()) + 6
+            authority.schedule_key_switch(db, SIM, following, switch_at,
+                                          switch_at - authority.KEY_SWITCH_NOTICE_SECONDS)
+        document, _ = stack()
+        files = {node: f'{self.directory}/{node}-wg.conf' for node in (GATEWAY, SIM)}
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, f'listen = 7400\nwireguard_peers = '
+                                                    f'{files[GATEWAY]}\n', document, 2))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, f'wireguard_peers = {files[SIM]}\n', document, 1))
+        gateway.wait_for(f'wireguard_peers path={files[GATEWAY]} peers=1')
+        sim.wait_for(f'wireguard_interface_key key={current}')
+        self.assertLess(time.time(), switch_at - 1, 'the test machine is too slow for this test')
+        peer = lambda key: f'[Peer]\n# node {SIM}\nPublicKey = {key}\nAllowedIPs = {SIM_IP}/32\n'
+        self.assertIn(peer(current), Path(files[GATEWAY]).read_text())
+        with Connection(self.settings) as db:
+            self.assertIn(f'PublicKey = {current}\n', authority.wireguard_peers(db, time.time())[0])
+
+        directory = Path(self.directory)
+        (directory / 'base.conf').write_text(
+            f'[Interface]\nAddress = {SIM_IP}/32\nPrivateKey = {base64.b64encode(base_private).decode()}\n\n'
+            f'[Peer]\nPublicKey = {base64.b64encode(bytes([0x64]) * 32).decode()}\nAllowedIPs = {AUTHORITY_IP}/32\n')
+        next_key = directory / 'wg-ogip.next.key'
+        next_key.write_text(base64.b64encode(next_private).decode() + '\n')
+        next_key.chmod(0o600)
+        wg = directory / 'wg'
+        wg.write_text(f'#!/bin/sh\ncp "$3" {directory}/wg-seen\n')
+        wg.chmod(0o755)
+
+        def apply():
+            result = subprocess.run([AGENT, '--wireguard-apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
+                                     '--base', str(directory / 'base.conf'), '--peers', files[SIM],
+                                     '--merged', str(directory / 'merged.conf'), '--wg', str(wg),
+                                     '--next-key', str(next_key)], capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stderr.strip()
+
+        self.assertEqual(apply(), 'wireguard_applied interface=wg-ogip peers=1 key=base')
+
+        # From the switch time: the gateway's peer, the SIM site's interface and the
+        # authority host's peer all hold the next key, and the authority took it as the node's.
+        gateway.wait_for(f'wireguard_peers path={files[GATEWAY]} peers=1', 2, seconds=15)
+        sim.wait_for(f'wireguard_interface_key key={following}', seconds=15)
+        self.assertGreaterEqual(time.time(), switch_at)
+        self.assertIn(peer(following), Path(files[GATEWAY]).read_text())
+        self.assertEqual(apply(), 'wireguard_applied interface=wg-ogip peers=1 key=next')
+        self.assertIn(f'PrivateKey = {base64.b64encode(next_private).decode()}\n', (directory / 'wg-seen').read_text())
+        with Connection(self.settings) as db:
+            self.assertIn(f'PublicKey = {following}\n', authority.wireguard_peers(db, time.time())[0])
+            row = db.execute('SELECT wg_public_key, wg_next_key FROM node_link_nodes WHERE node_id = ?',
+                             (SIM,)).fetchone()
+        self.assertEqual((authority.encoded_key(row['wg_public_key']), row['wg_next_key']), (following, None))
+        # The authority's later lists carry the new key with no switch; nothing is written again.
+        time.sleep(2.5)
+        self.assertEqual(len(gateway.with_prefix(f'wireguard_peers path={files[GATEWAY]}')), 2)
+        self.assertEqual(len(sim.with_prefix('wireguard_interface_key')), 2)
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)
 

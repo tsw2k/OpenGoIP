@@ -17,7 +17,7 @@ use crate::grant::{PublishedKey, SIZE};
 use crate::node_link::RouteDescriptor;
 use crate::relay::PATH_RTT_CEILING_SECONDS;
 use crate::sockets::sys;
-use crate::wireguard::{parse_key, valid_endpoint, WireGuard};
+use crate::wireguard::{parse_key, valid_endpoint, Keys, Switch, WireGuard};
 
 pub const PREFIX: &str = "/node-link/v1";
 /// Connect, write and read timeout of one call.
@@ -71,6 +71,36 @@ pub const CHANNEL_REPORTS: usize = 256;
 pub struct Listed {
     pub peer: Peer,
     pub wireguard: Option<WireGuard>,
+}
+
+/// The authority's peer list, with this node's own WireGuard keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerList {
+    pub peers: Vec<Listed>,
+    /// None when the operator enrolled this node without a WireGuard key.
+    pub own: Option<Keys>,
+}
+
+/// A node's WireGuard keys from `wg_public_key`, `wg_next_key` and `wg_switch_at`: a next key
+/// comes with its switch time and a key, and differs from the key (NL-12, NL-27).
+fn keys(item: &Value) -> Result<Option<Keys>, Error> {
+    let next = match (field(item, "wg_next_key")?, field(item, "wg_switch_at")?) {
+        (Value::Null, Value::Null) => None,
+        (Value::Null, _) => return Err(invalid("wg_switch_at")),
+        _ => Some(Switch {
+            key: parse_key(text(item, "wg_next_key")?).ok_or_else(|| invalid("wg_next_key"))?,
+            at: seconds(item, "wg_switch_at")?,
+        }),
+    };
+    let public_key = match field(item, "wg_public_key")? {
+        Value::Null if next.is_some() => return Err(invalid("wg_next_key")),
+        Value::Null => return Ok(None),
+        _ => parse_key(text(item, "wg_public_key")?).ok_or_else(|| invalid("wg_public_key"))?,
+    };
+    if next.is_some_and(|switch| switch.key == public_key) {
+        return Err(invalid("wg_next_key"));
+    }
+    Ok(Some(Keys { public_key, next }))
 }
 
 /// A new generation of a binding and its grant.
@@ -270,11 +300,12 @@ impl Client {
             .collect()
     }
 
-    /// The nodes this node must hold channels to: those that share a live binding with it.
-    pub fn peers(&self) -> Result<Vec<Listed>, Error> {
+    /// The nodes this node must hold channels to: those that share a live binding with it,
+    /// and this node's own WireGuard keys.
+    pub fn peers(&self) -> Result<PeerList, Error> {
         let reply = self.call("GET", &self.node_path("peers"), None)?;
         let items = field(&reply, "peers")?.as_array().ok_or_else(|| invalid("peers"))?;
-        items
+        let peers = items
             .iter()
             .map(|item| {
                 let address = text(item, "address")?.parse().map_err(|_| invalid("address"))?;
@@ -282,12 +313,10 @@ impl Client {
                     Value::Null => None,
                     _ => Some(integer(item, "port")?),
                 };
-                let wireguard = match (field(item, "wg_public_key")?, field(item, "wg_endpoint")?) {
-                    (Value::Null, Value::Null) => None,
-                    (Value::Null, _) => return Err(invalid("wg_endpoint")),
-                    (_, endpoint) => {
-                        let public_key =
-                            parse_key(text(item, "wg_public_key")?).ok_or_else(|| invalid("wg_public_key"))?;
+                let wireguard = match (keys(item)?, field(item, "wg_endpoint")?) {
+                    (None, Value::Null) => None,
+                    (None, _) => return Err(invalid("wg_endpoint")),
+                    (Some(keys), endpoint) => {
                         let endpoint = match endpoint {
                             Value::Null => None,
                             _ => Some(text(item, "wg_endpoint")?.to_string()),
@@ -295,12 +324,13 @@ impl Client {
                         if endpoint.as_deref().is_some_and(|endpoint| !valid_endpoint(endpoint)) {
                             return Err(invalid("wg_endpoint"));
                         }
-                        Some(WireGuard { public_key, endpoint })
+                        Some(WireGuard { keys, endpoint })
                     }
                 };
                 Ok(Listed { peer: Peer { node: uuid(item, "node")?, address, port }, wireguard })
             })
-            .collect()
+            .collect::<Result<_, Error>>()?;
+        Ok(PeerList { peers, own: keys(&reply)? })
     }
 
     /// This node's cross-site bindings as the gateway node.

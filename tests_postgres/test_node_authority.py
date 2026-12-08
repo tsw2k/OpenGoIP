@@ -171,12 +171,12 @@ class NodeAuthorityTests(PostgresCase):
             self.assertEqual(status, 200, value)
             return value['peers']
 
-        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': None, 'wg_public_key': None, 'wg_endpoint': None}],
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': None, 'wg_public_key': None, 'wg_endpoint': None, 'wg_next_key': None, 'wg_switch_at': None}],
                          'not registered yet, so not dialled')
         self.call('POST', f'/nodes/{SIM}/register', {'epoch': 1, 'listen_port': 7402, 'features': 0}, node=SIM)
-        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': 7402, 'wg_public_key': None, 'wg_endpoint': None}])
+        self.assertEqual(peers(GATEWAY), [{'node': str(SIM), 'address': ADDRESSES[SIM], 'port': 7402, 'wg_public_key': None, 'wg_endpoint': None, 'wg_next_key': None, 'wg_switch_at': None}])
         self.register()
-        self.assertEqual(peers(SIM), [{'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': 7400, 'wg_public_key': None, 'wg_endpoint': None}])
+        self.assertEqual(peers(SIM), [{'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': 7400, 'wg_public_key': None, 'wg_endpoint': None, 'wg_next_key': None, 'wg_switch_at': None}])
         self.assertEqual(peers(OTHER), [], 'no binding, no peer')
         with Connection(self.settings) as db:
             authority.add_binding(db, name='other-remote', gateway_node=OTHER, gateway_wire_id=402, sim_node=SIM,
@@ -200,13 +200,14 @@ class NodeAuthorityTests(PostgresCase):
         status, value = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
         self.assertEqual((status, value['peers']), (200, [{
             'node': str(GATEWAY), 'address': ADDRESSES[GATEWAY], 'port': None, 'wg_public_key': gateway_key,
-            'wg_endpoint': 'gateway.example.net:51820'}]))
+            'wg_endpoint': 'gateway.example.net:51820', 'wg_next_key': None, 'wg_switch_at': None}]))
+        self.assertEqual((value['wg_public_key'], value['wg_next_key'], value['wg_switch_at']), (sim_key, None, None))
         status, value = self.call('GET', f'/nodes/{GATEWAY}/peers', node=GATEWAY)
         self.assertEqual((value['peers'][0]['wg_public_key'], value['peers'][0]['wg_endpoint']), (sim_key, None))
 
         # The authority host's peers: every enrolled node with a key, in address order.
         with Connection(self.settings) as db:
-            text, count = authority.wireguard_peers(db)
+            text, count = authority.wireguard_peers(db, time.time())
         self.assertEqual(count, 2)
         self.assertEqual(text, authority.PEERS_HEADER
                          + f'\n[Peer]\n# node {GATEWAY}\nPublicKey = {gateway_key}\nAllowedIPs = 127.7.0.2/32\n'
@@ -220,6 +221,13 @@ class NodeAuthorityTests(PostgresCase):
             self.assertEqual((result.returncode, result.stdout), (0, f'2 WireGuard peers written to {output}.\n'))
             with open(output) as file:
                 self.assertEqual(file.read(), text)
+            # The same peers again: the file is left alone, so a timer may run this often.
+            modified = os.stat(output).st_mtime_ns
+            time.sleep(0.02)
+            result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-wg-peers', '--output', output],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual((result.returncode, result.stdout), (0, f'2 WireGuard peers unchanged in {output}.\n'))
+            self.assertEqual(os.stat(output).st_mtime_ns, modified)
             self.assertEqual(os.listdir(directory), ['wg-peers.conf'])
             missing = os.path.join(directory, 'absent', 'wg-peers.conf')
             result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-wg-peers', '--output', missing],
@@ -250,7 +258,7 @@ class NodeAuthorityTests(PostgresCase):
                              wg_endpoint='[2001:db8::1]:51820')
             # Enrolled again without a key: the node has no WireGuard peers any more.
             authority.enroll(db, GATEWAY, ADDRESSES[GATEWAY])
-            self.assertEqual(authority.wireguard_peers(db)[1], 2)
+            self.assertEqual(authority.wireguard_peers(db, time.time())[1], 2)
             # The database holds the same rules.
             for column, value in (('wg_public_key', b'short'), ('wg_endpoint', 'no port')):
                 with self.assertRaises(psycopg.errors.CheckViolation):
@@ -258,6 +266,124 @@ class NodeAuthorityTests(PostgresCase):
                         db.execute(f'UPDATE node_link_nodes SET {column} = ? WHERE node_id = ?', (value, SIM))
         status, value = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
         self.assertEqual((value['peers'][0]['wg_public_key'], value['peers'][0]['wg_endpoint']), (None, None))
+
+    def test_a_scheduled_wireguard_key_switch(self):
+        key = lambda byte: base64.b64encode(bytes([byte]) * 32).decode()
+        gateway_key, current, following, third = key(0x61), key(0x62), key(0x63), key(0x64)
+        now = int(time.time())
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, ADDRESSES[GATEWAY], wg_public_key=gateway_key)
+            authority.enroll(db, SIM, ADDRESSES[SIM], wg_public_key=current)
+            notice, horizon = authority.KEY_SWITCH_NOTICE_SECONDS, authority.KEY_SWITCH_HORIZON_SECONDS
+            # Refused: too soon, too late, not whole seconds, a node without a key, a node
+            # that is not enrolled, the current key, another node's key, not a key.
+            for node, next_key, at, status in (
+                    (SIM, following, now + notice - 1, 400), (SIM, following, now + horizon + 1, 400),
+                    (SIM, following, float(now + notice), 400), (SIM, following, True, 400),
+                    (OTHER, following, now + notice, 409), (UUID(int=97), following, now + notice, 404),
+                    (SIM, current, now + notice, 409), (SIM, gateway_key, now + notice, 409),
+                    (SIM, 'AQID', now + notice, 400)):
+                with self.assertRaises(authority.AuthorityError, msg=(node, next_key, at)) as caught:
+                    authority.schedule_key_switch(db, node, next_key, at, now)
+                self.assertEqual(caught.exception.status, status, (node, next_key, at))
+            self.assertEqual(authority.schedule_key_switch(db, SIM, following, now + horizon, now), now + horizon)
+            self.assertEqual(authority.schedule_key_switch(db, SIM, following, now + notice, now), now + notice)
+            # A next key names one node too.
+            with self.assertRaises(authority.AuthorityError) as caught:
+                authority.schedule_key_switch(db, GATEWAY, following, now + notice, now)
+            self.assertEqual((caught.exception.status, caught.exception.message),
+                             (409, f'The WireGuard key belongs to node {SIM}'))
+            with self.assertRaises(authority.AuthorityError) as caught:
+                authority.enroll(db, OTHER, ADDRESSES[OTHER], wg_public_key=following)
+            self.assertEqual(caught.exception.status, 409)
+
+        # Until the switch time the peer list gives the current key with the switch, to the
+        # peers and to the node itself; the authority host keeps the current key.
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/peers', node=GATEWAY)
+        self.assertEqual((status, {name: value['peers'][0][name] for name in ('wg_public_key', 'wg_next_key',
+                                                                           'wg_switch_at')}),
+                         (200, {'wg_public_key': current, 'wg_next_key': following, 'wg_switch_at': now + notice}))
+        self.assertEqual((value['wg_public_key'], value['wg_next_key'], value['wg_switch_at']), (gateway_key, None, None))
+        status, value = self.call('GET', f'/nodes/{SIM}/peers', node=SIM)
+        self.assertEqual((value['wg_public_key'], value['wg_next_key'], value['wg_switch_at']),
+                         (current, following, now + notice))
+        self.assertEqual(value['peers'][0]['wg_next_key'], None)
+        with Connection(self.settings) as db:
+            self.assertIn(f'PublicKey = {current}\n', authority.wireguard_peers(db, now + notice - 1)[0])
+            # Scheduling again replaces the pending switch; cancelling drops it, once.
+            authority.schedule_key_switch(db, SIM, third, now + notice + 60, now)
+            row = db.execute('SELECT wg_next_key, wg_switch_at FROM node_link_nodes WHERE node_id = ?', (SIM,)).fetchone()
+            self.assertEqual((authority.encoded_key(row['wg_next_key']), authority.unix(row['wg_switch_at'])),
+                             (third, now + notice + 60))
+            authority.cancel_key_switch(db, SIM, now)
+            with self.assertRaises(authority.AuthorityError) as caught:
+                authority.cancel_key_switch(db, SIM, now)
+            self.assertEqual(caught.exception.status, 404)
+            # Enrolling again states the whole identity and drops a pending switch.
+            authority.schedule_key_switch(db, SIM, following, now + notice, now)
+            authority.enroll(db, SIM, ADDRESSES[SIM], wg_public_key=current)
+            self.assertIsNone(db.execute('SELECT wg_next_key FROM node_link_nodes WHERE node_id = ?',
+                                         (SIM,)).fetchone()['wg_next_key'])
+            authority.schedule_key_switch(db, SIM, following, now + notice, now)
+            # From the switch time the next key is the node's key: the authority host's peers
+            # carry it, and the current key is free for another node.
+            self.assertIn(f'PublicKey = {following}\n', authority.wireguard_peers(db, now + notice)[0])
+            row = db.execute('SELECT wg_public_key, wg_next_key, wg_switch_at FROM node_link_nodes WHERE node_id = ?',
+                             (SIM,)).fetchone()
+            self.assertEqual((authority.encoded_key(row['wg_public_key']), row['wg_next_key'], row['wg_switch_at']),
+                             (following, None, None))
+            with self.assertRaises(authority.AuthorityError) as caught:
+                authority.cancel_key_switch(db, SIM, now + notice)
+            self.assertEqual(caught.exception.status, 404, 'a switch whose time has come is done')
+            authority.enroll(db, OTHER, ADDRESSES[OTHER], wg_public_key=current)
+            authority.enroll(db, OTHER, ADDRESSES[OTHER])
+            # A switch whose time has come by the authority's own clock, at the peer list.
+            authority.schedule_key_switch(db, SIM, third, now + notice, now)
+            with db.write_transaction():
+                db.execute('UPDATE node_link_nodes SET wg_switch_at = ? WHERE node_id = ?',
+                           (authority.moment(time.time() - 1), SIM))
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/peers', node=GATEWAY)
+        self.assertEqual((value['peers'][0]['wg_public_key'], value['peers'][0]['wg_next_key'],
+                          value['peers'][0]['wg_switch_at']), (third, None, None))
+
+        env = {**os.environ, 'GOIP_DATABASE_URL': self.settings.database_url.get_secret_value()}
+
+        def command(*args):
+            result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-wg-key-switch', *args], env=env,
+                                    capture_output=True, text=True, timeout=20)
+            return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+        started = int(time.time())
+        code, out, _ = command(str(SIM), '--wg-public-key', following)
+        self.assertEqual(code, 0)
+        self.assertRegex(out, rf'^Node {SIM} switches to {following.replace("+", "[+]")} at (\d+) \(.*\+00:00\)\.$')
+        at = int(out.split(' at ')[1].split()[0])
+        self.assertTrue(started + 600 <= at <= int(time.time()) + 600, at)
+        self.assertEqual(command(str(SIM), '--cancel'), (0, f'The key switch of node {SIM} is cancelled.', ''))
+        self.assertEqual(command(str(SIM), '--cancel'), (1, '', f'Node {SIM} has no pending key switch'))
+        code, _, error = command(str(SIM), '--wg-public-key', following, '--switch-at', str(int(time.time()) + 10))
+        self.assertEqual((code, error), (1, 'A key switch is 300 s to 30 days ahead'))
+        code, _, error = command(str(SIM), '--cancel', '--switch-at', str(int(time.time()) + 900))
+        self.assertEqual((code, error), (1, '--switch-at goes with --wg-public-key'))
+        code, out, _ = command(str(SIM), '--wg-public-key', following, '--switch-at', str(int(time.time()) + 900))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(command(str(SIM))[0], 2, 'a key or --cancel')
+
+        # The database holds the rules of a switch.
+        with Connection(self.settings) as db:
+            for update in ("wg_next_key = NULL",  # a time without a key
+                           "wg_switch_at = NULL",  # a key without a time
+                           "wg_next_key = wg_public_key",  # the current key
+                           "wg_next_key = '\\x0102'::bytea",  # not 32 bytes
+                           "wg_public_key = NULL, wg_endpoint = NULL"):  # no key to switch from
+                with self.assertRaises(psycopg.errors.CheckViolation, msg=update):
+                    with db.write_transaction():
+                        db.execute(f'UPDATE node_link_nodes SET {update} WHERE node_id = ?', (SIM,))
+            with self.assertRaises(psycopg.errors.UniqueViolation):
+                with db.write_transaction():
+                    db.execute('UPDATE node_link_nodes SET wg_next_key = (SELECT wg_next_key FROM node_link_nodes '
+                               'WHERE node_id = ?), wg_switch_at = clock_timestamp() + interval \'1 hour\' '
+                               'WHERE node_id = ?', (SIM, GATEWAY))
 
     def test_a_binding_through_a_transit_node(self):
         transit = OTHER

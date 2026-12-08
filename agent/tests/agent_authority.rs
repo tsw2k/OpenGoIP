@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use opengoip_agent::authority::{parse_reply, Client, Error, Listed, CHANNEL_REPORTS};
 use opengoip_agent::channel::Peer;
-use opengoip_agent::wireguard::{self, WireGuard};
-use serde_json::json;
+use opengoip_agent::wireguard::{self, Keys, Switch, WireGuard};
+use serde_json::{json, Value};
 
 const NODE: [u8; 16] = [0x11; 16];
 const SOURCE: Ipv4Addr = Ipv4Addr::new(127, 6, 230, 2);
@@ -211,24 +211,28 @@ fn peers_come_with_their_tunnel_address_and_listen_port() {
     let other = wireguard::base64_encode(&[7; 32]);
     let body = json!({"peers": [
         {"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 7400,
-         "wg_public_key": key, "wg_endpoint": "203.0.113.2:51820"},
+         "wg_public_key": key, "wg_endpoint": "203.0.113.2:51820", "wg_next_key": null, "wg_switch_at": null},
         {"node": "33333333-3333-3333-3333-333333333333", "address": "10.9.0.3", "port": null,
-         "wg_public_key": other, "wg_endpoint": null},
+         "wg_public_key": other, "wg_endpoint": null, "wg_next_key": null, "wg_switch_at": null},
         {"node": "44444444-4444-4444-4444-444444444444", "address": "10.9.0.4", "port": null,
-         "wg_public_key": null, "wg_endpoint": null}]});
+         "wg_public_key": null, "wg_endpoint": null, "wg_next_key": null, "wg_switch_at": null}],
+        "wg_public_key": null, "wg_next_key": null, "wg_switch_at": null});
     let seen = serve_once(address, reply("200 OK", &body.to_string()));
-    let peers = client(7422).peers().unwrap();
+    let list = client(7422).peers().unwrap();
+    assert_eq!(list.own, None);
+    let peers = list.peers;
     let first: [u8; 32] = std::array::from_fn(|index| index as u8 + 1);
+    let keys = |public_key| Keys { public_key, next: None };
     assert_eq!(
         peers,
         vec![
             Listed {
                 peer: Peer { node: [0x22; 16], address: Ipv4Addr::new(10, 9, 0, 2), port: Some(7400) },
-                wireguard: Some(WireGuard { public_key: first, endpoint: Some("203.0.113.2:51820".into()) }),
+                wireguard: Some(WireGuard { keys: keys(first), endpoint: Some("203.0.113.2:51820".into()) }),
             },
             Listed {
                 peer: Peer { node: [0x33; 16], address: Ipv4Addr::new(10, 9, 0, 3), port: None },
-                wireguard: Some(WireGuard { public_key: [7; 32], endpoint: None }),
+                wireguard: Some(WireGuard { keys: keys([7; 32]), endpoint: None }),
             },
             Listed {
                 peer: Peer { node: [0x44; 16], address: Ipv4Addr::new(10, 9, 0, 4), port: None },
@@ -241,7 +245,7 @@ fn peers_come_with_their_tunnel_address_and_listen_port() {
 
     let peer = |port: &str, key: &str, endpoint: &str| {
         format!(
-            r#"{{"peers": [{{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": {port}, "wg_public_key": {key}, "wg_endpoint": {endpoint}}}]}}"#
+            r#"{{"peers": [{{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": {port}, "wg_public_key": {key}, "wg_endpoint": {endpoint}, "wg_next_key": null, "wg_switch_at": null}}], "wg_public_key": null, "wg_next_key": null, "wg_switch_at": null}}"#
         )
     };
     let quoted = format!("\"{key}\"");
@@ -264,6 +268,65 @@ fn peers_come_with_their_tunnel_address_and_listen_port() {
             r#"{"peers": [{"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": null}]}"#
                 .into(),
         ),
+    ] {
+        let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
+        let _seen = serve_once(address, reply("200 OK", &broken));
+        assert!(matches!(client(port).peers(), Err(Error::Invalid(_))), "{broken}");
+    }
+}
+
+#[test]
+fn peers_and_the_node_itself_come_with_a_scheduled_key_switch() {
+    let (key, next, own, own_next) = ([1; 32], [2; 32], [3; 32], [4; 32]);
+    let b64 = wireguard::base64_encode;
+    let switching = |public: &[u8; 32], next: Option<(&[u8; 32], Value)>| {
+        let (next, at) = next.map_or((Value::Null, Value::Null), |(key, at)| (json!(b64(key)), at));
+        json!({"wg_public_key": b64(public), "wg_next_key": next, "wg_switch_at": at})
+    };
+    let body = |peer: Value, me: Value| {
+        let mut item = json!({"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": null,
+                              "wg_endpoint": null});
+        item.as_object_mut().unwrap().extend(peer.as_object().unwrap().clone());
+        let mut reply = json!({"peers": [item]});
+        reply.as_object_mut().unwrap().extend(me.as_object().unwrap().clone());
+        reply.to_string()
+    };
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7477);
+    let good = body(
+        switching(&key, Some((&next, json!(1_900_000_000)))),
+        switching(&own, Some((&own_next, json!(1_900_000_300)))),
+    );
+    let _seen = serve_once(address, reply("200 OK", &good));
+    let list = client(7477).peers().unwrap();
+    assert_eq!(
+        list.peers[0].wireguard,
+        Some(WireGuard {
+            keys: Keys { public_key: key, next: Some(Switch { key: next, at: 1_900_000_000 }) },
+            endpoint: None
+        })
+    );
+    assert_eq!(list.own, Some(Keys { public_key: own, next: Some(Switch { key: own_next, at: 1_900_000_300 }) }));
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7478);
+    let _seen = serve_once(address, reply("200 OK", &body(switching(&key, None), switching(&own, None))));
+    assert_eq!(client(7478).peers().unwrap().own, Some(Keys { public_key: own, next: None }));
+
+    let at = || json!(1_900_000_000);
+    let raw = |public: Value, next: Value, at: Value| json!({"wg_public_key": public, "wg_next_key": next, "wg_switch_at": at});
+    let plain = switching(&own, None);
+    // A next key without its time, a time without a next key, a next key without a key, a
+    // next key that is the key or not a key, a time that is not whole seconds; for a peer
+    // and for the node itself; and the node's own fields left out.
+    for (port, broken) in [
+        (7479, body(raw(json!(b64(&key)), json!(b64(&next)), Value::Null), plain.clone())),
+        (7480, body(raw(json!(b64(&key)), Value::Null, at()), plain.clone())),
+        (7481, body(raw(Value::Null, json!(b64(&next)), at()), plain.clone())),
+        (7482, body(raw(json!(b64(&key)), json!(b64(&key)), at()), plain.clone())),
+        (7483, body(raw(json!(b64(&key)), json!("AQID"), at()), plain.clone())),
+        (7484, body(raw(json!(b64(&key)), json!(b64(&next)), json!(1.5)), plain.clone())),
+        (7485, body(switching(&key, None), raw(json!(b64(&own)), json!(b64(&own)), at()))),
+        (7486, body(switching(&key, None), raw(Value::Null, json!(b64(&own_next)), at()))),
+        (7487, body(switching(&key, None), raw(json!(b64(&own)), Value::Null, at()))),
+        (7488, body(switching(&key, None), json!({}))),
     ] {
         let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
         let _seen = serve_once(address, reply("200 OK", &broken));

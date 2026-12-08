@@ -15,11 +15,18 @@
 //! operator's `wg-quick` file without its `wg-quick` keys, with the checked peers and runs
 //! `wg syncconf`, so that peers the authority no longer lists go and the interface, its
 //! private key and the authority's own peer stay as the base sets them.
+//!
+//! A node's key changes by a scheduled switch (NL-12): the authority lists the next key and
+//! the switch time, and from that time the agent writes the next key for that peer. For the
+//! node itself the file names, in an `[Interface]` section, the public key the interface must
+//! hold now; root chooses between the base private key and the next private key the
+//! operator placed beside the base (`--next-key`) by that public key, and refuses one it
+//! does not hold.
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -101,20 +108,52 @@ pub fn valid_endpoint(text: &str) -> bool {
         })
 }
 
+/// The public key of a WireGuard private key, as `wg pubkey` derives it (X25519).
+pub fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    curve25519_dalek::montgomery::MontgomeryPoint::mul_base_clamped(*private).to_bytes()
+}
+
+/// A scheduled switch to a node's next WireGuard key (NL-12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    pub key: [u8; 32],
+    /// Unix seconds; the next key is in force from then on.
+    pub at: i64,
+}
+
+/// A node's WireGuard keys as the authority lists them: the key in force when the authority
+/// answered, and a scheduled switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keys {
+    pub public_key: [u8; 32],
+    pub next: Option<Switch>,
+}
+
+impl Keys {
+    /// The key in force at `now` (Unix seconds), by this node's clock.
+    pub fn at(&self, now: i64) -> [u8; 32] {
+        match self.next {
+            Some(switch) if now >= switch.at => switch.key,
+            _ => self.public_key,
+        }
+    }
+}
+
 /// A node's WireGuard identity as the authority lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireGuard {
-    pub public_key: [u8; 32],
+    pub keys: Keys,
     /// The underlay `host:port` of a node that others reach directly; None for a NAT node.
     pub endpoint: Option<String>,
 }
 
-/// One WireGuard peer of this node.
+/// One WireGuard peer of this node, with the key in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WgPeer {
     pub node: [u8; 16],
     pub address: Ipv4Addr,
-    pub wireguard: WireGuard,
+    pub public_key: [u8; 32],
+    pub endpoint: Option<String>,
 }
 
 /// Why a listed peer has no `[Peer]` section.
@@ -135,34 +174,47 @@ impl LeftOut {
     }
 }
 
-/// The WireGuard peers of the authority's peer list, and the nodes left out with why.
-pub fn select(listed: &[Listed], reserved: &[Ipv4Addr]) -> (Vec<WgPeer>, Vec<([u8; 16], LeftOut)>) {
+/// The WireGuard peers of the authority's peer list with their keys in force at `now`, and
+/// the nodes left out with why.
+pub fn select(listed: &[Listed], reserved: &[Ipv4Addr], now: i64) -> (Vec<WgPeer>, Vec<([u8; 16], LeftOut)>) {
     let (mut peers, mut left_out) = (Vec::new(), Vec::new());
     for item in listed {
         let (node, address) = (item.peer.node, item.peer.address);
         match &item.wireguard {
             None => left_out.push((node, LeftOut::NoKey)),
             Some(_) if reserved.contains(&address) => left_out.push((node, LeftOut::ReservedAddress)),
-            Some(wireguard) => peers.push(WgPeer { node, address, wireguard: wireguard.clone() }),
+            Some(wireguard) => peers.push(WgPeer {
+                node,
+                address,
+                public_key: wireguard.keys.at(now),
+                endpoint: wireguard.endpoint.clone(),
+            }),
         }
     }
     (peers, left_out)
 }
 
-/// The peers file: one `[Peer]` section per peer, in address order. A NAT node (`nat`)
+/// The peers file: the public key this node's interface must hold now, when the operator
+/// enrolled one, then one `[Peer]` section per peer, in address order. A NAT node (`nat`)
 /// keeps every peer with an endpoint alive.
-pub fn render(peers: &[WgPeer], nat: bool) -> String {
+pub fn render(own: Option<&[u8; 32]>, peers: &[WgPeer], nat: bool) -> String {
     let mut peers: Vec<&WgPeer> = peers.iter().collect();
     peers.sort_by_key(|peer| peer.address);
     let mut text = String::from("# WireGuard peers from the OpenGoIP authority, written by opengoip-agent.\n");
+    if let Some(key) = own {
+        text.push_str(&format!(
+            "\n[Interface]\n# the public key this node's interface holds now\nPublicKey = {}\n",
+            base64_encode(key)
+        ));
+    }
     for peer in peers {
         text.push_str(&format!(
             "\n[Peer]\n# node {}\nPublicKey = {}\nAllowedIPs = {}/32\n",
             format_uuid(&peer.node),
-            base64_encode(&peer.wireguard.public_key),
+            base64_encode(&peer.public_key),
             peer.address
         ));
-        if let Some(endpoint) = &peer.wireguard.endpoint {
+        if let Some(endpoint) = &peer.endpoint {
             text.push_str(&format!("Endpoint = {endpoint}\n"));
             if nat {
                 text.push_str(&format!("PersistentKeepalive = {KEEPALIVE_SECONDS}\n"));
@@ -195,9 +247,9 @@ impl PeerFile {
         PeerFile { path, nat, written: None }
     }
 
-    /// Write `peers` unless the file already holds them; true when it was written.
-    pub fn update(&mut self, peers: &[WgPeer]) -> std::io::Result<bool> {
-        let text = render(peers, self.nat);
+    /// Write `own` and `peers` unless the file already holds them; true when it was written.
+    pub fn update(&mut self, own: Option<&[u8; 32]>, peers: &[WgPeer]) -> std::io::Result<bool> {
+        let text = render(own, peers, self.nat);
         if self.written.as_deref() == Some(text.as_str()) {
             return Ok(false);
         }
@@ -249,6 +301,8 @@ pub struct Base {
     pub keys: HashSet<[u8; 32]>,
     /// The interface's own addresses and every address the base peers allow, as written.
     pub addresses: HashSet<String>,
+    /// The interface's private key, and where its line is in `text`.
+    pub private_key: Option<([u8; 32], std::ops::Range<usize>)>,
 }
 
 /// The operator's base configuration, without the keys only `wg-quick` takes. A base that
@@ -272,6 +326,14 @@ pub fn strip_base(text: &str) -> Result<Base, String> {
                     base.addresses.extend(value.split(',').map(|item| item.trim().to_string()));
                 }
                 continue;
+            }
+            Line::Pair(key, value) if section == "interface" && key == "privatekey" => {
+                if base.private_key.is_some() {
+                    return Err(format!("line {number}: PrivateKey appears twice"));
+                }
+                let private = parse_key(value).ok_or_else(|| format!("line {number}: not a private key"))?;
+                let start = base.text.len();
+                base.private_key = Some((private, start..start + raw.len() + 1));
             }
             Line::Pair(key, value) if section == "peer" && key == "publickey" => {
                 base.keys.insert(parse_key(value).ok_or_else(|| format!("line {number}: not a public key"))?);
@@ -306,13 +368,24 @@ struct Pending {
     keepalive: Option<u16>,
 }
 
+/// A checked peers file: the public key the interface must hold now, if it names one, and
+/// the peers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    pub interface_key: Option<[u8; 32]>,
+    pub peers: Vec<CheckedPeer>,
+}
+
 impl Pending {
-    fn finish(self, base: &Base, peers: &mut Vec<CheckedPeer>) -> Result<(), String> {
-        let line = self.line;
+    fn finish(self, base: &Base, checked: &mut Checked) -> Result<(), String> {
+        let (line, peers) = (self.line, &mut checked.peers);
         let (Some(public_key), Some(address)) = (self.public_key, self.address) else {
             return Err(format!("line {line}: a peer needs PublicKey and AllowedIPs"));
         };
-        if base.keys.contains(&public_key) || peers.iter().any(|peer| peer.public_key == public_key) {
+        if base.keys.contains(&public_key)
+            || checked.interface_key == Some(public_key)
+            || peers.iter().any(|peer| peer.public_key == public_key)
+        {
             return Err(format!("line {line}: the public key appears twice"));
         }
         let taken = [format!("{address}/32"), address.to_string()];
@@ -327,23 +400,53 @@ impl Pending {
     }
 }
 
-/// Check a peers file against the tunnel network and the base configuration.
-pub fn check_peers(text: &str, network: (Ipv4Addr, u8), base: &Base) -> Result<Vec<CheckedPeer>, String> {
-    let mut peers = Vec::new();
-    let mut current: Option<Pending> = None;
+/// Where a peers file is while it is read.
+enum Place {
+    Start,
+    /// In the `[Interface]` section that comes first, if any.
+    Interface(usize),
+    Peer(Pending),
+}
+
+/// Check a peers file against the tunnel network and the base configuration: an optional
+/// first `[Interface]` section with only the `PublicKey` the interface must hold now, then
+/// `[Peer]` sections.
+pub fn check_peers(text: &str, network: (Ipv4Addr, u8), base: &Base) -> Result<Checked, String> {
+    let mut checked = Checked::default();
+    let mut place = Place::Start;
     for (number, _, parsed) in lines(text) {
         let error = |message: &str| format!("line {number}: {message}");
         match parsed? {
             Line::Blank => {}
-            Line::Section(name) if name.eq_ignore_ascii_case("peer") => {
-                if let Some(pending) = current.take() {
-                    pending.finish(base, &mut peers)?;
-                }
-                current = Some(Pending { line: number, ..Pending::default() });
+            Line::Section(name) if name.eq_ignore_ascii_case("interface") && matches!(place, Place::Start) => {
+                place = Place::Interface(number);
             }
-            Line::Section(name) => return Err(error(&format!("only [Peer] sections, not [{name}]"))),
+            Line::Section(name) if name.eq_ignore_ascii_case("peer") => {
+                match std::mem::replace(&mut place, Place::Peer(Pending { line: number, ..Pending::default() })) {
+                    Place::Peer(pending) => pending.finish(base, &mut checked)?,
+                    Place::Interface(line) if checked.interface_key.is_none() => {
+                        return Err(format!("line {line}: [Interface] needs PublicKey"))
+                    }
+                    _ => {}
+                }
+            }
+            Line::Section(name) => {
+                return Err(error(&format!(
+                    "only one first [Interface] with PublicKey and [Peer] sections, not [{name}]"
+                )))
+            }
             Line::Pair(key, value) => {
-                let Some(peer) = current.as_mut() else { return Err(error("a key outside a [Peer] section")) };
+                let peer = match &mut place {
+                    Place::Peer(peer) => peer,
+                    Place::Interface(_) if key == "publickey" && checked.interface_key.is_none() => {
+                        checked.interface_key = Some(parse_key(value).ok_or_else(|| error("not a public key"))?);
+                        continue;
+                    }
+                    Place::Interface(_) => {
+                        return Err(error(&format!("`{key}` is not allowed in [Interface] or appears twice")))
+                    }
+                    Place::Start => return Err(error("a key outside a section")),
+                };
                 match key.as_str() {
                     "publickey" if peer.public_key.is_none() => {
                         peer.public_key = Some(parse_key(value).ok_or_else(|| error("not a public key"))?);
@@ -367,15 +470,23 @@ pub fn check_peers(text: &str, network: (Ipv4Addr, u8), base: &Base) -> Result<V
             }
         }
     }
-    if let Some(pending) = current {
-        pending.finish(base, &mut peers)?;
+    match place {
+        Place::Peer(pending) => pending.finish(base, &mut checked)?,
+        Place::Interface(line) if checked.interface_key.is_none() => {
+            return Err(format!("line {line}: [Interface] needs PublicKey"))
+        }
+        _ => {}
     }
-    Ok(peers)
+    Ok(checked)
 }
 
-/// The base configuration followed by the checked peers, as `wg syncconf` takes it.
-pub fn merge(base: &Base, peers: &[CheckedPeer]) -> String {
+/// The base configuration, with `private_key` in place of its own when given, followed by
+/// the checked peers, as `wg syncconf` takes it.
+pub fn merge(base: &Base, private_key: Option<&[u8; 32]>, peers: &[CheckedPeer]) -> String {
     let mut text = base.text.clone();
+    if let (Some(key), Some((_, line))) = (private_key, &base.private_key) {
+        text.replace_range(line.clone(), &format!("PrivateKey = {}\n", base64_encode(key)));
+    }
     for peer in peers {
         text.push_str(&format!(
             "\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32\n",
@@ -401,16 +512,41 @@ pub struct Apply {
     pub peers: PathBuf,
     pub merged: PathBuf,
     pub wg: PathBuf,
+    /// The next private key, as `wg genkey` writes it, readable by root only (NL-12).
+    pub next_key: PathBuf,
 }
 
 pub const APPLY_USAGE: &str = "usage: opengoip-agent --wireguard-apply --interface NAME --network A.B.C.D/N \
-     [--base PATH] [--peers PATH] [--merged PATH] [--wg PATH]";
+     [--base PATH] [--peers PATH] [--merged PATH] [--wg PATH] [--next-key PATH]";
+
+/// Which private key the interface holds after an apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Base,
+    Next,
+}
+
+impl Held {
+    pub fn name(self) -> &'static str {
+        match self {
+            Held::Base => "base",
+            Held::Next => "next",
+        }
+    }
+}
+
+/// What an apply set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    pub peers: usize,
+    pub key: Held,
+}
 
 impl Apply {
     /// The options after `--wireguard-apply`.
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Apply, String> {
-        let (mut interface, mut network, mut base, mut peers, mut merged, mut wg) =
-            (None, None, None, None, None, None);
+        let (mut interface, mut network, mut base, mut peers, mut merged, mut wg, mut next_key) =
+            (None, None, None, None, None, None, None);
         let mut args = args.peekable();
         while let Some(option) = args.next() {
             let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
@@ -421,6 +557,7 @@ impl Apply {
                 "--peers" => &mut peers,
                 "--merged" => &mut merged,
                 "--wg" => &mut wg,
+                "--next-key" => &mut next_key,
                 _ => return Err(format!("unknown option {option}")),
             };
             *slot = Some(value);
@@ -437,14 +574,43 @@ impl Apply {
             peers: PathBuf::from(peers.unwrap_or_else(|| "/run/opengoip-agent/wg-peers.conf".into())),
             merged: PathBuf::from(merged.unwrap_or_else(|| format!("/run/opengoip-wireguard/{interface}.conf"))),
             wg: PathBuf::from(wg.unwrap_or_else(|| "wg".into())),
+            next_key: PathBuf::from(next_key.unwrap_or_else(|| format!("/etc/wireguard/{interface}.next.key"))),
             network,
             interface,
         })
     }
 
-    /// Check the peers file and set the interface to the base and those peers. None when
-    /// there is no peers file yet: the interface keeps what it has.
-    pub fn run(&self) -> Result<Option<usize>, String> {
+    /// The private key whose public key is `wanted`: the base's, or the next one. A next
+    /// private key that others may read is refused.
+    pub fn choose_key(&self, base: &Base, wanted: Option<[u8; 32]>) -> Result<(Held, Option<[u8; 32]>), String> {
+        let Some(wanted) = wanted else { return Ok((Held::Base, None)) };
+        let Some((private, _)) = &base.private_key else {
+            return Err(format!("{}: no PrivateKey for the interface key", self.base.display()));
+        };
+        if public_key(private) == wanted {
+            return Ok((Held::Base, None));
+        }
+        let path = self.next_key.display();
+        let refused =
+            |why: String| format!("the interface key {} is not the base's and {path} {why}", base64_encode(&wanted));
+        let metadata =
+            std::fs::metadata(&self.next_key).map_err(|error| refused(format!("cannot be read: {error}")))?;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(format!("{path}: the next private key is readable by others"));
+        }
+        let text =
+            std::fs::read_to_string(&self.next_key).map_err(|error| refused(format!("cannot be read: {error}")))?;
+        let next = parse_key(text.trim()).ok_or_else(|| format!("{path}: not a private key"))?;
+        if public_key(&next) != wanted {
+            return Err(refused("does not hold it".into()));
+        }
+        Ok((Held::Next, Some(next)))
+    }
+
+    /// Check the peers file and set the interface to the base and those peers, with the
+    /// private key the file names. None when there is no peers file yet: the interface keeps
+    /// what it has.
+    pub fn run(&self) -> Result<Option<Applied>, String> {
         let peers = match std::fs::read_to_string(&self.peers) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -454,6 +620,7 @@ impl Apply {
         let base = strip_base(&base).map_err(|error| format!("{}: {error}", self.base.display()))?;
         let checked =
             check_peers(&peers, self.network, &base).map_err(|error| format!("{}: {error}", self.peers.display()))?;
+        let (held, private_key) = self.choose_key(&base, checked.interface_key)?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -461,7 +628,7 @@ impl Apply {
             .mode(0o600)
             .open(&self.merged)
             .map_err(|error| format!("{}: {error}", self.merged.display()))?;
-        file.write_all(merge(&base, &checked).as_bytes())
+        file.write_all(merge(&base, private_key.as_ref(), &checked.peers).as_bytes())
             .map_err(|error| format!("{}: {error}", self.merged.display()))?;
         drop(file);
         let status = Command::new(&self.wg)
@@ -473,6 +640,6 @@ impl Apply {
         if !status.success() {
             return Err(format!("{} syncconf {}: {status}", self.wg.display(), self.interface));
         }
-        Ok(Some(checked.len()))
+        Ok(Some(Applied { peers: checked.peers.len(), key: held }))
     }
 }

@@ -1,7 +1,8 @@
 """Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-10, NL-12, NL-17, NL-18, NL-27).
 
 The authority enrolls nodes with the tunnel address they call from and, optionally,
-their WireGuard public key and underlay endpoint, keeps the
+their WireGuard public key and underlay endpoint, schedules the switch of a node to its
+next WireGuard key, keeps the
 Ed25519 grant keys and the ledger of cross-site bindings, and serves the node
 control plane as plain HTTP on its WireGuard tunnel address. Nodes report the RTT of
 their channels with each heartbeat; a binding between two NAT nodes gets the transit
@@ -55,6 +56,10 @@ NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
 LABEL = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
 # The keepalive toward a peer with an endpoint, below common NAT timeouts (as the agent).
 KEEPALIVE_SECONDS = 25
+# A WireGuard key switch is scheduled at least this far ahead, so that every holder of the
+# node's key reads it from the peer list in time, and at most this far (NL-12).
+KEY_SWITCH_NOTICE_SECONDS = 300
+KEY_SWITCH_HORIZON_SECONDS = 30 * 86400
 PEERS_HEADER = '# WireGuard peers of the enrolled nodes, written by the OpenGoIP authority.\n'
 WRAP_CONTEXT = b'OpenGoIP Node Link grant key\x00'
 NIL = UUID(int=0)
@@ -148,25 +153,78 @@ def enroll(db, node, tunnel_address, *, wg_public_key=None, wg_endpoint=None):
         if owner and owner['node_id'] != node:
             raise AuthorityError(409, f'Tunnel address {address} belongs to node {owner["node_id"]}')
         if key is not None:
-            owner = db.execute('SELECT node_id FROM node_link_nodes WHERE wg_public_key = ?', (key,)).fetchone()
+            owner = key_owner(db, key)
             if owner and owner['node_id'] != node:
                 raise AuthorityError(409, f'The WireGuard key belongs to node {owner["node_id"]}')
         db.execute('INSERT INTO node_link_nodes(node_id, tunnel_address, wg_public_key, wg_endpoint) '
                    'VALUES (?, ?, ?, ?) ON CONFLICT (node_id) DO UPDATE SET '
                    'tunnel_address = EXCLUDED.tunnel_address, wg_public_key = EXCLUDED.wg_public_key, '
-                   'wg_endpoint = EXCLUDED.wg_endpoint',
+                   'wg_endpoint = EXCLUDED.wg_endpoint, wg_next_key = NULL, wg_switch_at = NULL',
                    (node, str(address), key, wg_endpoint))
     return node
+
+
+def key_owner(db, key):
+    """The node whose current or next WireGuard key is `key`, or None."""
+    return db.execute('SELECT node_id FROM node_link_nodes WHERE wg_public_key = ? OR wg_next_key = ?',
+                      (key, key)).fetchone()
+
+
+def switch_keys(db, now):
+    """Make the next key the node's key for every switch whose time has come (NL-12)."""
+    with db.write_transaction():
+        db.execute('UPDATE node_link_nodes SET wg_public_key = wg_next_key, wg_next_key = NULL, wg_switch_at = NULL '
+                   'WHERE wg_switch_at <= ?', (moment(now),))
+
+
+def schedule_key_switch(db, node, wg_public_key, switch_at, now):
+    """Schedule `node` to switch to the WireGuard key `wg_public_key` at `switch_at` (Unix
+    seconds), from `KEY_SWITCH_NOTICE_SECONDS` to `KEY_SWITCH_HORIZON_SECONDS` ahead. Every
+    holder of the node's key switches then by its own clock, and the node's interface takes
+    the next private key that the operator placed beside its base configuration (NL-12).
+    A pending switch is replaced."""
+    node, key = node_uuid(node), wireguard_key(wg_public_key)
+    if type(switch_at) is not int or not now + KEY_SWITCH_NOTICE_SECONDS <= switch_at <= now + KEY_SWITCH_HORIZON_SECONDS:
+        raise AuthorityError(400, f'A key switch is {KEY_SWITCH_NOTICE_SECONDS} s to '
+                                  f'{KEY_SWITCH_HORIZON_SECONDS // 86400} days ahead')
+    switch_keys(db, now)
+    with db.write_transaction():
+        row = db.execute('SELECT wg_public_key FROM node_link_nodes WHERE node_id = ?', (node,)).fetchone()
+        if row is None:
+            raise AuthorityError(404, f'Node {node} is not enrolled')
+        if row['wg_public_key'] is None:
+            raise AuthorityError(409, f'Node {node} has no WireGuard key to switch from; enroll it with one')
+        if bytes(row['wg_public_key']) == key:
+            raise AuthorityError(409, 'The next WireGuard key is the current one')
+        owner = key_owner(db, key)
+        if owner and owner['node_id'] != node:
+            raise AuthorityError(409, f'The WireGuard key belongs to node {owner["node_id"]}')
+        db.execute('UPDATE node_link_nodes SET wg_next_key = ?, wg_switch_at = ? WHERE node_id = ?',
+                   (key, moment(switch_at), node))
+    return switch_at
+
+
+def cancel_key_switch(db, node, now):
+    """Drop the pending key switch of `node`; one whose time has come cannot be cancelled."""
+    node = node_uuid(node)
+    switch_keys(db, now)
+    with db.write_transaction():
+        row = db.execute('UPDATE node_link_nodes SET wg_next_key = NULL, wg_switch_at = NULL '
+                         'WHERE node_id = ? AND wg_next_key IS NOT NULL RETURNING node_id', (node,)).fetchone()
+    if row is None:
+        raise AuthorityError(404, f'Node {node} has no pending key switch')
 
 
 def encoded_key(value):
     return None if value is None else base64.b64encode(bytes(value)).decode()
 
 
-def wireguard_peers(db):
+def wireguard_peers(db, now):
     """The `[Peer]` sections of every enrolled node with a WireGuard key, in the agent's
-    format, for the authority host's interface: it holds a peer for each node. The root
-    helper (`opengoip-agent --wireguard-apply`) applies the text there too."""
+    format, for the authority host's interface: it holds a peer for each node, with the key
+    in force at `now`. The root helper (`opengoip-agent --wireguard-apply`) applies the text
+    there too."""
+    switch_keys(db, now)
     rows = db.execute('SELECT node_id, host(tunnel_address) AS address, wg_public_key, wg_endpoint '
                       'FROM node_link_nodes WHERE wg_public_key IS NOT NULL ORDER BY tunnel_address').fetchall()
     text = PEERS_HEADER
@@ -179,7 +237,15 @@ def wireguard_peers(db):
 
 
 def write_peers(path, text):
-    """Replace `path` in one step, as the agent does: a reader sees the old file or the new."""
+    """Replace `path` in one step, as the agent does: a reader sees the old file or the new.
+    A file that already holds `text` is left alone, so that a timer can run this often and a
+    path unit sees only changes. True when written."""
+    try:
+        with open(path, encoding='utf-8') as file:
+            if file.read() == text:
+                return False
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass
     directory, name = os.path.split(os.path.abspath(path))
     partial = os.path.join(directory, f'.{name}.partial')
     descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
@@ -188,6 +254,7 @@ def write_peers(path, text):
         file.flush()
         os.fsync(file.fileno())
     os.replace(partial, path)
+    return True
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
@@ -417,16 +484,26 @@ def bindings(db, node, address):
     } for item in rows]}
 
 
-def peers(db, node, address):
+def key_fields(item):
+    return {'wg_public_key': encoded_key(item['wg_public_key']), 'wg_next_key': encoded_key(item['wg_next_key']),
+            'wg_switch_at': None if item['wg_switch_at'] is None else unix(item['wg_switch_at'])}
+
+
+def peers(db, node, address, now):
     """The nodes that `node` must hold channels to for its live bindings: the other end of a
     direct binding, every transit candidate of a binding through a transit node, and both ends
     of a binding that lists `node` as a transit candidate. Each with its tunnel address, once
     it registered as `public` its listen port, and its WireGuard key and endpoint (NL-12).
-    The ends hold channels to every candidate, so that they can measure them (NL-10)."""
+    The ends hold channels to every candidate, so that they can measure them (NL-10). Keys
+    are those in force at `now`, with a scheduled switch; the caller's own come beside."""
     row = caller(db, node, address)
     me = row['node_id']
+    switch_keys(db, now)
+    own = db.execute('SELECT wg_public_key, wg_next_key, wg_switch_at FROM node_link_nodes WHERE node_id = ?',
+                     (me,)).fetchone()
     rows = db.execute(
-        'SELECT node_id, host(tunnel_address) AS address, listen_port, wg_public_key, wg_endpoint '
+        'SELECT node_id, host(tunnel_address) AS address, listen_port, wg_public_key, wg_endpoint, wg_next_key, '
+        'wg_switch_at '
         'FROM node_link_nodes WHERE node_id <> ? AND node_id IN ('
         'SELECT CASE WHEN b.gateway_node = ? THEN b.sim_node ELSE b.gateway_node END FROM node_link_bindings b '
         'WHERE ? IN (b.gateway_node, b.sim_node) AND b.released_at IS NULL '
@@ -439,8 +516,8 @@ def peers(db, node, address):
         'WHERE t.node_id = ? AND b.released_at IS NULL) '
         'ORDER BY node_id', (me, me, me, me, me, me)).fetchall()
     return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port'],
-                       'wg_public_key': encoded_key(item['wg_public_key']), 'wg_endpoint': item['wg_endpoint']}
-                      for item in rows]}
+                       'wg_endpoint': item['wg_endpoint'], **key_fields(item)} for item in rows],
+            **key_fields(own)}
 
 
 def granted(db, settings, row, generation, now):
@@ -577,7 +654,7 @@ def application(settings, *, clock=time.time, connect=Connection):
             if path[0] == 'nodes' and path[2] == 'heartbeat':
                 return heartbeat(db, path[1], address, body, now)
             if path[0] == 'nodes' and path[2] == 'peers':
-                return peers(db, path[1], address)
+                return peers(db, path[1], address, now)
             if path[0] == 'nodes':
                 return bindings(db, path[1], address)
             if path[0] == 'grant-keys':
