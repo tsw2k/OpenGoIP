@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repository_version": "0.18-en",
-  "generated_on": "2026-12-07",
+  "generated_on": "2026-12-08",
   "files": [
     {
       "path": ".github/workflows/postgres-release.yml",
@@ -80,8 +80,8 @@
     },
     {
       "path": "agent/README.md",
-      "bytes": 29042,
-      "sha256": "6d8a97f02f627c6ec986ec941c8d7292c4adf1d1ae663b85f1b1626efca549eb"
+      "bytes": 31455,
+      "sha256": "3588cb82206efb0e2c5095a68c62ae20b10319a158ed7b42548c4129b394b41a"
     },
     {
       "path": "agent/deploy/gateway-authority.conf.example",
@@ -115,8 +115,8 @@
     },
     {
       "path": "agent/deploy/transit-node.conf.example",
-      "bytes": 1732,
-      "sha256": "e9fcefe78043bf148536b574fbd03741d264f4ac20c1a9b66c3e47d48f259adb"
+      "bytes": 2072,
+      "sha256": "91db22822e08425c5f096a1f000266e1413274053240b6a931ef4221efabbed7"
     },
     {
       "path": "agent/rustfmt.toml",
@@ -135,8 +135,8 @@
     },
     {
       "path": "agent/src/authority.rs",
-      "bytes": 14909,
-      "sha256": "5df3521f64ffbed0ecf6fa9ed8b3a079e3f3145875e0dee579f71b6db357a04a"
+      "bytes": 17069,
+      "sha256": "4ea4632adfd4604cf3801e7bb62e47b4f87cf1ba5770b2ac7493668732b84c80"
     },
     {
       "path": "agent/src/card_trace.rs",
@@ -150,8 +150,8 @@
     },
     {
       "path": "agent/src/config.rs",
-      "bytes": 20368,
-      "sha256": "1bda291011b4cd4fa6bd0cf18e609bb35ce7a73482c6dfda52b28ca43d7661bd"
+      "bytes": 20458,
+      "sha256": "a52adb20edae0715f03c2b801bb8b4e536ef0f10776ddced1f0b29846ec0cbbf"
     },
     {
       "path": "agent/src/datagrams.rs",
@@ -185,8 +185,8 @@
     },
     {
       "path": "agent/src/local.rs",
-      "bytes": 37204,
-      "sha256": "264e74e6ad3922c751d3b53c04b019d795efe48b76e7fbe68dd839a906612a2c"
+      "bytes": 41196,
+      "sha256": "0765e7d635a29db26177c93dd88aa46031e953aed214f17d0111092eae250384"
     },
     {
       "path": "agent/src/main.rs",
@@ -240,8 +240,8 @@
     },
     {
       "path": "agent/tests/agent_authority.rs",
-      "bytes": 13341,
-      "sha256": "ca6875aad9062e4278b2d0a95024350a59f66ca74e9e458c0e21ac6ae216d66a"
+      "bytes": 19155,
+      "sha256": "09f8e1b1e9cf7d7833af5c72a905a0c35dc630bd052bb4c9335e9c1cd892ed2d"
     },
     {
       "path": "agent/tests/agent_config.rs",
@@ -260,8 +260,8 @@
     },
     {
       "path": "agent/tests/agent_process.rs",
-      "bytes": 65836,
-      "sha256": "54680237e1e01be8efbd706e1ceb686b05772747ffdbb76382eed1880548625a"
+      "bytes": 75351,
+      "sha256": "ac014bf3a586ce8ed430230d9b0d80513ffa1cab47917d56e4c0051623525461"
     },
     {
       "path": "agent/tests/epoch.rs",
@@ -610,8 +610,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 27048,
-      "sha256": "75c25d9756330540fc872710c04eaac0f43391c6069e678b4dafd67c2d13bce2"
+      "bytes": 27536,
+      "sha256": "79f15ac4cdf3e1212125710f626f27b0ee62680333d055b4cad31a7ee8bfacd2"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -620,8 +620,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 41071,
-      "sha256": "0b3c609f84848585cce1e84c3c69bb785d78c742cc7c4bff3f7675a24a9571bc"
+      "bytes": 42748,
+      "sha256": "561033a6c11bd9f64d07e3ed95c4bce81fb1058bf1bf0553f6ca668126dca9f6"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -700,8 +700,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 32897,
-      "sha256": "ff6a015668765890bd2ee2e2e165a9b3f64bdadbe8a87c01ea5ba0f6e1d18967"
+      "bytes": 33756,
+      "sha256": "fe7a454d3fd45aaba5b502bcdcddbbc9fd315e393eef8862efaf39ce908b5924"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -750,8 +750,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 43295,
-      "sha256": "28749bc20ab7f57e14e7b7adb73f08947afc3d0803c2af4443e284ddc17b7e7a"
+      "bytes": 45830,
+      "sha256": "1060747cf6d9313de53095100235a76283c8f14444f32a2c9914c2ad8b54a1d0"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -1149,6 +1149,11 @@
       "sha256": "54d848554860fc4530ecef44fcdebb5d24cbf4f356bade1aa042723a3ee45106"
     },
     {
+      "path": "docs/stage_reports/33_RESULT_EN.md",
+      "bytes": 17610,
+      "sha256": "2b9da9c7986307fbe75d5fb63a2f1d50edda20df28d95022fe536a4076af3260"
+    },
+    {
       "path": "docs/summary_dashboard_references.json",
       "bytes": 447,
       "sha256": "3a2064d1c8fa3c6c6cfe6dbec45810580491950f8f41fc28af2dfb7af4b41550"
@@ -1170,8 +1175,8 @@
     },
     {
       "path": "goipcontrol/__main__.py",
-      "bytes": 13277,
-      "sha256": "85f830a736c73feaea685c918a2909872f7a7ce99f08334935c3b0ae99b369d8"
+      "bytes": 13461,
+      "sha256": "68ad2f1ccd316903604379abd7670eefd89f497ea3188fe8029ed883509d9069"
     },
     {
       "path": "goipcontrol/activity.py",
@@ -1220,8 +1225,8 @@
     },
     {
       "path": "goipcontrol/database.py",
-      "bytes": 5646,
-      "sha256": "040afe202375b662f05c4aa1ec75bbd0226aa8fa8b26c349d0cd1d748f46d9ce"
+      "bytes": 5704,
+      "sha256": "a5573d9f85156e25544522836f51c0e56927033df4774ac8c460f557479a4c1d"
     },
     {
       "path": "goipcontrol/device_connections.py",
@@ -1544,6 +1549,11 @@
       "sha256": "2fadc78616a51bf8c145926b71ae4c5f7ea67bac703d5ef77338a78b85cb470b"
     },
     {
+      "path": "goipcontrol/migrations/049_node_link_transit_selection.sql",
+      "bytes": 1498,
+      "sha256": "80c9be380a6bffea786752bc3b2fc1335b1b7b1b67e842d80382189b27214324"
+    },
+    {
       "path": "goipcontrol/native_call.py",
       "bytes": 8708,
       "sha256": "2ed5ad48c792c830139ca2b8d72d9b796000bca477b905d47a16bb08b2f0b156"
@@ -1585,8 +1595,8 @@
     },
     {
       "path": "goipcontrol/node_authority.py",
-      "bytes": 25335,
-      "sha256": "504438b0d174872ac488c443ab7b8a459df33ef05112c523a8e9920d24663572"
+      "bytes": 31362,
+      "sha256": "4955b8f95531338c6f5339a369bc931040a70221b4aec02ed24b08d5c8abae37"
     },
     {
       "path": "goipcontrol/node_identity.py",
@@ -131680,13 +131690,13 @@
     },
     {
       "path": "tests_postgres/test_node_authority.py",
-      "bytes": 27533,
-      "sha256": "c153d840d7a00f3a53b235b553c9fc87df8e065b3e805f35e6251dd49dca0ce8"
+      "bytes": 39970,
+      "sha256": "6f157e103f890ec8ef8708065a8223a43e1dafa5c09c8588eb9f5e91327f8c48"
     },
     {
       "path": "tests_postgres/test_node_authority_agents.py",
-      "bytes": 21900,
-      "sha256": "3e2db24e28bcb608c4777c9c3fdac5e87bef21580963ba87ac26bee11233e3a0"
+      "bytes": 25534,
+      "sha256": "f3ab3673198fb150e2a5e402fd0b2e2229fb9d831a765e831df38a963618bdd6"
     },
     {
       "path": "tests_postgres/test_node_link.py",

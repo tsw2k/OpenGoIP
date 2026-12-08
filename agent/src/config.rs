@@ -21,7 +21,7 @@
 //! | `listen` | Node Link listen port; makes the node `public` |
 //! | `ping_interval`, `silence_limit`, `hello_timeout`, `redial` | Channel timers in seconds |
 //! | `authority` | The authority's tunnel address and port, `address:port` |
-//! | `authority_interval` | Seconds between heartbeats and refreshes of keys, bindings and peers; default 30 |
+//! | `authority_interval` | Seconds between heartbeats and refreshes of keys, bindings and peers; default 30. Above 120 the authority's transit selection finds no fresh channel report from this node |
 //! | `wireguard_peers` | With `authority`: the file to write the WireGuard peers of the authority's peer list to, for `--wireguard-apply` |
 //!
 //! `[peer]`, without an authority only: `node`, `address` (its tunnel address) and, for a

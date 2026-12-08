@@ -55,7 +55,15 @@ pub struct RemoteBinding {
     pub require_bank_atr: bool,
     /// The highest path RTT of the card leg in milliseconds, or None for the ceiling (NL-23).
     pub rtt_limit_ms: Option<u32>,
+    /// The nodes that may carry the route, in the operator's order; empty for a direct
+    /// binding. The descriptor's transit node is one of them: that of the current generation.
+    pub transit_candidates: Vec<[u8; 16]>,
 }
+
+/// The most transit candidates a binding lists (NL-10).
+pub const TRANSIT_CANDIDATES: usize = 8;
+/// The most channels one heartbeat reports (NL-27).
+pub const CHANNEL_REPORTS: usize = 256;
 
 /// A peer as the authority lists it: what the channels need, and its WireGuard identity
 /// when the operator enrolled one.
@@ -71,6 +79,8 @@ pub struct Opened {
     pub route_id: u64,
     pub generation: u32,
     pub not_after: i64,
+    /// The transit node that the grant signs for this generation (NL-10).
+    pub transit_node: Option<[u8; 16]>,
     pub grant: Vec<u8>,
 }
 
@@ -119,6 +129,13 @@ fn rtt_limit(value: &Value) -> Result<Option<u32>, Error> {
 
 fn uuid(value: &Value, key: &str) -> Result<[u8; 16], Error> {
     parse_uuid(text(value, key)?).filter(|uuid| *uuid != [0; 16]).ok_or_else(|| invalid(key))
+}
+
+fn optional_uuid(value: &Value, key: &str) -> Result<Option<[u8; 16]>, Error> {
+    match field(value, key)? {
+        Value::Null => Ok(None),
+        _ => uuid(value, key).map(Some),
+    }
 }
 
 fn hex(value: &Value, key: &str) -> Result<Vec<u8>, Error> {
@@ -229,8 +246,14 @@ impl Client {
         self.call("POST", &self.node_path("register"), Some(&body)).map(drop)
     }
 
-    pub fn heartbeat(&self, epoch: u32) -> Result<(), Error> {
-        self.call("POST", &self.node_path("heartbeat"), Some(&json!({"epoch": epoch}))).map(drop)
+    /// A heartbeat with the channel report: the last `PING` round trip of each active
+    /// channel, in microseconds (NL-10). It replaces the node's previous report.
+    pub fn heartbeat(&self, epoch: u32, channels: &[([u8; 16], u32)]) -> Result<(), Error> {
+        let report: Vec<Value> = (channels.iter().take(CHANNEL_REPORTS))
+            .map(|(node, rtt_us)| json!({"node": format_uuid(node), "rtt_us": rtt_us}))
+            .collect();
+        let body = json!({"epoch": epoch, "channels": report});
+        self.call("POST", &self.node_path("heartbeat"), Some(&body)).map(drop)
     }
 
     pub fn grant_keys(&self) -> Result<Vec<PublishedKey>, Error> {
@@ -287,10 +310,7 @@ impl Client {
         items
             .iter()
             .map(|item| {
-                let transit_node = match field(item, "transit_node")? {
-                    Value::Null => None,
-                    _ => Some(uuid(item, "transit_node")?),
-                };
+                let transit_node = optional_uuid(item, "transit_node")?;
                 let descriptor = RouteDescriptor {
                     gateway_node: self.node,
                     gateway_line: uuid(item, "gateway_line")?,
@@ -302,6 +322,20 @@ impl Client {
                     transit_node,
                 };
                 descriptor.validate().map_err(|error| Error::Invalid(format!("descriptor: {error:?}")))?;
+                let candidates =
+                    field(item, "transit_candidates")?.as_array().ok_or_else(|| invalid("transit_candidates"))?;
+                let transit_candidates = (candidates.iter())
+                    .map(|node| node.as_str().and_then(parse_uuid).ok_or_else(|| invalid("transit_candidates")))
+                    .collect::<Result<Vec<[u8; 16]>, Error>>()?;
+                // The current transit node is a candidate; no candidate repeats or is an end.
+                let ends = [descriptor.gateway_node, descriptor.sim_node, [0; 16]];
+                if transit_candidates.len() > TRANSIT_CANDIDATES
+                    || (transit_candidates.iter().enumerate())
+                        .any(|(index, node)| ends.contains(node) || transit_candidates[..index].contains(node))
+                    || transit_node.map_or(!transit_candidates.is_empty(), |node| !transit_candidates.contains(&node))
+                {
+                    return Err(invalid("transit_candidates"));
+                }
                 let route_id: u64 = integer(item, "route_id")?;
                 if route_id == 0 {
                     return Err(invalid("route_id"));
@@ -313,6 +347,7 @@ impl Client {
                     ghsfvt_long: flag(item, "ghsfvt_long")?,
                     require_bank_atr: flag(item, "require_bank_atr")?,
                     rtt_limit_ms: rtt_limit(item)?,
+                    transit_candidates,
                 })
             })
             .collect()
@@ -338,6 +373,7 @@ fn granted(reply: &Value, route_id: u64, generation: Option<u32>) -> Result<Open
         route_id: integer(reply, "route_id")?,
         generation: integer(reply, "generation")?,
         not_after: seconds(reply, "not_after")?,
+        transit_node: optional_uuid(reply, "transit_node")?,
         grant: hex(reply, "grant")?,
     };
     if opened.route_id != route_id

@@ -1,9 +1,11 @@
-"""Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-12, NL-17, NL-18, NL-27).
+"""Node Link authority (NODE_LINK_PROTOCOL_SPEC_EN.md NL-05, NL-10, NL-12, NL-17, NL-18, NL-27).
 
 The authority enrolls nodes with the tunnel address they call from and, optionally,
 their WireGuard public key and underlay endpoint, keeps the
 Ed25519 grant keys and the ledger of cross-site bindings, and serves the node
-control plane as plain HTTP on its WireGuard tunnel address. A caller is
+control plane as plain HTTP on its WireGuard tunnel address. Nodes report the RTT of
+their channels with each heartbeat; a binding between two NAT nodes gets the transit
+node of each generation by those reports. A caller is
 identified by its source address; nothing in the request can claim another node.
 """
 
@@ -38,7 +40,16 @@ PREFIX = '/node-link/v1'
 GRANT_SECONDS = 600
 # The highest RTT limit of a binding: the relay's GET RESPONSE repeat gap (NL-23).
 RTT_CEILING_MS = 2000
-MAX_BODY = 4096
+# A heartbeat with a channel report of `CHANNEL_REPORTS` peers fits in the body limit.
+MAX_BODY = 32768
+# Transit selection (NL-10): at most this many candidates per binding; a reported channel
+# RTT counts for this long; the current transit node stays while it is within the margin
+# of the best candidate, the larger of 10 ms and a tenth.
+TRANSIT_CANDIDATES = 8
+CHANNEL_REPORTS = 256
+REPORTED_RTT_MAX_US = 60_000_000
+RTT_REPORT_SECONDS = 120
+SWITCH_MARGIN_US = 10_000
 MAX_U32 = 0xFFFFFFFF
 NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
 LABEL = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
@@ -180,19 +191,24 @@ def write_peers(path, text):
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,
-                require_bank_atr=False, source_kind=SourceKind.BANK, transit_node=None, rtt_limit_ms=None):
-    """Create a binding. `transit_node` names the public node that carries the routes of two
-    NAT nodes (NL-10); the grant signs it with the rest of the descriptor. `rtt_limit_ms` is
-    the highest path RTT of the card leg, 1 to `RTT_CEILING_MS`; without it the gateway node
-    uses the ceiling (NL-23)."""
+                require_bank_atr=False, source_kind=SourceKind.BANK, transit_nodes=(), rtt_limit_ms=None):
+    """Create a binding. `transit_nodes` lists, in the operator's order, the public nodes that
+    may carry the routes of two NAT nodes (NL-10): each OPEN gets one of them, chosen by the
+    reported channel RTTs, and the grant signs it with the rest of the descriptor. Until the
+    first OPEN the binding names the first. `rtt_limit_ms` is the highest path RTT of the
+    card leg, 1 to `RTT_CEILING_MS`; without it the gateway node uses the ceiling (NL-23)."""
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise AuthorityError(400, 'A binding name has 1 to 64 letters, digits, dots, dashes or underscores')
     gateway, sim = node_uuid(gateway_node), node_uuid(sim_node)
     if gateway == sim:
         raise AuthorityError(400, 'A cross-site binding needs two different nodes')
-    transit = None if transit_node is None else node_uuid(transit_node)
-    if transit in (gateway, sim):
-        raise AuthorityError(400, 'The transit node is neither the gateway node nor the SIM node')
+    if isinstance(transit_nodes, (str, UUID)) or not isinstance(transit_nodes, (list, tuple)):
+        raise AuthorityError(400, 'Transit nodes are a list of node UUIDs')
+    transits = [node_uuid(node) for node in transit_nodes]
+    if len(transits) > TRANSIT_CANDIDATES or len(set(transits)) != len(transits):
+        raise AuthorityError(400, f'A binding has at most {TRANSIT_CANDIDATES} different transit nodes')
+    if gateway in transits or sim in transits:
+        raise AuthorityError(400, 'A transit node is neither the gateway node nor the SIM node')
     u32(gateway_wire_id, 'gateway_wire_id')
     u32(sim_wire_id, 'sim_wire_id')
     if rtt_limit_ms is not None and (type(rtt_limit_ms) is not int or not 1 <= rtt_limit_ms <= RTT_CEILING_MS):
@@ -200,8 +216,8 @@ def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_i
     kind = SourceKind(source_kind)
     with db.write_transaction():
         known = {row['node_id'] for row in db.execute(
-            'SELECT node_id FROM node_link_nodes WHERE node_id IN (?, ?, ?)', (gateway, sim, transit)).fetchall()}
-        for node in (gateway, sim) + ((transit,) if transit else ()):
+            'SELECT node_id FROM node_link_nodes WHERE node_id = ANY(?)', ([gateway, sim] + transits,)).fetchall()}
+        for node in [gateway, sim] + transits:
             if node not in known:
                 raise AuthorityError(404, f'Node {node} is not enrolled')
         for column, node, value, what in (('name', gateway, name, 'name'),
@@ -213,10 +229,15 @@ def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_i
                 raise AuthorityError(409, f'A live binding already uses this {what}')
         row = db.execute(
             'INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, source_kind, '
-            'ghsfvt_long, require_bank_atr, transit_node, rtt_limit_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
-            'RETURNING route_id',
+            'ghsfvt_long, require_bank_atr, rtt_limit_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING route_id',
             (name, gateway, gateway_wire_id, sim, sim_wire_id, int(kind), bool(ghsfvt_long),
-             bool(require_bank_atr), transit, rtt_limit_ms)).fetchone()
+             bool(require_bank_atr), rtt_limit_ms)).fetchone()
+        for rank, node in enumerate(transits):
+            db.execute('INSERT INTO node_link_binding_transits(route_id, node_id, rank) VALUES (?, ?, ?)',
+                       (row['route_id'], node, rank))
+        if transits:
+            db.execute('UPDATE node_link_bindings SET transit_node = ? WHERE route_id = ?',
+                       (transits[0], row['route_id']))
     return row['route_id']
 
 
@@ -316,6 +337,8 @@ def register(db, node, address, body, now):
             raise AuthorityError(409, f'Epoch {epoch} is older than the registered epoch {row["epoch"]}')
         db.execute('UPDATE node_link_nodes SET epoch = ?, listen_port = ?, features = ?, registered_at = ?, '
                    'heartbeat_at = ? WHERE node_id = ?', (epoch, port, features, moment(now), moment(now), row['node_id']))
+        # A new process has no channels yet.
+        db.execute('DELETE FROM node_link_channel_rtts WHERE node_id = ?', (row['node_id'],))
     return {'epoch': epoch}
 
 
@@ -326,11 +349,38 @@ def current_epoch(row, body):
     return epoch
 
 
+def channel_report(body):
+    """`channels`: the last `PING` round trip of each active channel, as `{node, rtt_us}`."""
+    items = body.get('channels', [])
+    if not isinstance(items, list) or len(items) > CHANNEL_REPORTS:
+        raise AuthorityError(400, f'`channels` is a list of at most {CHANNEL_REPORTS} channels')
+    report = {}
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {'node', 'rtt_us'} or not isinstance(item['node'], str):
+            raise AuthorityError(400, 'Each channel is {"node": UUID, "rtt_us": microseconds}')
+        peer, rtt = node_uuid(item['node']), item['rtt_us']
+        if not isinstance(rtt, int) or isinstance(rtt, bool) or not 0 <= rtt <= REPORTED_RTT_MAX_US:
+            raise AuthorityError(400, f'`rtt_us` must be an integer from 0 to {REPORTED_RTT_MAX_US}')
+        if peer in report:
+            raise AuthorityError(400, f'Channel {peer} is reported twice')
+        report[peer] = rtt
+    return report
+
+
 def heartbeat(db, node, address, body, now):
+    """A heartbeat carries the node's channel report, which replaces its previous one.
+    Channels to nodes that are not enrolled, or to the node itself, are left out."""
+    report = channel_report(body)
     with db.write_transaction():
         row = caller(db, node, address)
         epoch = current_epoch(row, body)
-        db.execute('UPDATE node_link_nodes SET heartbeat_at = ? WHERE node_id = ?', (moment(now), row['node_id']))
+        me = row['node_id']
+        db.execute('UPDATE node_link_nodes SET heartbeat_at = ? WHERE node_id = ?', (moment(now), me))
+        db.execute('DELETE FROM node_link_channel_rtts WHERE node_id = ?', (me,))
+        for peer, rtt in report.items():
+            db.execute('INSERT INTO node_link_channel_rtts(node_id, peer_id, rtt_us, reported_at) '
+                       'SELECT ?, node_id, ?, ? FROM node_link_nodes WHERE node_id = ? AND node_id <> ?',
+                       (me, rtt, moment(now), peer, me))
     return {'epoch': epoch}
 
 
@@ -351,14 +401,16 @@ def descriptor(row):
 
 def bindings(db, node, address):
     row = caller(db, node, address)
-    rows = db.execute(f'SELECT {BINDING_COLUMNS} FROM node_link_bindings WHERE gateway_node = ? '
-                      'AND released_at IS NULL ORDER BY route_id', (row['node_id'],)).fetchall()
+    rows = db.execute(f'SELECT {BINDING_COLUMNS}, ARRAY(SELECT node_id FROM node_link_binding_transits t '
+                      'WHERE t.route_id = b.route_id ORDER BY rank) AS transits FROM node_link_bindings b '
+                      'WHERE gateway_node = ? AND released_at IS NULL ORDER BY route_id', (row['node_id'],)).fetchall()
     return {'bindings': [{
         'route_id': item['route_id'], 'name': item['name'], 'gateway_line': str(item['gateway_line']),
         'gateway_wire_id': item['gateway_wire_id'], 'sim_node': str(item['sim_node']),
         'sim_source': str(item['sim_source']), 'sim_wire_id': item['sim_wire_id'],
         'source_kind': item['source_kind'],
         'transit_node': None if item['transit_node'] is None else str(item['transit_node']),
+        'transit_candidates': [str(transit) for transit in item['transits']],
         'ghsfvt_long': item['ghsfvt_long'],
         'require_bank_atr': item['require_bank_atr'],
         'rtt_limit_ms': item['rtt_limit_ms'],
@@ -367,21 +419,25 @@ def bindings(db, node, address):
 
 def peers(db, node, address):
     """The nodes that `node` must hold channels to for its live bindings: the other end of a
-    direct binding, the transit node of a binding through a transit node, and both ends of a
-    binding that `node` carries as transit node. Each with its tunnel address, once it
-    registered as `public` its listen port, and its WireGuard key and endpoint (NL-12)."""
+    direct binding, every transit candidate of a binding through a transit node, and both ends
+    of a binding that lists `node` as a transit candidate. Each with its tunnel address, once
+    it registered as `public` its listen port, and its WireGuard key and endpoint (NL-12).
+    The ends hold channels to every candidate, so that they can measure them (NL-10)."""
     row = caller(db, node, address)
     me = row['node_id']
     rows = db.execute(
         'SELECT node_id, host(tunnel_address) AS address, listen_port, wg_public_key, wg_endpoint '
-        'FROM node_link_nodes WHERE node_id <> ? '
-        'AND node_id IN (SELECT COALESCE(transit_node, sim_node) FROM node_link_bindings '
-        'WHERE gateway_node = ? AND released_at IS NULL '
-        'UNION SELECT COALESCE(transit_node, gateway_node) FROM node_link_bindings '
-        'WHERE sim_node = ? AND released_at IS NULL '
-        'UNION SELECT gateway_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL '
-        'UNION SELECT sim_node FROM node_link_bindings WHERE transit_node = ? AND released_at IS NULL) '
-        'ORDER BY node_id', (me, me, me, me, me)).fetchall()
+        'FROM node_link_nodes WHERE node_id <> ? AND node_id IN ('
+        'SELECT CASE WHEN b.gateway_node = ? THEN b.sim_node ELSE b.gateway_node END FROM node_link_bindings b '
+        'WHERE ? IN (b.gateway_node, b.sim_node) AND b.released_at IS NULL '
+        'AND NOT EXISTS (SELECT 1 FROM node_link_binding_transits t WHERE t.route_id = b.route_id) '
+        'UNION SELECT t.node_id FROM node_link_binding_transits t JOIN node_link_bindings b USING (route_id) '
+        'WHERE ? IN (b.gateway_node, b.sim_node) AND b.released_at IS NULL '
+        'UNION SELECT b.gateway_node FROM node_link_binding_transits t JOIN node_link_bindings b USING (route_id) '
+        'WHERE t.node_id = ? AND b.released_at IS NULL '
+        'UNION SELECT b.sim_node FROM node_link_binding_transits t JOIN node_link_bindings b USING (route_id) '
+        'WHERE t.node_id = ? AND b.released_at IS NULL) '
+        'ORDER BY node_id', (me, me, me, me, me, me)).fetchall()
     return {'peers': [{'node': str(item['node_id']), 'address': item['address'], 'port': item['listen_port'],
                        'wg_public_key': encoded_key(item['wg_public_key']), 'wg_endpoint': item['wg_endpoint']}
                       for item in rows]}
@@ -393,8 +449,9 @@ def granted(db, settings, row, generation, now):
     grant = node_grant.sign(signing_key(db, settings, now), descriptor(row), route_id=row['route_id'],
                             generation=generation, issued_at=issued, not_after=not_after,
                             ghsfvt_long=row['ghsfvt_long'], require_bank_atr=row['require_bank_atr'])
+    transit = None if row['transit_node'] is None else str(row['transit_node'])
     return {'route_id': row['route_id'], 'generation': generation, 'issued_at': issued, 'not_after': not_after,
-            'grant': grant.hex()}
+            'transit_node': transit, 'grant': grant.hex()}
 
 
 def owned_binding(db, node_row, route_id):
@@ -407,23 +464,64 @@ def owned_binding(db, node_row, route_id):
     return row
 
 
+def choose_transit(db, row, now):
+    """The transit node of the binding's next generation (NL-10), or None for a direct binding.
+
+    Only candidates registered as `public` take part. A candidate is measured when both ends
+    reported a channel to it within `RTT_REPORT_SECONDS`; its estimate is the sum of the two
+    RTTs, and it is excluded when the estimate reaches the binding's limit (NL-23). The
+    measured candidate with the lowest estimate wins, unless the current transit node is
+    measured and within the switch margin of it. Without a measured candidate, the first
+    unmeasured one in the operator's order. Without either, the OPEN is refused."""
+    candidates = db.execute(
+        'SELECT t.node_id, t.rank, n.listen_port FROM node_link_binding_transits t JOIN node_link_nodes n '
+        'USING (node_id) WHERE t.route_id = ? ORDER BY t.rank', (row['route_id'],)).fetchall()
+    if not candidates:
+        return None
+    ends = (row['gateway_node'], row['sim_node'])
+    reported = {(item['node_id'], item['peer_id']): item['rtt_us'] for item in db.execute(
+        'SELECT node_id, peer_id, rtt_us FROM node_link_channel_rtts WHERE node_id IN (?, ?) AND reported_at >= ?',
+        (*ends, moment(now - RTT_REPORT_SECONDS))).fetchall()}
+    limit_us = (row['rtt_limit_ms'] or RTT_CEILING_MS) * 1000
+    measured, unmeasured, public = [], [], False
+    for item in candidates:
+        if item['listen_port'] is None:
+            continue
+        public = True
+        hops = [reported.get((end, item['node_id'])) for end in ends]
+        if None in hops:
+            unmeasured.append(item['node_id'])
+        elif sum(hops) < limit_us:
+            measured.append((sum(hops), item['rank'], item['node_id']))
+    if measured:
+        best = min(measured)
+        current = [item for item in measured if item[2] == row['transit_node']]
+        if current and current[0][0] <= best[0] + max(SWITCH_MARGIN_US, best[0] // 10):
+            return current[0][2]
+        return best[2]
+    if unmeasured:
+        return unmeasured[0]
+    if not public:
+        raise AuthorityError(409, f'No transit node of route {row["route_id"]} is registered as public')
+    raise AuthorityError(409, f'No transit node of route {row["route_id"]} is under its RTT limit')
+
+
 def open_binding(db, settings, address, route_id, body, now):
     """The gateway node opens a leg: the generation rises by one, durably, and is granted.
-    A binding through a transit node opens only while that node is registered as `public`."""
+    A binding through a transit node gets the transit node of this generation, which the
+    grant signs; a refused OPEN uses no generation."""
     with db.write_transaction():
         node_row = node_at(db, address)
         current_epoch(node_row, body)
         row = owned_binding(db, node_row, route_id)
-        if row['transit_node'] is not None:
-            transit = db.execute('SELECT listen_port FROM node_link_nodes WHERE node_id = ?',
-                                 (row['transit_node'],)).fetchone()
-            if transit['listen_port'] is None:
-                raise AuthorityError(409, f'Transit node {row["transit_node"]} is not registered as public')
+        transit = choose_transit(db, row, now)
         if row['generation'] >= MAX_U32:
             raise AuthorityError(409, f'Route {route_id} has used every generation')
         generation = row['generation'] + 1
+        row = {**row, 'transit_node': transit}
         reply = granted(db, settings, row, generation, now)
-        db.execute('UPDATE node_link_bindings SET generation = ? WHERE route_id = ?', (generation, route_id))
+        db.execute('UPDATE node_link_bindings SET generation = ?, transit_node = ? WHERE route_id = ?',
+                   (generation, transit, route_id))
     return reply
 
 

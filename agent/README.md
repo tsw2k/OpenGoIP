@@ -27,7 +27,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; a peer list that changes while the channels run (`Channels::set_peers`); `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
 | `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers (without an authority), the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
 | `grant` | `goipcore/node_grant.py` | Signed card-leg grants (NL-17): the published keys and their ids, the 102-byte grant, and every check in the order the specification gives |
-| `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat, grant keys, the node's bindings and peers, `OPEN` with a signed grant, grant renewal |
+| `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat with the channel report, grant keys, the node's bindings with their transit candidates and peers, `OPEN` with a signed grant and its transit node, grant renewal |
 | `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys, bindings and peers, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
 | `wireguard` (Linux) | none; NL-12, NL-27 | The WireGuard peers of the authority's peer list as a peers file, written whole and only when it changes, and `--wireguard-apply`: the root side that checks such a file against the tunnel network and the operator's base configuration and runs `wg syncconf` |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
@@ -142,8 +142,15 @@ throughout. With the WireGuard keys and endpoints the test authority lists, each
 writes its WireGuard peers file: a peer without a key left out, the NAT site's keepalive,
 one write per change, and no peer after the release; `--wireguard-apply` then sets an
 interface (a recording `wg`) from the SIM site's file and refuses one that names the
-authority's address. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
-client against real sockets (source address, status, `Content-Length`, malformed replies, peers),
+authority's address. Four agent processes, two NAT sites and two transit candidates with a
+binding's 50 ms limit, the far candidate behind a delaying proxy: the sites report both
+channels' RTTs with their heartbeats, the route runs through the near candidate although
+the binding lists it second and the far one alone is over the limit, and when the near one
+stops, an `OPEN` reply that names a node outside the candidates is refused and one that
+names a candidate without a channel goes unsent, each with a back-off, before the next
+generation runs through the far one without a release. `tests/agent_grant.rs` checks the grant vectors, `tests/agent_authority.rs` the
+client against real sockets (source address, status, `Content-Length`, malformed replies, peers,
+the channel report, transit candidates and the transit node of an `OPEN`),
 and `tests/agent_config.rs` and `tests/agent_local.rs` the configuration file and the
 authority's part.
 
@@ -155,7 +162,9 @@ grant keys rotate while the sites run, and live legs are renewed every five seco
 short grants until their key is revoked, which closes the leg. A third agent process as
 transit node carries a binding between two NAT sites with grants the Python authority
 signed, and the gateway measures a route under the RTT limit the Python authority set for
-its binding. Both sites write WireGuard peers files from the keys and endpoints enrolled at
+its binding. With two transit candidates, the sites report their channel RTTs to the Python
+authority, the route runs through the candidate it chooses, and when that one stops the next
+generation runs through the other. Both sites write WireGuard peers files from the keys and endpoints enrolled at
 the Python authority, and the root helper takes a site's file and the one
 `node-wg-peers` renders for the authority host. Set `GOIP_AGENT_BINARY` to the built binary.
 
@@ -210,7 +219,8 @@ With `authority = address:port`, the node authority holds the cross-site binding
 peers and signs the grants. The agent registers with its epoch and listen port, heartbeats,
 and refreshes the grant keys, its bindings and its peers every `authority_interval`
 seconds (30 by default) on a thread of its own, so a slow authority never holds up the
-relay. Its peers are the nodes that share an unreleased binding with it, each with its
+relay. The authority counts a channel report for 120 seconds, so an interval above that
+leaves this node's channels unmeasured for transit selection. Its peers are the nodes that share an unreleased binding with it, each with its
 tunnel address and registered listen port (NL-08): the agent dials the public ones,
 accepts channels only from their addresses, and follows the list. A peer that leaves the
 list, or whose tunnel address changes, loses its channel and with it its card legs; a peer
@@ -272,11 +282,23 @@ share. The pause between `OPEN`s of a leg that does not come up doubles up to 60
 A binding that the authority releases closes its route.
 
 Two NAT sites reach each other through a public **transit node** that the authority names
-in the binding and the grant signs (NL-10). Each site has the transit node as its peer for
-that binding, and the transit node has both sites. The gateway agent sends the route's
-envelopes to the transit node and opens the route only while its channel to the transit
-node is up; the authority grants the `OPEN` only while the transit node is registered with
-its listen port. The transit node takes the `OPEN` only from the gateway node and checks
+for each generation and the grant signs (NL-10). The operator lists one to eight transit
+candidates per binding (`node-binding-add --transit-node`, repeated, in order of
+preference). Each site has every candidate as its peer for that binding, and each
+candidate has both sites. With every heartbeat the agent reports the last channel `PING`
+round trip of each active channel in microseconds. At each `OPEN` the authority takes the
+candidates registered with a listen port and adds the two sites' reported round trips to
+each, from reports no older than 120 seconds. It leaves out a candidate whose sum reaches
+the route's limit, and names the one with the lowest sum. The transit node of the current
+generation stays while it is within 10 ms, or a tenth of the best sum if that is more. A
+candidate that one site has not reported is unmeasured; without a measured candidate the
+first unmeasured one in the operator's order wins, and without any the `OPEN` is refused
+with 409, using no generation. The `OPEN` reply names the transit node; the gateway agent
+takes only one of the binding's candidates and sends the route's envelopes there, and a
+binding whose transit node changes between generations is not released. It asks for a
+generation only while it has a channel to a candidate. When the reply names a node outside
+the candidates (`route_open_refused`) or one it has no channel to (`route_open_unsent`), it
+backs off as after an `OPEN` that did not come up. The transit node takes the `OPEN` only from the gateway node and checks
 its grant with the published keys, as the SIM site does, then passes it and every later
 envelope of the route on with `hops` 1. It forwards nothing that crossed a transit node
 already or comes from a node that is not an end of the route. When it loses the channel to
@@ -301,8 +323,10 @@ the gateway closes the leg with `CLOSE(path_degraded)` and ends the route as on 
 bank slot; the SIM site frees the bank slot and keeps it connected. Before it asks the
 authority for a generation, the gateway refuses the route's next `OPEN` for 10 seconds
 after a degradation, one channel `PING` interval, and then while the last channel `PING`
-to the next hop took as long as the limit or longer. Through a transit node that channel
-covers the first hop only; the route's own `PING`s measure the whole path once it is open.
+to every reachable next hop (the SIM site, or the transit candidates) took as long as the
+limit or longer. Through a transit node the gateway sees its own hop only; the authority's
+choice adds the SIM site's from its reports, and the route's own `PING`s measure the whole
+path once it is open.
 
 With an authority, the gateway agent renews the grant of each live card leg once half of
 the time to its `not_after` has passed (`POST /bindings/{route}/grant`), and sends it to
@@ -328,7 +352,8 @@ releases bindings and rotates grant keys with the `node-*` commands of `goipcont
 Records go to standard error, one line each (`event key=value ...`), for the journal:
 
 - device observations, rejections (at most 20 a minute), and session and leg closes;
-- relay events, route opens and closes;
+- relay events, route opens (`route_opened`, with `transit` through a transit node) and
+  closes, and an `OPEN` reply naming a transit node without a channel (`route_open_unsent`);
 - the authority: registration, failures, grant keys, bindings added and released, refused
   `OPEN`s and refused card legs with their reason;
 - grants of live legs: renewals sent (`grant_renewal`) and refused or failed, renewals

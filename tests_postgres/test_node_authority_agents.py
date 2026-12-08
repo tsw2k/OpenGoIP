@@ -33,7 +33,9 @@ AGENT = os.environ.get('GOIP_AGENT_BINARY')
 GATEWAY = UUID('11111111-1111-1111-1111-111111111111')
 SIM = UUID('22222222-2222-2222-2222-222222222222')
 TRANSIT = UUID('33333333-3333-3333-3333-333333333333')
+SECOND = UUID('44444444-4444-4444-4444-444444444444')
 GATEWAY_IP, SIM_IP, TRANSIT_IP, AUTHORITY_IP = '127.9.0.1', '127.9.0.2', '127.9.0.3', '127.9.0.9'
+SECOND_IP = '127.9.0.4'
 SCENARIO = 'startup_select_get_response_tcp_rc4'
 
 
@@ -366,7 +368,7 @@ class AuthorityWithAgentsTests(PostgresCase):
             authority.release_binding(db, self.route)
             authority.enroll(db, TRANSIT, TRANSIT_IP)
             self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
-                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True, transit_node=TRANSIT)
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True, transit_nodes=[TRANSIT])
         # Both sites are NAT; the transit node listens and has no devices.
         gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, '', document, 2))
         sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
@@ -405,4 +407,61 @@ class AuthorityWithAgentsTests(PostgresCase):
         for agent in (gateway, sim, transit):
             agent.wait_for('peer_removed')
         for agent in (gateway, sim, transit):
+            self.assertEqual(agent.stop(), 0, agent.lines)
+
+    def test_the_authority_moves_the_route_to_another_transit_node_by_the_reports(self):
+        document, registrations = stack()
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+            authority.enroll(db, TRANSIT, TRANSIT_IP)
+            authority.enroll(db, SECOND, SECOND_IP)
+            self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True,
+                                               transit_nodes=[TRANSIT, SECOND])
+        transits = {node: self.agent(f'transit-{index}', self.config(node, address, 'listen = 7400\n', document, 0))
+                    for index, (node, address) in enumerate(((TRANSIT, TRANSIT_IP), (SECOND, SECOND_IP)))}
+        gateway = self.agent('gateway', self.config(GATEWAY, GATEWAY_IP, '', document, 2))
+        sim = self.agent('sim', self.config(SIM, SIM_IP, '', document, 1))
+        for agent in transits.values():
+            agent.wait_for('channel_up', 2)
+
+        # Both sites report a channel RTT to both candidates with their heartbeats.
+        deadline = time.monotonic() + 20
+        while True:
+            with Connection(self.settings) as db:
+                rows = db.execute('SELECT node_id, peer_id, rtt_us FROM node_link_channel_rtts').fetchall()
+            reported = {(row['node_id'], row['peer_id']): row['rtt_us'] for row in rows}
+            if all((end, node) in reported for end in (GATEWAY, SIM) for node in transits):
+                break
+            self.assertLess(time.monotonic(), deadline, reported)
+            time.sleep(0.2)
+        self.assertTrue(all(rtt < 1_000_000 for rtt in reported.values()), reported)
+
+        # The route opens through the candidate the authority names.
+        line = socket.create_connection((GATEWAY_IP, 56300))
+        self.addCleanup(line.close)
+        line.sendall(registrations['line'])
+        bank = socket.create_connection((SIM_IP, 56300))
+        self.addCleanup(bank.close)
+        bank.sendall(registrations['bank'])
+        sim.wait_for(f'leg_opened route={self.route} generation=1 ')
+        [opened] = gateway.with_prefix(f'route_opened binding=binding-remote route={self.route} generation=1 ')
+        first = UUID(opened.split('transit=')[1])
+        other = next(node for node in transits if node != first)
+        transits[first].wait_for(f'transit_opened route={self.route} generation=1')
+
+        # That candidate stops. The sites' next reports leave it out, and the route's next
+        # generation runs through the other one, without a release of the binding.
+        self.assertEqual(transits[first].stop(), 0, transits[first].lines)
+        sim.wait_for(f'leg_opened route={self.route} ', 2, 30.0)
+        generation = self.generation()
+        transits[other].wait_for(f'transit_opened route={self.route} generation={generation}')
+        gateway.wait_for(f'route_opened binding=binding-remote route={self.route} generation={generation} '
+                         f'transit={other}')
+        with Connection(self.settings) as db:
+            row = db.execute('SELECT transit_node FROM node_link_bindings WHERE route_id = ?',
+                             (self.route,)).fetchone()
+        self.assertEqual(row['transit_node'], other)
+        self.assertEqual(gateway.with_prefix('binding_released'), [])
+        for agent in (gateway, sim, transits[other]):
             self.assertEqual(agent.stop(), 0, agent.lines)

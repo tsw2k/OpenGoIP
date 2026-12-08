@@ -505,8 +505,14 @@ struct AuthorityState {
     renewals: bool,
     /// The listen port each node registered with.
     ports: HashMap<Ipv4Addr, Option<u16>>,
-    /// The binding's transit node (NL-10).
+    /// The binding's transit node: that of its current generation (NL-10).
     transit: Option<&'static str>,
+    /// The binding's transit candidates, in order; empty for a direct binding.
+    candidates: Vec<&'static str>,
+    /// The last channel report of each node: peer and RTT in microseconds.
+    reports: HashMap<Ipv4Addr, Vec<(String, u64)>>,
+    /// A transit node to name in every OPEN reply instead of choosing one.
+    forced: Option<&'static str>,
     /// The binding's RTT limit (NL-23).
     rtt_limit: Option<u32>,
     /// A port to name in the peers in place of the one a node registered: a proxy's.
@@ -566,6 +572,9 @@ impl TestAuthority {
             renewals: true,
             ports: HashMap::new(),
             transit: None,
+            candidates: Vec::new(),
+            reports: HashMap::new(),
+            forced: None,
             rtt_limit: None,
             port_override: HashMap::new(),
             wireguard: HashMap::new(),
@@ -634,7 +643,13 @@ impl TestAuthority {
                 (200, json!({"epoch": new}))
             }
             ("POST", ["nodes", name, "heartbeat"]) if *name == node => match epoch_in_body == epoch {
-                true => (200, json!({"epoch": epoch})),
+                true => {
+                    let channels = (body["channels"].as_array().unwrap().iter())
+                        .map(|item| (item["node"].as_str().unwrap().to_string(), item["rtt_us"].as_u64().unwrap()))
+                        .collect();
+                    state.reports.insert(peer, channels);
+                    (200, json!({"epoch": epoch}))
+                }
                 false => refused(409, "not the registered epoch"),
             },
             ("GET", ["grant-keys"]) => {
@@ -655,6 +670,7 @@ impl TestAuthority {
                                "gateway_line": format_uuid(&descriptor.gateway_line), "gateway_wire_id": 401,
                                "sim_node": SIM, "sim_source": format_uuid(&descriptor.sim_source),
                                "sim_wire_id": 501, "source_kind": 1, "transit_node": state.transit,
+                               "transit_candidates": state.candidates,
                                "ghsfvt_long": true, "require_bank_atr": false, "rtt_limit_ms": state.rtt_limit})
                     })
                     .into_iter()
@@ -663,10 +679,12 @@ impl TestAuthority {
             }
             ("GET", ["nodes", name, "peers"]) if *name == node => {
                 // The nodes of the one binding while it is live: its two ends, or each end
-                // with the transit node.
-                let pairs = match state.transit {
-                    None => vec![(GATEWAY, SIM)],
-                    Some(transit) => vec![(GATEWAY, transit), (SIM, transit)],
+                // with each transit candidate.
+                let pairs = match state.candidates.is_empty() {
+                    true => vec![(GATEWAY, SIM)],
+                    false => {
+                        state.candidates.iter().flat_map(|&transit| [(GATEWAY, transit), (SIM, transit)]).collect()
+                    }
                 };
                 let me = node.as_str();
                 let linked = |other: &str| pairs.iter().any(|&(a, b)| (a, b) == (me, other) || (b, a) == (me, other));
@@ -692,6 +710,12 @@ impl TestAuthority {
                 if epoch_in_body != epoch {
                     return refused(409, "not the registered epoch");
                 }
+                if !state.candidates.is_empty() {
+                    match TestAuthority::choose(&state) {
+                        Some(transit) => state.transit = Some(transit),
+                        None => return refused(409, "no transit node"),
+                    }
+                }
                 state.generation += 1;
                 TestAuthority::grant(&state)
             }
@@ -710,6 +734,27 @@ impl TestAuthority {
             }
             _ => refused(403, "not this node's call"),
         }
+    }
+
+    /// The transit node of the next generation, as the authority chooses it: among the
+    /// candidates registered with a port, the lowest sum of the two ends' reported RTTs;
+    /// without a measured one, the first registered.
+    fn choose(state: &AuthorityState) -> Option<&'static str> {
+        if state.forced.is_some() {
+            return state.forced;
+        }
+        let address = |node: &str| state.nodes.iter().find(|(_, (other, _))| other == node).map(|(ip, _)| *ip);
+        let reported = |end: &str, transit: &str| {
+            let reports = state.reports.get(&address(end)?)?;
+            reports.iter().find(|(peer, _)| peer == transit).map(|(_, rtt)| *rtt)
+        };
+        let public: Vec<&'static str> = (state.candidates.iter().copied())
+            .filter(|transit| address(transit).is_some_and(|ip| state.ports.get(&ip).copied().flatten().is_some()))
+            .collect();
+        let measured = (public.iter().copied())
+            .filter_map(|transit| Some((reported(GATEWAY, transit)? + reported(SIM, transit)?, transit)))
+            .min();
+        measured.map(|(_, transit)| transit).or_else(|| public.first().copied())
     }
 
     /// A grant of the current generation, signed as the authority does.
@@ -736,7 +781,7 @@ impl TestAuthority {
         (
             200,
             json!({"route_id": state.route_id, "generation": state.generation, "issued_at": issued,
-                     "not_after": not_after, "grant": hex(&grant)}),
+                     "not_after": not_after, "transit_node": state.transit, "grant": hex(&grant)}),
         )
     }
 
@@ -1055,7 +1100,10 @@ fn a_route_between_two_nat_sites_runs_through_the_transit_node() {
         &[(gateway_ip, GATEWAY), (sim_ip, SIM), (transit_ip, TRANSIT)],
         47,
     );
-    authority.state.lock().unwrap().transit = Some(TRANSIT);
+    {
+        let mut state = authority.state.lock().unwrap();
+        (state.transit, state.candidates) = (Some(TRANSIT), vec![TRANSIT]);
+    }
     let (gateway_config, sim_config) = authority_sites(&document, &dir, 247, authority.address);
     // Both sites are NAT; only the transit node listens, and it has no devices.
     let gateway_config = gateway_config.replace("listen = 7400\n", "");
@@ -1132,6 +1180,130 @@ fn a_route_between_two_nat_sites_runs_through_the_transit_node() {
     assert!(sim.lines_with("session_closed").is_empty(), "{:#?}", sim.lines.lock().unwrap());
     assert!(sim.lines_with("channel_down").is_empty(), "the SIM site never had a channel to the gateway site");
     for agent in [gateway, sim, transit] {
+        let (code, lines) = agent.stop();
+        assert_eq!(code, 0, "{lines:#?}");
+    }
+    drop((line, bank));
+}
+
+const NEAR: &str = "44444444-4444-4444-4444-444444444444";
+const OUTSIDER: &str = "55555555-5555-5555-5555-555555555555";
+
+/// A public transit node with an authority and no devices of its own.
+fn transit_config(node: &str, address: Ipv4Addr, dir: &Path, authority: SocketAddrV4) -> String {
+    format!(
+        "node = {node}\nepoch_file = {}\ndevice_networks = 127.0.0.1\ndevice_host = {address}\n\
+         transports = tcp_rc4:56300\ntunnel_address = {address}\nping_interval = 1\nredial = 0.2\n\
+         authority = {authority}\nauthority_interval = 1\nlisten = 7400\n",
+        dir.join(format!("{node}.epoch")).display(),
+    )
+}
+
+#[test]
+fn the_authority_chooses_the_transit_node_by_the_reported_channel_rtts() {
+    let (document, registration) = rc4_scenario();
+    let dir = directory("authority_transit_choice");
+    let ip = |last| Ipv4Addr::new(127, 6, 238, last);
+    let (gateway_ip, sim_ip, far_ip, near_ip) = (ip(1), ip(2), ip(3), ip(4));
+    let authority = TestAuthority::start(
+        SocketAddrV4::new(ip(9), 7401),
+        &[(gateway_ip, GATEWAY), (sim_ip, SIM), (far_ip, TRANSIT), (near_ip, NEAR)],
+        46,
+    );
+    // Both sites reach the first candidate through a proxy that holds bytes 40 ms each way.
+    let proxy = DelayProxy::start(SocketAddrV4::new(far_ip, 7500), SocketAddrV4::new(far_ip, 7400));
+    proxy.set(40);
+    {
+        let mut state = authority.state.lock().unwrap();
+        (state.transit, state.candidates) = (Some(TRANSIT), vec![TRANSIT, NEAR]);
+        state.port_override.insert(far_ip, 7500);
+        // Slower than the far candidate's channels, faster than the near one's.
+        state.rtt_limit = Some(50);
+    }
+    let far = Agent::start(&dir, "far", &transit_config(TRANSIT, far_ip, &dir, authority.address));
+    let near = Agent::start(&dir, "near", &transit_config(NEAR, near_ip, &dir, authority.address));
+    let (gateway_config, sim_config) = authority_sites(&document, &dir, 238, authority.address);
+    let gateway_config = gateway_config.replace("listen = 7400\n", "");
+    let sim = Agent::start(&dir, "sim", &sim_config);
+    let gateway = Agent::start(&dir, "gateway", &gateway_config);
+
+    // Each site holds a channel to both candidates, and each candidate to both sites.
+    for agent in [&gateway, &sim] {
+        agent.wait_for(&format!("peer_added peer={TRANSIT} address={far_ip} port=7500"), 5.0);
+        agent.wait_for(&format!("peer_added peer={NEAR} address={near_ip} port=7400"), 5.0);
+        agent.wait_for_count("channel_up", 2, 10.0);
+    }
+    for transit in [&far, &near] {
+        transit.wait_for_count("channel_up", 2, 10.0);
+    }
+
+    // The heartbeats report the last PING round trip of each channel, in microseconds.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (far_rtt, near_rtt) = loop {
+        let state = authority.state.lock().unwrap();
+        let rtt = |end: Ipv4Addr, transit: &str| {
+            let reports = state.reports.get(&end)?;
+            reports.iter().find(|(peer, _)| peer == transit).map(|(_, rtt)| *rtt)
+        };
+        let found = [gateway_ip, sim_ip].map(|end| (rtt(end, TRANSIT), rtt(end, NEAR)));
+        if let [(Some(far_gateway), Some(near_gateway)), (Some(far_sim), Some(near_sim))] = found {
+            break (far_gateway.min(far_sim), near_gateway.max(near_sim));
+        }
+        drop(state);
+        assert!(Instant::now() < deadline, "no channel report from both sites");
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert!(far_rtt >= 80_000, "{far_rtt} us through the proxy");
+    assert!(near_rtt < 40_000, "{near_rtt} us on loopback");
+
+    // The authority names the near candidate, and the route runs through it although the
+    // binding lists it second. The far candidate's channel alone is slower than the
+    // binding's limit, which does not refuse the OPEN while the near one is faster.
+    let mut line = TcpStream::connect(format!("{gateway_ip}:56300")).unwrap();
+    line.write_all(&registration("line")).unwrap();
+    let mut bank = TcpStream::connect(format!("{sim_ip}:56300")).unwrap();
+    bank.write_all(&registration("bank")).unwrap();
+    sim.wait_for("leg_opened route=46 generation=1 ", 15.0);
+    gateway.wait_for(&format!("route_opened binding=binding-remote route=46 generation=1 transit={NEAR}"), 5.0);
+    near.wait_for("transit_opened route=46 generation=1", 5.0);
+    assert!(far.lines_with("transit_opened").is_empty());
+    assert!(gateway.lines_with("route_refused").is_empty(), "{:#?}", gateway.lines_with("route_refused"));
+
+    // The far candidate's path speeds up, and the near one goes away; the route ends. An
+    // OPEN reply that names a node outside the candidates is refused, and one that names a
+    // candidate without a channel goes unsent. Either way the gateway backs off before it
+    // asks again, since the generation is used up.
+    proxy.set(0);
+    thread::sleep(Duration::from_secs(3));
+    authority.state.lock().unwrap().forced = Some(OUTSIDER);
+    let (code, lines) = near.stop();
+    assert_eq!(code, 0, "{lines:#?}");
+    let refused = "route_open_refused binding=binding-remote route=46 error=invalid reply: transit_node";
+    gateway.wait_for(refused, 15.0);
+    let opens = authority.calls(gateway_ip, "/open");
+    thread::sleep(Duration::from_millis(3500));
+    assert!(authority.calls(gateway_ip, "/open") <= opens + 1, "no backoff after a refused reply");
+    authority.state.lock().unwrap().forced = Some(NEAR);
+    gateway.wait_for("route_open_unsent binding=binding-remote route=46 generation=", 20.0);
+    assert!(gateway.lines_with("route_open_unsent")[0].ends_with(&format!(" transit={NEAR}")));
+    let opens = authority.calls(gateway_ip, "/open");
+    thread::sleep(Duration::from_millis(3500));
+    assert!(authority.calls(gateway_ip, "/open") <= opens + 1, "no backoff after an unsent OPEN");
+
+    // Chosen again by the reports, the route's next generation runs through the far
+    // candidate: the binding's transit node changes without a release.
+    authority.state.lock().unwrap().forced = None;
+    sim.wait_for_count("leg_opened route=46 ", 2, 40.0);
+    let next = generations(&sim)[1];
+    far.wait_for(&format!("transit_opened route=46 generation={next}"), 5.0);
+    gateway.wait_for(&format!("route_opened binding=binding-remote route=46 generation={next} transit={TRANSIT}"), 5.0);
+    assert!(gateway.lines_with("binding_released").is_empty(), "{:#?}", gateway.lines_with("binding_released"));
+    assert_eq!(authority.state.lock().unwrap().transit, Some(TRANSIT));
+
+    // Other candidates make another binding: the gateway releases the route's attempt.
+    authority.state.lock().unwrap().candidates = vec![TRANSIT];
+    gateway.wait_for("binding_released binding=binding-remote route=46", 5.0);
+    for agent in [gateway, sim, far] {
         let (code, lines) = agent.stop();
         assert_eq!(code, 0, "{lines:#?}");
     }

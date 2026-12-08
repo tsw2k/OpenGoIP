@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use opengoip_agent::authority::{parse_reply, Client, Error, Listed};
+use opengoip_agent::authority::{parse_reply, Client, Error, Listed, CHANNEL_REPORTS};
 use opengoip_agent::channel::Peer;
 use opengoip_agent::wireguard::{self, WireGuard};
 use serde_json::json;
@@ -74,7 +74,7 @@ fn a_call_comes_from_the_tunnel_address_and_carries_json() {
 fn a_refusal_keeps_its_status_and_message() {
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7412);
     let _seen = serve_once(address, reply("409 Conflict", r#"{"error": "Epoch 3 is not the registered epoch"}"#));
-    let error = client(7412).heartbeat(3).unwrap_err();
+    let error = client(7412).heartbeat(3, &[]).unwrap_err();
     assert_eq!(error, Error::Refused { status: 409, message: "Epoch 3 is not the registered epoch".into() });
 }
 
@@ -99,7 +99,8 @@ fn replies_the_client_cannot_use() {
     assert!(matches!(client(7413).grant_keys(), Err(Error::Invalid(_))));
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7414);
     let grant = "00".repeat(101);
-    let body = format!(r#"{{"route_id": 9, "generation": 1, "not_after": 1, "grant": "{grant}"}}"#);
+    let body =
+        format!(r#"{{"route_id": 9, "generation": 1, "not_after": 1, "transit_node": null, "grant": "{grant}"}}"#);
     let _seen = serve_once(address, reply("200 OK", &body));
     assert_eq!(client(7414).open(9, 1), Err(Error::Invalid("grant".into())), "a grant has 102 bytes");
 }
@@ -111,7 +112,8 @@ fn bindings_and_keys_are_read_whole() {
         "route_id": 42, "name": "binding-remote", "gateway_line": "a1a1a1a1-0000-4000-8000-000000000001",
         "gateway_wire_id": 401, "sim_node": "22222222-2222-2222-2222-222222222222",
         "sim_source": "b2b2b2b2-0000-4000-8000-000000000002", "sim_wire_id": 501, "source_kind": 1,
-        "transit_node": null, "ghsfvt_long": true, "require_bank_atr": false, "rtt_limit_ms": 250}]});
+        "transit_node": null, "transit_candidates": [], "ghsfvt_long": true, "require_bank_atr": false,
+        "rtt_limit_ms": 250}]});
     let _seen = serve_once(address, reply("200 OK", &body.to_string()));
     let [binding] = &client(7415).bindings().unwrap()[..] else { panic!("one binding") };
     assert_eq!((binding.route_id, binding.name.as_str()), (42, "binding-remote"));
@@ -144,7 +146,7 @@ fn bindings_and_keys_are_read_whole() {
 #[test]
 fn no_authority_is_unreachable_within_the_timeout() {
     let started = Instant::now();
-    assert!(matches!(client(7417).heartbeat(1), Err(Error::Unreachable(_))), "connection refused");
+    assert!(matches!(client(7417).heartbeat(1, &[]), Err(Error::Unreachable(_))), "connection refused");
     // An authority that accepts and never answers.
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7418);
     let listener = TcpListener::bind(address).unwrap();
@@ -153,7 +155,7 @@ fn no_authority_is_unreachable_within_the_timeout() {
         thread::sleep(Duration::from_secs(7));
         drop(held);
     });
-    let error = client(7418).heartbeat(1).unwrap_err();
+    let error = client(7418).heartbeat(1, &[]).unwrap_err();
     assert!(matches!(error, Error::Unreachable(_)), "{error:?}");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(7), "{elapsed:?}");
@@ -173,7 +175,7 @@ fn a_reply_ends_with_its_body_even_on_an_open_connection() {
         thread::sleep(Duration::from_secs(3));
     });
     let started = Instant::now();
-    client(7419).heartbeat(4).unwrap();
+    client(7419).heartbeat(4, &[]).unwrap();
     assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     server.join().unwrap();
 }
@@ -182,7 +184,9 @@ fn a_reply_ends_with_its_body_even_on_an_open_connection() {
 fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7420);
     let grant = "00".repeat(102);
-    let body = format!(r#"{{"route_id": 9, "generation": 4, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
+    let body = format!(
+        r#"{{"route_id": 9, "generation": 4, "issued_at": 1, "not_after": 601, "transit_node": null, "grant": "{grant}"}}"#
+    );
     let seen = serve_once(address, reply("200 OK", &body));
     let renewed = client(7420).renew(9, 4, 2).unwrap();
     assert_eq!((renewed.route_id, renewed.generation, renewed.not_after, renewed.grant.len()), (9, 4, 601, 102));
@@ -193,7 +197,9 @@ fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
     assert_eq!(body, json!({"epoch": 2, "generation": 4}));
 
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7421);
-    let other = format!(r#"{{"route_id": 9, "generation": 5, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
+    let other = format!(
+        r#"{{"route_id": 9, "generation": 5, "issued_at": 1, "not_after": 601, "transit_node": null, "grant": "{grant}"}}"#
+    );
     let _seen = serve_once(address, reply("200 OK", &other));
     assert_eq!(client(7421).renew(9, 4, 2), Err(Error::Invalid("grant".into())), "a grant of another generation");
 }
@@ -263,4 +269,96 @@ fn peers_come_with_their_tunnel_address_and_listen_port() {
         let _seen = serve_once(address, reply("200 OK", &broken));
         assert!(matches!(client(port).peers(), Err(Error::Invalid(_))), "{broken}");
     }
+}
+
+#[test]
+fn the_heartbeat_reports_the_channels_and_the_authority_names_the_transit_node() {
+    // The heartbeat carries the last PING round trip of each channel (NL-27).
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7460);
+    let seen = serve_once(address, reply("200 OK", r#"{"epoch": 5}"#));
+    client(7460).heartbeat(5, &[([0x33; 16], 1234), ([0x44; 16], 0)]).unwrap();
+    let (_, request) = seen.recv().unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /node-link/v1/nodes/11111111-1111-1111-1111-111111111111/heartbeat HTTP/1.1\r\n"));
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        body,
+        json!({"epoch": 5, "channels": [{"node": "33333333-3333-3333-3333-333333333333", "rtt_us": 1234},
+                                        {"node": "44444444-4444-4444-4444-444444444444", "rtt_us": 0}]})
+    );
+    // At most 256 channels.
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7461);
+    let seen = serve_once(address, reply("200 OK", r#"{"epoch": 5}"#));
+    let many: Vec<([u8; 16], u32)> = (0..300u32).map(|index| ([(index % 250) as u8 + 1; 16], index)).collect();
+    client(7461).heartbeat(5, &many).unwrap();
+    let (_, request) = seen.recv().unwrap();
+    let body: serde_json::Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["channels"].as_array().unwrap().len(), CHANNEL_REPORTS);
+
+    // A binding lists its transit candidates; its transit node is one of them (NL-10).
+    let (first, second) = ("33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444");
+    let binding = |transit: &str, candidates: &str| {
+        format!(
+            r#"{{"bindings": [{{"route_id": 42, "name": "binding-remote",
+            "gateway_line": "a1a1a1a1-0000-4000-8000-000000000001", "gateway_wire_id": 401,
+            "sim_node": "22222222-2222-2222-2222-222222222222", "sim_source": "b2b2b2b2-0000-4000-8000-000000000002",
+            "sim_wire_id": 501, "source_kind": 1, "transit_node": {transit}, "transit_candidates": {candidates},
+            "ghsfvt_long": true, "require_bank_atr": false, "rtt_limit_ms": null}}]}}"#
+        )
+    };
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7462);
+    let _seen = serve_once(
+        address,
+        reply("200 OK", &binding(&format!("\"{second}\""), &format!("[\"{first}\", \"{second}\"]"))),
+    );
+    let [found] = &client(7462).bindings().unwrap()[..] else { panic!("one binding") };
+    assert_eq!(found.transit_candidates, vec![[0x33; 16], [0x44; 16]]);
+    assert_eq!(found.descriptor.transit_node, Some([0x44; 16]));
+    let nine: Vec<String> = (1..=9)
+        .map(|index| {
+            format!("\"{index}{index}{index}{index}{index}{index}{index}{index}-5555-4555-8555-555555555555\"")
+        })
+        .collect();
+    for (port, transit, candidates) in [
+        // The transit node is not a candidate; none is named although there are candidates;
+        // one is named without candidates.
+        (7463, format!("\"{second}\""), format!("[\"{first}\"]")),
+        (7464, "null".to_string(), format!("[\"{first}\"]")),
+        (7465, format!("\"{first}\""), "[]".to_string()),
+        // A candidate repeats, is the SIM node, the gateway node or no UUID.
+        (7466, format!("\"{first}\""), format!("[\"{first}\", \"{first}\"]")),
+        (7467, format!("\"{first}\""), format!("[\"{first}\", \"22222222-2222-2222-2222-222222222222\"]")),
+        (7468, format!("\"{first}\""), format!("[\"{first}\", \"11111111-1111-1111-1111-111111111111\"]")),
+        (7469, format!("\"{first}\""), format!("[\"{first}\", 5]")),
+        // Nine candidates, and no list at all.
+        (7470, nine[0].clone(), format!("[{}]", nine.join(", "))),
+        (7471, format!("\"{first}\""), "null".to_string()),
+    ] {
+        let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
+        let _seen = serve_once(address, reply("200 OK", &binding(&transit, &candidates)));
+        assert_eq!(client(port).bindings(), Err(Error::Invalid("transit_candidates".into())), "{transit} {candidates}");
+    }
+    // Eight candidates are enough.
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7472);
+    let _seen = serve_once(address, reply("200 OK", &binding(&nine[0], &format!("[{}]", nine[..8].join(", ")))));
+    assert_eq!(client(7472).bindings().unwrap()[0].transit_candidates.len(), 8);
+
+    // The OPEN reply names the transit node that its grant signs.
+    let grant = "00".repeat(102);
+    for (port, transit, expected) in [
+        (7473, format!("\"{second}\""), Ok(Some([0x44; 16]))),
+        (7474, "null".to_string(), Ok(None)),
+        (7475, "\"not a node\"".to_string(), Err(Error::Invalid("transit_node".into()))),
+    ] {
+        let body = format!(
+            r#"{{"route_id": 9, "generation": 1, "issued_at": 1, "not_after": 601, "transit_node": {transit}, "grant": "{grant}"}}"#
+        );
+        let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port);
+        let _seen = serve_once(address, reply("200 OK", &body));
+        assert_eq!(client(port).open(9, 1).map(|opened| opened.transit_node), expected, "{transit}");
+    }
+    let body = format!(r#"{{"route_id": 9, "generation": 1, "issued_at": 1, "not_after": 601, "grant": "{grant}"}}"#);
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7476);
+    let _seen = serve_once(address, reply("200 OK", &body));
+    assert_eq!(client(7476).open(9, 1), Err(Error::Invalid("no `transit_node`".into())));
 }

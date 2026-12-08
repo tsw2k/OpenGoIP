@@ -30,6 +30,7 @@ from test_foundation import PostgresCase
 GATEWAY = UUID('6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181')
 SIM = UUID('0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f')
 OTHER = UUID('5a5a5a5a-1111-4222-8333-444455556666')
+NEAR = UUID('7b7b7b7b-2222-4333-8444-555566667777')
 HOST = '127.7.0.1'
 ADDRESSES = {GATEWAY: '127.7.0.2', SIM: '127.7.0.3', OTHER: '127.7.0.4'}
 STRANGER = '127.7.0.9'
@@ -264,10 +265,10 @@ class NodeAuthorityTests(PostgresCase):
             for node, status in ((GATEWAY, 400), (SIM, 400), (UUID(int=98), 404)):
                 with self.assertRaises(authority.AuthorityError) as caught:
                     authority.add_binding(db, name='transit-remote', gateway_node=GATEWAY, gateway_wire_id=402,
-                                          sim_node=SIM, sim_wire_id=502, transit_node=node)
+                                          sim_node=SIM, sim_wire_id=502, transit_nodes=[node])
                 self.assertEqual(caught.exception.status, status, node)
             route = authority.add_binding(db, name='transit-remote', gateway_node=GATEWAY, gateway_wire_id=402,
-                                          sim_node=SIM, sim_wire_id=502, transit_node=transit)
+                                          sim_node=SIM, sim_wire_id=502, transit_nodes=[transit])
             authority.release_binding(db, self.route)
         status, value = self.call('GET', f'/nodes/{GATEWAY}/bindings')
         [item] = value['bindings']
@@ -305,6 +306,178 @@ class NodeAuthorityTests(PostgresCase):
         with self.assertRaises(grants.GrantError) as caught:
             check(replace(descriptor, transit_node=None), SIM)
         self.assertEqual(caught.exception.reason, 'signature', 'a descriptor without the transit node')
+
+    def heartbeat(self, db, node, channels, now, epoch=5):
+        body = {'epoch': epoch, 'channels': [{'node': str(peer), 'rtt_us': rtt} for peer, rtt in channels.items()]}
+        return authority.heartbeat(db, node, ADDRESSES[node], body, now)
+
+    def reported(self, node):
+        with Connection(self.settings) as db:
+            rows = db.execute('SELECT peer_id, rtt_us FROM node_link_channel_rtts WHERE node_id = ?', (node,)).fetchall()
+        return {row['peer_id']: row['rtt_us'] for row in rows}
+
+    def test_heartbeats_report_the_channel_rtts(self):
+        self.register()
+        path = f'/nodes/{GATEWAY}/heartbeat'
+        channels = [{'node': str(SIM), 'rtt_us': 1500}, {'node': str(OTHER), 'rtt_us': 0},
+                    {'node': str(GATEWAY), 'rtt_us': 7}, {'node': str(UUID(int=99)), 'rtt_us': 8}]
+        self.assertEqual(self.call('POST', path, {'epoch': 5, 'channels': channels}), (200, {'epoch': 5}))
+        self.assertEqual(self.reported(GATEWAY), {SIM: 1500, OTHER: 0}, 'not the node itself, nor a stranger')
+        # Each report replaces the last; a heartbeat without channels reports none.
+        self.call('POST', path, {'epoch': 5, 'channels': [{'node': str(OTHER), 'rtt_us': 60_000_000}]})
+        self.assertEqual(self.reported(GATEWAY), {OTHER: 60_000_000})
+        self.call('POST', path, {'epoch': 5})
+        self.assertEqual(self.reported(GATEWAY), {})
+        # A registration starts a process without channels.
+        self.call('POST', path, {'epoch': 5, 'channels': [{'node': str(SIM), 'rtt_us': 1}]})
+        self.register(epoch=6)
+        self.assertEqual(self.reported(GATEWAY), {})
+        # A full report fits in the body limit.
+        many = [{'node': str(UUID(int=index + 1)), 'rtt_us': 60_000_000} for index in range(authority.CHANNEL_REPORTS)]
+        self.assertEqual(self.call('POST', path, {'epoch': 6, 'channels': many})[0], 200)
+        for channels in ({}, 'none', many + [{'node': str(SIM), 'rtt_us': 1}], [5], [{'node': str(SIM)}],
+                         [{'node': str(SIM), 'rtt_us': 1, 'extra': 1}], [{'node': 5, 'rtt_us': 1}],
+                         [{'node': str(UUID(int=0)), 'rtt_us': 1}], [{'node': 'not-a-uuid', 'rtt_us': 1}],
+                         [{'node': str(SIM), 'rtt_us': -1}], [{'node': str(SIM), 'rtt_us': True}],
+                         [{'node': str(SIM), 'rtt_us': 1.5}], [{'node': str(SIM), 'rtt_us': 60_000_001}],
+                         [{'node': str(SIM), 'rtt_us': 1}, {'node': str(SIM), 'rtt_us': 2}]):
+            with self.subTest(channels=str(channels)[:80]):
+                self.assertEqual(self.call('POST', path, {'epoch': 6, 'channels': channels})[0], 400)
+        # The database holds the same rules.
+        with Connection(self.settings) as db:
+            for node, peer, rtt in ((SIM, SIM, 1), (SIM, GATEWAY, -1), (SIM, GATEWAY, 60_000_001)):
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    with db.write_transaction():
+                        db.execute('INSERT INTO node_link_channel_rtts(node_id, peer_id, rtt_us, reported_at) '
+                                   'VALUES (?, ?, ?, clock_timestamp())', (node, peer, rtt))
+
+    def test_the_authority_chooses_the_transit_node_by_the_reported_rtts(self):
+        far = OTHER
+        ADDRESSES[NEAR] = '127.7.0.6'
+        self.addCleanup(ADDRESSES.pop, NEAR)
+        with Connection(self.settings) as db:
+            authority.enroll(db, NEAR, ADDRESSES[NEAR])
+            for transits, status in (('not a list', 400), (str(far), 400), ([far, far], 400), ([far, GATEWAY], 400),
+                                     ([UUID(int=index + 1) for index in range(9)], 400), ([far, UUID(int=98)], 404)):
+                with self.assertRaises(authority.AuthorityError, msg=transits) as caught:
+                    authority.add_binding(db, name='chosen-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, transit_nodes=transits)
+                self.assertEqual(caught.exception.status, status, transits)
+            authority.release_binding(db, self.route)
+            route = authority.add_binding(db, name='chosen-remote', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502, transit_nodes=[far, NEAR], rtt_limit_ms=1000)
+        # The binding lists its candidates in order and names the first until its first OPEN.
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/bindings')
+        [item] = value['bindings']
+        self.assertEqual((item['transit_node'], item['transit_candidates']), (str(far), [str(far), str(NEAR)]))
+
+        # Each end holds channels to every candidate, and each candidate to both ends.
+        def peers(node):
+            status, value = self.call('GET', f'/nodes/{node}/peers', node=node)
+            self.assertEqual(status, 200, value)
+            return sorted(peer['node'] for peer in value['peers'])
+        for node in (GATEWAY, SIM):
+            self.assertEqual(peers(node), sorted([str(far), str(NEAR)]), node)
+        for node in (far, NEAR):
+            self.assertEqual(peers(node), sorted([str(GATEWAY), str(SIM)]), node)
+
+        now = time.time()
+
+        def opened(expected, generation):
+            status, reply = self.open(route=route)
+            self.assertEqual(status, 200, reply)
+            self.assertEqual((reply['transit_node'], reply['generation']), (str(expected), generation))
+            descriptor = RouteDescriptor(GATEWAY, UUID(item['gateway_line']), 402, SIM, UUID(item['sim_source']), 502,
+                                         item['source_kind'], expected)
+            grants.verify(bytes.fromhex(reply['grant']), descriptor, route_id=route, generation=generation,
+                          keys=self.published(), receiver=SIM, now=time.time())
+            return reply
+
+        def refused(reason):
+            status, reply = self.open(route=route)
+            self.assertEqual(status, 409, reply)
+            self.assertIn(reason, reply['error'])
+
+        def measure(far_rtts, near_rtts, at=None):
+            with Connection(self.settings) as db:
+                for end, epoch, index in ((GATEWAY, 5, 0), (SIM, 1, 1)):
+                    channels = {node: rtts[index] for node, rtts in ((far, far_rtts), (NEAR, near_rtts))
+                                if rtts[index] is not None}
+                    self.heartbeat(db, end, channels, now if at is None else at, epoch)
+
+        # No candidate registered as public: refused, using no generation.
+        self.register(port=None)
+        self.register(SIM, 1, port=None)
+        refused('registered as public')
+        # Unmeasured: the first public candidate in the operator's order.
+        self.register(NEAR, 3, port=7404)
+        opened(NEAR, 1)
+        self.register(far, 2, port=7403)
+        opened(far, 2)
+        # Measured by both ends: the lowest sum of the two channel RTTs, before the order.
+        measure((100_000, 100_000), (30_000, 30_000))
+        opened(NEAR, 3)
+        # A renewal signs the transit node of the generation.
+        status, renewed = self.call('POST', f'/bindings/{route}/grant', {'epoch': 5, 'generation': 3})
+        self.assertEqual((status, renewed['transit_node']), (200, str(NEAR)), renewed)
+        descriptor = RouteDescriptor(GATEWAY, UUID(item['gateway_line']), 402, SIM, UUID(item['sim_source']), 502,
+                                     item['source_kind'], NEAR)
+        grants.verify(bytes.fromhex(renewed['grant']), descriptor, route_id=route, generation=3,
+                      keys=self.published(), receiver=SIM, now=time.time())
+        status, value = self.call('GET', f'/nodes/{GATEWAY}/bindings')
+        self.assertEqual(value['bindings'][0]['transit_node'], str(NEAR), 'the transit node of the generation')
+        # The current transit node stays within 10 ms of the best, and goes beyond it.
+        measure((25_000, 25_000), (30_000, 30_000))
+        opened(NEAR, 4)
+        measure((20_000, 20_000), (30_000, 30_000))
+        opened(far, 5)
+        # The margin is a tenth of the best estimate when that is more than 10 ms.
+        measure((250_000, 250_000), (230_000, 230_000))
+        opened(far, 6)
+        measure((250_000, 250_000), (220_000, 220_000))
+        opened(NEAR, 7)
+        # A candidate whose estimate reaches the limit is left out; an unmeasured one is not.
+        measure((10_000, None), (500_000, 500_000))
+        opened(far, 8)
+        measure((500_000, 500_000), (600_000, 600_000))
+        refused('under its RTT limit')
+        # A report from one end only, or an old one, does not measure a candidate.
+        measure((None, 400_000), (1, None))
+        opened(far, 9)
+        measure((500_000, 500_000), (1, 1), at=now - authority.RTT_REPORT_SECONDS - 1)
+        opened(far, 10)
+        # A candidate that registered again without a listen port takes no part.
+        measure((300_000, 300_000), (1, 1))
+        self.register(NEAR, 4, port=None)
+        opened(far, 11)
+        self.register(NEAR, 5, port=7404)
+        opened(NEAR, 12)
+        # A candidate's own report of the two ends counts for nothing.
+        measure((None, None), (30_000, 30_000))
+        with Connection(self.settings) as db:
+            self.heartbeat(db, far, {GATEWAY: 1, SIM: 1}, now, 2)
+        opened(NEAR, 13)
+        # The ends registered again: their reports are gone, and the order decides.
+        self.register(epoch=6, port=None)
+        self.register(SIM, 2, port=None)
+        status, reply = self.call('POST', f'/bindings/{route}/open', {'epoch': 6})
+        self.assertEqual((status, reply['transit_node']), (200, str(far)), reply)
+        with Connection(self.settings) as db:
+            generation = db.execute('SELECT generation FROM node_link_bindings WHERE route_id = ?',
+                                    (route,)).fetchone()['generation']
+            self.assertEqual(generation, 14, 'every refused OPEN used no generation')
+            # The binding's transit node is always one of its candidates.
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                with db.write_transaction():
+                    db.execute('UPDATE node_link_bindings SET transit_node = ? WHERE route_id = ?', (OTHER, self.route))
+            # Without a limit of its own, a binding's limit is the 2000 ms ceiling: the current
+            # transit node at exactly 2000 ms is left out, though within the margin of the best.
+            with db.write_transaction():
+                db.execute('UPDATE node_link_bindings SET rtt_limit_ms = NULL WHERE route_id = ?', (route,))
+            for end, epoch in ((GATEWAY, 6), (SIM, 2)):
+                self.heartbeat(db, end, {far: 1_000_000, NEAR: 950_000}, now, epoch)
+        status, reply = self.call('POST', f'/bindings/{route}/open', {'epoch': 6})
+        self.assertEqual((status, reply['transit_node'], reply['generation']), (200, str(NEAR), 15), reply)
 
     def test_a_binding_with_an_rtt_limit(self):
         with Connection(self.settings) as db:
@@ -424,7 +597,7 @@ class NodeAuthorityTests(PostgresCase):
     def test_malformed_requests(self):
         path = f'/nodes/{GATEWAY}/register'
         self.assertEqual(self.call('POST', path, raw=b'{"epoch": 5}', headers={'Content-Type': 'text/plain'})[0], 415)
-        self.assertEqual(self.call('POST', path, raw=b'{' + b' ' * 5000 + b'}')[0], 413)
+        self.assertEqual(self.call('POST', path, raw=b'{' + b' ' * authority.MAX_BODY + b'}')[0], 413)
         self.assertEqual(self.call('POST', path, raw=b'{"epoch":')[0], 400)
         self.assertEqual(self.call('POST', path, [5])[0], 400)
         for body in ({'epoch': '5'}, {'epoch': True}, {'epoch': 0}, {'epoch': 2 ** 32},
@@ -459,3 +632,23 @@ class NodeAuthorityTests(PostgresCase):
             authority.enroll(db, OTHER, '127.7.0.5')
             with self.assertRaises(authority.AuthorityError):
                 authority.enroll(db, OTHER, '::1')
+
+
+class TransitSelectionMigrationTests(PostgresCase):
+    def test_a_named_transit_node_becomes_the_first_candidate(self):
+        migrate(self.settings, target=48)
+        with Connection(self.settings) as db, db.write_transaction():
+            for node, address in ADDRESSES.items():
+                db.execute('INSERT INTO node_link_nodes(node_id, tunnel_address) VALUES (?, ?)', (node, address))
+            through = db.execute(
+                'INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, '
+                'transit_node) VALUES (?, ?, ?, ?, ?, ?) RETURNING route_id',
+                ('through', GATEWAY, 401, SIM, 501, OTHER)).fetchone()['route_id']
+            db.execute('INSERT INTO node_link_bindings(name, gateway_node, gateway_wire_id, sim_node, sim_wire_id) '
+                       'VALUES (?, ?, ?, ?, ?)', ('direct', GATEWAY, 402, SIM, 502))
+        migrate(self.settings)
+        with Connection(self.settings) as db:
+            rows = db.execute('SELECT route_id, node_id, rank FROM node_link_binding_transits').fetchall()
+            self.assertEqual([(row['route_id'], row['node_id'], row['rank']) for row in rows], [(through, OTHER, 0)])
+            self.assertEqual(authority.bindings(db, GATEWAY, ADDRESSES[GATEWAY])['bindings'][0]['transit_candidates'],
+                             [str(OTHER)])

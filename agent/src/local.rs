@@ -11,7 +11,9 @@
 //! free; with an authority it also registers the node, sends heartbeats, refreshes the
 //! grant keys and the bindings, asks the authority for the generation and grant of
 //! every `OPEN`, and renews the grant of each live card leg when half of its lifetime has
-//! passed, sending it to the card device end as `GRANT` (NL-22). At the card device end
+//! passed, sending it to the card device end as `GRANT` (NL-22). Each heartbeat reports the
+//! last `PING` round trip of every active channel, by which the authority chooses the
+//! transit node of a binding's next generation among its candidates (NL-10). At the card device end
 //! `LocalControl` checks each leg's grant again at every route check: past `not_after` it
 //! has expired, and a grant whose key the authority no longer publishes is revoked.
 //!
@@ -258,6 +260,8 @@ pub type SharedGranted = Arc<Mutex<Granted>>;
 /// The bindings and the peers of the last good refresh, until the opener takes them.
 type Latest = Arc<Mutex<Option<Vec<RemoteBinding>>>>;
 type LatestPeers = Arc<Mutex<Option<Vec<Listed>>>>;
+/// The last `PING` round trip of each active channel in microseconds, for the heartbeat.
+type ChannelReport = Arc<Mutex<Vec<([u8; 16], u32)>>>;
 
 fn granted(shared: &SharedGranted) -> MutexGuard<'_, Granted> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -516,8 +520,9 @@ enum Plan {
     Local,
     /// A remote bank slot from the file: shared-text grant, generation from the epoch.
     Static { sim_node: [u8; 16], route_id: u64, grant: Vec<u8> },
-    /// A binding the authority holds: it assigns every generation and signs its grant.
-    Authority { route_id: u64, descriptor: RouteDescriptor },
+    /// A binding the authority holds: it assigns every generation and signs its grant, and
+    /// chooses the transit node of each generation among `candidates` (NL-10).
+    Authority { route_id: u64, descriptor: RouteDescriptor, candidates: Vec<[u8; 16]> },
 }
 
 struct Attempt {
@@ -543,6 +548,18 @@ impl Attempt {
     }
 }
 
+/// The last `PING` round trip of each active channel that has one, in microseconds, as the
+/// heartbeat reports it (NL-27).
+pub fn channel_report(mesh: &Mesh) -> Vec<([u8; 16], u32)> {
+    (mesh.channels().into_iter())
+        .filter(|channel| channel.active)
+        .filter_map(|channel| Some((channel.peer, (channel.rtt? * 1e6).round().min(REPORTED_RTT_MAX_US) as u32)))
+        .collect()
+}
+
+/// The highest RTT a channel report carries: a minute, in microseconds.
+pub const REPORTED_RTT_MAX_US: f64 = 60_000_000.0;
+
 /// When to renew a grant that ends at `not_after`: once half of what is left has passed.
 fn renewal_time(not_after: i64) -> i64 {
     let now = grant::unix_now();
@@ -559,6 +576,7 @@ struct Refresh {
     granted: SharedGranted,
     latest: Latest,
     peers: LatestPeers,
+    channels: ChannelReport,
     stop: Arc<AtomicBool>,
 }
 
@@ -566,7 +584,8 @@ impl Refresh {
     /// Register or send a heartbeat, then refresh the grant keys, the bindings and the peers.
     fn round(&self, registered: &mut bool) -> Result<(), AuthorityError> {
         if *registered {
-            if let Err(error) = self.client.heartbeat(self.epoch) {
+            let channels = self.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            if let Err(error) = self.client.heartbeat(self.epoch, &channels) {
                 // 409: the authority has another epoch for this node; register again.
                 *registered = !matches!(error, AuthorityError::Refused { status: 409, .. });
                 return Err(error);
@@ -622,6 +641,7 @@ pub struct Opener {
     /// The control plane: the client for `OPEN`s, and the refresh thread until it starts.
     authority: Option<(Client, SharedGranted, Latest)>,
     peers: LatestPeers,
+    channels: ChannelReport,
     sync: Option<Refresh>,
     stop: Arc<AtomicBool>,
 }
@@ -646,6 +666,7 @@ impl Opener {
             .collect();
         let stop = Arc::new(AtomicBool::new(false));
         let (mut authority, mut sync, peers) = (None, None, LatestPeers::default());
+        let channels = ChannelReport::default();
         if let Some(settings) = &config.authority {
             let client = Client::new(settings.address, settings.source, config.node);
             let (granted, latest) = (SharedGranted::default(), Arc::default());
@@ -658,10 +679,12 @@ impl Opener {
                 granted,
                 latest,
                 peers: Arc::clone(&peers),
+                channels: Arc::clone(&channels),
                 stop: Arc::clone(&stop),
             });
         }
-        Ok(Opener { node: config.node, epoch, attempts, connected: HashSet::new(), authority, peers, sync, stop })
+        let connected = HashSet::new();
+        Ok(Opener { node: config.node, epoch, attempts, connected, authority, peers, channels, sync, stop })
     }
 
     /// Start the refresh thread of the control plane, if the node has an authority.
@@ -713,14 +736,16 @@ impl Opener {
     /// for the log.
     pub fn pass<C: Control>(&mut self, relay: &Shared<C, Mesh>, mesh: &Mesh, now: f64) {
         self.log_channels(mesh);
+        *self.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = channel_report(mesh);
         let latest = self.authority.as_ref().and_then(|(_, _, latest)| latest.lock().ok()?.take());
         if let Some(bindings) = latest {
             self.reconcile(bindings);
         }
         for index in 0..self.attempts.len() {
             let attempt = &self.attempts[index];
-            // The node the leg's envelopes go to: the transit node when the binding names one.
-            let (route_id, next_hop) = match &attempt.plan {
+            // The nodes the leg's envelopes may go to: the transit candidates when the binding
+            // has any, otherwise the SIM node.
+            let (route_id, next_hops) = match &attempt.plan {
                 Plan::Local => {
                     // A local route needs no generation; `open` declines while one is open.
                     if relay.lock().open(&attempt.binding, now) {
@@ -728,12 +753,14 @@ impl Opener {
                     }
                     continue;
                 }
-                Plan::Static { route_id, sim_node, .. } => (*route_id, *sim_node),
-                Plan::Authority { route_id, descriptor } => {
-                    (*route_id, descriptor.transit_node.unwrap_or(descriptor.sim_node))
+                Plan::Static { route_id, sim_node, .. } => (*route_id, vec![*sim_node]),
+                Plan::Authority { route_id, descriptor, candidates } if candidates.is_empty() => {
+                    (*route_id, vec![descriptor.sim_node])
                 }
+                Plan::Authority { route_id, candidates, .. } => (*route_id, candidates.clone()),
             };
-            if attempt.exhausted || !mesh.connected(&next_hop) {
+            let reachable: Vec<&[u8; 16]> = next_hops.iter().filter(|hop| mesh.connected(hop)).collect();
+            if attempt.exhausted || reachable.is_empty() {
                 continue;
             }
             let live = relay.lock().leg_live(route_id);
@@ -757,11 +784,12 @@ impl Opener {
                 continue;
             }
             // Path admission (NL-23): not while the route's last path degraded recently, nor
-            // while the channel to the next hop alone is as slow as the binding's limit.
+            // while the channel to every reachable next hop alone is as slow as the binding's
+            // limit.
             let limit = path_limit(attempt.binding.rtt_limit_ms);
             let refusal = if relay.lock().path_held(route_id, now) {
                 Some("degraded")
-            } else if mesh.rtt(&next_hop).is_some_and(|rtt| rtt >= limit) {
+            } else if reachable.iter().all(|hop| mesh.rtt(hop).is_some_and(|rtt| rtt >= limit)) {
                 Some("channel_rtt")
             } else {
                 None
@@ -780,8 +808,8 @@ impl Opener {
                 continue;
             }
             let binding = match &attempt.plan {
-                Plan::Authority { descriptor, .. } => {
-                    let descriptor = descriptor.clone();
+                Plan::Authority { descriptor, candidates, .. } => {
+                    let mut descriptor = descriptor.clone();
                     let opened = match self.authority.as_ref().map(|(client, ..)| client.open(route_id, self.epoch)) {
                         Some(Ok(opened)) => opened,
                         Some(Err(error)) => {
@@ -794,6 +822,22 @@ impl Opener {
                         }
                         None => continue,
                     };
+                    // The grant signs the transit node of this generation: one of the
+                    // candidates, or none for a direct binding.
+                    let chosen = match opened.transit_node {
+                        None => candidates.is_empty(),
+                        Some(node) => candidates.contains(&node),
+                    };
+                    if !chosen {
+                        let error = "invalid reply: transit_node";
+                        log(
+                            "route_open_refused",
+                            &[("binding", &attempt.binding.id), ("route", &route_id), ("error", &error)],
+                        );
+                        attempt.pending = true;
+                        continue;
+                    }
+                    descriptor.transit_node = opened.transit_node;
                     attempt.lease = Some((opened.generation, renewal_time(opened.not_after)));
                     let mut binding = attempt.binding.clone();
                     binding.remote =
@@ -809,14 +853,33 @@ impl Opener {
                     self.static_binding(&self.attempts[index])
                 }
             };
+            let generation = binding.remote.as_ref().map_or(0, |remote| remote.generation);
+            let transit = binding.remote.as_ref().and_then(|remote| remote.descriptor.transit_node);
+            let attempt = &mut self.attempts[index];
             if relay.lock().open(&binding, now) {
-                let attempt = &mut self.attempts[index];
                 attempt.pending = true;
                 if matches!(attempt.plan, Plan::Static { .. }) {
                     attempt.count += 1;
                 }
-                let generation = binding.remote.as_ref().map_or(0, |remote| remote.generation);
-                log("route_opened", &[("binding", &binding.id), ("route", &route_id), ("generation", &generation)]);
+                let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
+                    vec![("binding", &binding.id), ("route", &route_id), ("generation", &generation)];
+                let transit = transit.map(|node| format_uuid(&node));
+                if let Some(transit) = &transit {
+                    fields.push(("transit", transit));
+                }
+                log("route_opened", &fields);
+            } else if matches!(attempt.plan, Plan::Authority { .. }) {
+                // The generation is used up although the `OPEN` found no channel to its next
+                // hop: wait before asking for another.
+                attempt.pending = true;
+                let transit = transit.map_or_else(|| "-".to_string(), |node| format_uuid(&node));
+                let fields: [(&str, &dyn std::fmt::Display); 4] = [
+                    ("binding", &binding.id),
+                    ("route", &route_id),
+                    ("generation", &generation),
+                    ("transit", &transit),
+                ];
+                log("route_open_unsent", &fields);
             }
         }
     }
@@ -857,9 +920,12 @@ impl Opener {
     fn reconcile(&mut self, bindings: Vec<RemoteBinding>) {
         let wanted: HashMap<u64, &RemoteBinding> = bindings.iter().map(|item| (item.route_id, item)).collect();
         self.attempts.retain(|attempt| {
-            let Plan::Authority { route_id, descriptor } = &attempt.plan else { return true };
+            let Plan::Authority { route_id, descriptor, candidates } = &attempt.plan else { return true };
+            // The transit node may change with each generation; the candidates may not.
             let keep = wanted.get(route_id).is_some_and(|item| {
-                item.descriptor == *descriptor
+                RouteDescriptor { transit_node: None, ..item.descriptor.clone() }
+                    == RouteDescriptor { transit_node: None, ..descriptor.clone() }
+                    && item.transit_candidates == *candidates
                     && item.name == attempt.binding.id
                     && item.ghsfvt_long == attempt.binding.ghsfvt_long
                     && item.require_bank_atr == attempt.binding.require_bank_atr
@@ -894,7 +960,11 @@ impl Opener {
                 remote: None,
                 rtt_limit_ms: item.rtt_limit_ms,
             };
-            let plan = Plan::Authority { route_id: item.route_id, descriptor: item.descriptor };
+            let plan = Plan::Authority {
+                route_id: item.route_id,
+                descriptor: item.descriptor,
+                candidates: item.transit_candidates,
+            };
             self.attempts.push(Attempt::new(binding, plan));
         }
         if let Some((_, shared, _)) = &self.authority {

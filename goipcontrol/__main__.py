@@ -74,7 +74,9 @@ def main():
     binding.add_argument('--bank-wire', type=int, required=True)
     binding.add_argument('--ghsfvt-long', action='store_true')
     binding.add_argument('--require-bank-atr', action='store_true')
-    binding.add_argument('--transit-node', help='The public node that carries the routes of two NAT nodes')
+    binding.add_argument('--transit-node', action='append', default=[],
+                         help='A public node that may carry the routes of two NAT nodes; repeat it to list '
+                              'candidates in order, and each OPEN gets the one with the lowest reported RTT')
     binding.add_argument('--rtt-limit-ms', type=int, help='The highest path RTT of the card leg, 1 to 2000 ms')
     release = commands.add_parser('node-binding-release', help='Release a cross-site binding')
     release.add_argument('route_id', type=int)
@@ -187,7 +189,7 @@ def main():
                                                 gateway_wire_id=args.line_wire, sim_node=args.sim_node,
                                                 sim_wire_id=args.bank_wire, ghsfvt_long=args.ghsfvt_long,
                                                 require_bank_atr=args.require_bank_atr,
-                                                transit_node=args.transit_node,
+                                                transit_nodes=args.transit_node,
                                                 rtt_limit_ms=args.rtt_limit_ms))
                 elif args.command == 'node-binding-release':
                     authority.release_binding(db, args.route_id)
