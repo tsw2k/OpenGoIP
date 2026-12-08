@@ -93,6 +93,15 @@ def main():
     key.add_argument('--days', type=float, default=90.0)
     revoke = commands.add_parser('node-grant-key-revoke', help='Revoke a grant key')
     revoke.add_argument('key_id')
+    transit = commands.add_parser('node-transit',
+                                  help='Run this node as a Node Link transit node on its tunnel address')
+    transit.add_argument('--address', required=True, help="This node's tunnel address (IPv4)")
+    transit.add_argument('--listen', type=int, default=7400, help='The Node Link listen port')
+    transit.add_argument('--authority', required=True, help="The authority's tunnel address and port, ADDRESS:PORT")
+    transit.add_argument('--interval', type=float, default=30.0,
+                         help='Seconds between heartbeats and refreshes of the grant keys and the peers')
+    for timer in ('ping-interval', 'silence-limit', 'hello-timeout', 'redial'):
+        transit.add_argument(f'--{timer}', type=float, help='Channel timer in seconds')
     args = parser.parse_args()
     try:
         if args.command == 'postgres-backup' and args.action == 'verify':
@@ -173,6 +182,29 @@ def main():
             logging.basicConfig(format='%(message)s', level=logging.INFO)
             run(application(settings), host=str(IPv4Address(args.host)), port=args.port, access_log=False,
                 proxy_headers=False, limit_concurrency=64)
+        elif args.command == 'node-transit':
+            import asyncio
+            from ipaddress import IPv4Address
+            from .node_identity import start_epoch
+            from .node_transit import serve
+
+            host, colon, port = args.authority.rpartition(':')
+            if not colon or not port.isdecimal() or not 1 <= int(port) <= 65535:
+                raise ValueError('--authority is ADDRESS:PORT')
+            authority_address = (str(IPv4Address(host)), int(port))
+            timers = {name: getattr(args, name) for name in ('ping_interval', 'silence_limit', 'hello_timeout', 'redial')
+                      if getattr(args, name) is not None}
+            if not args.interval > 0:
+                raise ValueError('--interval must be positive')
+            with Connection(settings) as db:
+                require_current_schema(db)
+            # The epoch is committed before any channel is accepted or dialled (NL-19).
+            node, epoch = start_epoch(settings, 'node-transit', connect=Connection)
+            try:
+                asyncio.run(serve(node, epoch, IPv4Address(args.address), args.listen, authority_address,
+                                  interval=args.interval, **timers))
+            except OSError as error:
+                raise ValueError(f'Node Link channels on {args.address}:{args.listen}: {error.strerror}') from None
         elif args.command.startswith('node-'):
             import time
             from . import node_authority as authority

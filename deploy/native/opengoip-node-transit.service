@@ -1,0 +1,31 @@
+# Node Link transit node on this server (NL-10). Not enabled by install-native.sh.
+# It accepts the channels of the site agents on the server's WireGuard address and
+# forwards the routes whose grant names this node. Enroll this node at the authority with
+# its tunnel address first: `python -m goipcontrol node-transit` uses this database's node
+# UUID. Set OPENGOIP_NODE_TRANSIT_ADDRESS (the server's tunnel address) and
+# OPENGOIP_NODE_AUTHORITY (the authority's tunnel address and port, ADDRESS:PORT) in
+# /etc/opengoip/platform.env.
+[Unit]
+Description=OpenGoIP Node Link transit node
+After=network-online.target postgresql.service opengoip-migrate.service
+Wants=network-online.target
+Requires=postgresql.service opengoip-migrate.service
+PartOf=opengoip.target
+
+[Service]
+Type=exec
+User=opengoip
+Group=opengoip
+EnvironmentFile=/etc/opengoip/platform.env
+ExecStart=/opt/opengoip/current/bin/python -m goipcontrol node-transit --address ${OPENGOIP_NODE_TRANSIT_ADDRESS} --authority ${OPENGOIP_NODE_AUTHORITY}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+UMask=0077

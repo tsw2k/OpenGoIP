@@ -107,8 +107,9 @@ class Agent:
         self.process.stderr.close()
 
 
-@unittest.skipUnless(AGENT, 'Set GOIP_AGENT_BINARY to the opengoip-agent binary')
-class AuthorityWithAgentsTests(PostgresCase):
+class AuthorityCase(PostgresCase):
+    """The authority on PostgreSQL and uvicorn with a direct binding of GATEWAY and SIM."""
+
     def setUp(self):
         super().setUp()
         migrate(self.settings)
@@ -155,6 +156,9 @@ class AuthorityWithAgentsTests(PostgresCase):
             return db.execute('SELECT generation FROM node_link_bindings WHERE route_id = ?',
                               (self.route,)).fetchone()['generation']
 
+
+@unittest.skipUnless(AGENT, 'Set GOIP_AGENT_BINARY to the opengoip-agent binary')
+class AuthorityWithAgentsTests(AuthorityCase):
     def test_agents_open_the_binding_with_grants_of_the_authority(self):
         document, registrations = stack()
         gateway_config = self.config(GATEWAY, GATEWAY_IP, 'listen = 7400\n', document, 2)

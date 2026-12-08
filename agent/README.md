@@ -171,6 +171,17 @@ authority, both sites and the authority host's peers move to the next key at the
 time, and the root helper gives the SIM site's interface the next private key. Set
 `GOIP_AGENT_BINARY` to the built binary.
 
+`tests_postgres/test_node_transit.py` checks the agent against the Python node, whose
+channels (`goipcontrol/node_link_channel.py`) follow the same rules (NL-38). A Python
+channel service and an agent process hold one channel, answer each other's `PING`, and when
+both dial keep the channel the lower node UUID dialled, in both orders of the UUIDs. Then
+the Python authority, two NAT agent processes and the Python transit node (`python -m
+goipcontrol node-transit`) carry the stack scenario byte for byte; the Python transit node
+reports its channels in its heartbeats, closes the route at the gateway when the SIM site
+stops and at the SIM site when the gateway stops, and after its own restart registers a
+higher epoch and carries the route's next generation. Set `GOIP_AGENT_BINARY` to the built
+binary.
+
 `tests/wireguard_peers.rs` checks the WireGuard side alone: canonical base64 keys,
 endpoints, the rendered `[Peer]` sections, the peers left out, the atomic file, the base
 configuration without its `wg-quick` keys and with `SaveConfig = true` refused, every
@@ -392,7 +403,12 @@ connected for the next `OPEN`. Both sites need a synchronized clock.
 `deploy/gateway-authority.conf.example` is the gateway site with an authority. The
 authority itself is `python -m goipcontrol node-authority --host <tunnel address>`
 (`../deploy/native/opengoip-node-authority.service`); the operator enrolls nodes, adds and
-releases bindings and rotates grant keys with the `node-*` commands of `goipcontrol`.
+releases bindings and rotates grant keys with the `node-*` commands of `goipcontrol`. A
+transit node may be an agent with `listen` and no devices, or the server itself:
+`python -m goipcontrol node-transit --address <tunnel address> --authority <address:port>`
+(`../deploy/native/opengoip-node-transit.service`) runs the database's node as a transit
+node, enrolled at the authority like any other, and writes the same `channel_*`, `peer_*`,
+`authority_*` and `transit_*` records.
 
 Records go to standard error, one line each (`event key=value ...`), for the journal:
 

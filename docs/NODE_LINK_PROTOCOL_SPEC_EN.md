@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.10 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.11 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -15,6 +15,8 @@ Changes from 0.7: WireGuard peers from enrollment: each node's WireGuard peer fo
 Changes from 0.8: transit selection by RTT. A binding lists up to eight transit candidates, and each end holds a channel to every one (NL-08). Each node reports the RTT of its channels with its heartbeat. The authority chooses the transit node of each generation from those reports, keeps the current one within a switch margin, and refuses an `OPEN` when no candidate qualifies (NL-10, NL-23, NL-27).
 
 Changes from 0.9: WireGuard key rotation by a scheduled switch. The operator gives the authority a node's next public key and a switch time; the peer list carries both, for each peer and for the caller itself; every holder of the node's key switches at that time by its own clock, and the node's interface takes the next private key that the operator placed beside its base configuration (NL-12, NL-27).
+
+Changes from 0.10: the channel session policy of the site agent is now normative (NL-38): both sides send `HELLO` at once, a channel is up when each side has the other's `HELLO` and the `HELLO_ACK` of its own nonce, the peer is pinned to its tunnel address, channel `PING`, the silence limit and the drain of a losing duplicate. The reference implementation now holds a transit node's forwarding entries (NL-10), and the Python node carries routes as a transit node (NL-T19).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -59,7 +61,7 @@ NL-10. **Transit.** A route between two `nat` nodes runs through one `public` **
 - Without a measured candidate, the first unmeasured one in the operator's order wins.
 - Without any, the `OPEN` is refused with 409 and uses no generation.
 
-A live route keeps its transit node; a new one applies from the next generation. Route-level `PING` (NL-23) then measures the chosen path end to end. The transit node forwards envelopes for that `route_id` between its two channels using a forwarding entry installed when the `OPEN` passes through it; it does not run the route state machine and makes no fencing decisions on behalf of the endpoints. Version 1 allows at most one transit hop (`hops` field, NL-12). A transit hop adds its own latency to every T=0 exchange and is subject to the same admission rule as a direct path.
+A live route keeps its transit node; a new one applies from the next generation. Route-level `PING` (NL-23) then measures the chosen path end to end. The transit node forwards envelopes for that `route_id` between its two channels using a forwarding entry installed when the `OPEN` passes through it; it does not run the route state machine and makes no fencing decisions on behalf of the endpoints. Version 1 allows at most one transit hop (`hops` field, NL-12). A transit hop adds its own latency to every T=0 exchange and is subject to the same admission rule as a direct path. A transit node holds no card device end: it refuses an `OPEN` that is not for it as transit node with `ERROR(unknown_route)`, or `ERROR(malformed)` when its descriptor does not decode.
 - The gateway node sends the route's envelopes to the transit node. The transit node takes an `OPEN` with `hops` 0 whose descriptor names it only from the descriptor's `gateway_node` and only with a grant that verifies for it as receiver (NL-17). It then installs or replaces the route's entry, with the generation and the `OPEN`'s epoch, and sends the `OPEN` on to the `sim_node` with `hops` 1. It refuses any other such `OPEN` with `ERROR(grant_invalid)`, and one it cannot pass on with `ERROR(unknown_route)`; neither installs an entry.
 - With an entry, every envelope of the route from one end goes to the other end with `hops` raised by one. The transit node records the `sim_node`'s epoch from its `OPEN_ACK`. An envelope with `hops` already 1 is answered with `ERROR(malformed)` and not forwarded; one from a node that is not an end of the route with `ERROR(unknown_route)`.
 - A `CLOSE` or `ERROR` of the entry's generation removes the entry after it is forwarded. An envelope of another generation is forwarded and leaves the entry alone; the ends fence it.
@@ -102,6 +104,17 @@ struct NodeLinkHeader {       // little-endian, 32 bytes
 ```
 
 `MAX_NL_PAYLOAD` is at least `MAX_FRAME` (4096). A receiver rejects an envelope with unknown `magic`, `version` or `type`, `hops` above the limit, or `length` above the negotiated maximum, by sending `ERROR(malformed)` and closing the channel.
+
+NL-38. **Channel session.** One TCP connection inside the tunnel is one channel. Its rules:
+- **Pinning.** With WireGuard, a node accepts a channel only from the tunnel address of one of its peers (NL-08) and takes that peer's node UUID as the channel's peer; a connection from any other address is closed at once, without a byte. A node holds at most four channels to one peer in any state and closes a fifth connection the same way.
+- **Handshake.** Each side sends `HELLO` at once, without waiting for the other, and answers the peer's `HELLO` with `HELLO_ACK`, which selects version 1 and echoes the peer's nonce. The channel is **up** when a side has both the peer's `HELLO` and the `HELLO_ACK` of its own nonce. A `HELLO` that names another node than the one pinned to the address ends the channel without a reply. A version range without version 1 is answered with `ERROR(unsupported_version)`. Any other envelope before the channel is up, a second `HELLO` or `HELLO_ACK`, or a `HELLO_ACK` with another nonce is answered with `ERROR(malformed)`. A channel that is not up within the hello timeout (10 s) closes.
+- **Liveness.** An up channel sends a channel-scoped `PING` every ping interval (10 s), which keeps a NAT mapping alive, and answers each channel `PING` with a `PONG` that echoes its timestamp; the `PONG` gives the sender the channel's round trip, which the heartbeat reports (NL-27). A channel closes after the silence limit (30 s) without a byte from the peer. The ping interval is shorter than the silence limit. Route `PING` and `PONG` (NL-23) are route envelopes.
+- **Close.** A violation after the handshake, such as a `HELLO`, is answered with a channel-scoped `ERROR` and closes the channel. A channel-scoped `CLOSE` or `ERROR` from the peer closes it without a reply.
+- **Duplicates.** When a second channel to a peer comes up, both sides keep the one dialled by the lower node UUID (NL-08); of two channels dialled by the same node, the newer one. The side that finds its new channel losing sends `CLOSE(duplicate_channel)` on it; the side whose old channel loses sends `CLOSE(duplicate_channel)` on the old one. The losing channel stays open for reading until the peer's `CLOSE` or the end of the stream, at most the hello timeout, so that route envelopes the peer sent on it before it learned of the winner are still delivered; their order relative to the winner's is not guaranteed. A route hears of no loss while one of a peer's channels carries its envelopes; when the channel that carries them closes, every route through that peer ends before an envelope of a new channel is taken (NL-28).
+- **Dialling.** A node dials each peer with a listen port from its own tunnel address while it has no channel to that peer, and pauses between attempts (5 s). A peer that leaves the list loses its channels; one whose address changes loses the channels from the old address; one whose listen port changes is dialled there next, and its open channel stays.
+- **Back-pressure.** A node refuses to queue an envelope on a channel that holds more than 1 MiB of unsent bytes; the route treats the refusal as an envelope it cannot send.
+
+The timers are deployment settings within these relations; the values given are the defaults of both implementations.
 
 ## 5. Envelope types
 
@@ -272,6 +285,7 @@ Channel loss never replays traffic: the route closes, and reuse requires a new g
 | NL-T16 | Through a transit node, a card exchange between two NAT nodes reaches each device byte for byte. When the transit node loses the SIM node, the gateway node closes the route as on a lost bank slot and keeps its channel to the transit node; when it loses the gateway node, the SIM node frees the bank slot and keeps it connected. |
 | NL-T17 | A binding between two NAT nodes with two transit candidates: the authority names the candidate with the lower reported RTT sum, before the operator's order, and the route runs through it. When it stops, the route's next generation runs through the other candidate without a release. A candidate over the route's limit is left out; an `OPEN` with no candidate left is refused without using a generation. |
 | NL-T18 | A node's WireGuard key switch: before the switch time its peers and the authority's host hold its current key and its interface the base private key; from the switch time they hold the next key and its interface the next private key, with no change to tunnel addresses. A public key the interface does not hold, or a next private key readable by others, is refused without changing the interface. |
+| NL-T19 | A Python node and a site agent hold one channel between them: each answers the other's `PING`, and when both dial, both keep the channel the lower node UUID dialled. Two NAT site agents carry a card exchange byte for byte through a Python transit node that checks the authority's grant; when it loses either site it closes the route at the other, and after a restart with a higher epoch it carries the route's next generation. |
 
 ## 13. Owner end and device end
 
@@ -304,7 +318,7 @@ NL-37. **Leg close and records.**
 - The authority joins the owner end's leg record to the card device end's close record of the bank slot.
 - A bank report that resets the route's authorization in the local listener (commands 11, 93, 76, 77) does so on the owner end when it arrives over the leg.
 
-The Rust site agent implements NL-35 to NL-37 (`agent/src/relay.rs`); the Python channel service of phase 2 must follow them for `RelayPeerSession` and `CardSide`. The Rust site agent also implements the transit node of NL-10 (`agent/src/relay.rs`); the reference implementation `goipcore/node_link.py` has the `hops` rule and `Envelope.forwarded`, but no forwarding entry yet.
+The Rust site agent implements NL-35 to NL-37 (`agent/src/relay.rs`); the Python channel service of phase 2 must follow them for `RelayPeerSession` and `CardSide`. The transit node of NL-10 has two implementations: the Rust site agent (`agent/src/relay.rs`), and the reference `goipcore.node_link.TransitTable`, which the Python node runs as `python -m goipcontrol node-transit` over the channels of `goipcontrol/node_link_channel.py` (NL-38).
 
 ## 14. Boundaries
 
