@@ -31,8 +31,9 @@ authority = 10.70.0.9:7401
 authority_interval = 30
 # The WireGuard peers of the authority's peer list: each peer's key, its tunnel address
 # as the only allowed IP and its endpoint. The agent holds no WireGuard key; root applies
-# the file with opengoip-wg-peers.path and .service. /etc/wireguard/wg0.conf holds this
-# site's interface, its private key and the authority's peer.
+# the file with opengoip-wg (agent/wireguard/deploy/opengoip-wg-peers.path and .service).
+# /etc/wireguard/wg0.conf holds this site's interface, its private key and the authority's
+# peer.
 wireguard_peers = /run/opengoip-agent/wg-peers.conf
 
 [endpoint]

@@ -5,7 +5,11 @@ from its own loopback address, as a node calls from its tunnel address.
 """
 
 import asyncio
+import base64
+from ipaddress import IPv4Address
 import json
+import os
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -15,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from goipcore import node_grant
 from goipcore import node_link as nl
+from goipcore import node_wireguard
 from goipcontrol import node_transit
 from goipcontrol.node_link_channel import PeerChanges, Peer
 from goipcontrol.node_transit import AuthorityClient, Invalid, Refused, TransitRoutes, Unreachable, parse_reply
@@ -24,6 +29,7 @@ NODE = UUID('33333333-3333-3333-3333-333333333333')
 GATEWAY = UUID('11111111-1111-1111-1111-111111111111')
 SIM = UUID('22222222-2222-2222-2222-222222222222')
 SOURCE, AUTHORITY = '127.37.0.1', '127.37.0.9'
+WG_OWN, WG_SIM, WG_NEXT, WG_AUTHORITY = (base64.b64encode(bytes([byte]) * 32).decode() for byte in (3, 2, 4, 5))
 
 
 def reply(status, body):
@@ -110,14 +116,22 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             if path.endswith('/peers'):
                 return 200, {'peers': [{'node': str(GATEWAY), 'address': '127.9.0.1', 'port': None,
                                         'wg_endpoint': None, 'wg_public_key': None},
-                                       {'node': str(SIM), 'address': '127.9.0.2', 'port': 7400}],
-                             'wg_public_key': None}
+                                       {'node': str(SIM), 'address': '127.9.0.2', 'port': 7400,
+                                        'wg_public_key': WG_SIM, 'wg_endpoint': 'sim.example.net:51820',
+                                        'wg_next_key': WG_NEXT, 'wg_switch_at': 2_000_000_000}],
+                             'wg_public_key': WG_OWN, 'wg_next_key': None, 'wg_switch_at': None}
             return 200, {'epoch': 4}
         fake, client = await self.authority(answer)
         await client.register(4, 7400)
         await client.heartbeat(4, [(GATEWAY, 1500), (SIM, 60_000_000)])
         self.assertEqual(await client.grant_keys(), [key])
-        self.assertEqual(await client.peers(), [Peer(GATEWAY, '127.9.0.1'), Peer(SIM, '127.9.0.2', 7400)])
+        listed = await client.peers()
+        self.assertEqual([item.peer for item in listed.peers], [Peer(GATEWAY, '127.9.0.1'), Peer(SIM, '127.9.0.2', 7400)])
+        keys = node_wireguard.Keys(base64.b64decode(WG_SIM), node_wireguard.Switch(base64.b64decode(WG_NEXT),
+                                                                                    2_000_000_000))
+        self.assertEqual([item.wireguard for item in listed.peers],
+                         [None, node_wireguard.WireGuard(keys, 'sim.example.net:51820')])
+        self.assertEqual(listed.own, node_wireguard.Keys(base64.b64decode(WG_OWN)))
         prefix = f'/node-link/v1/nodes/{NODE}'
         self.assertEqual([(source, method, path, body) for source, method, path, _, body in fake.requests], [
             (SOURCE, 'POST', f'{prefix}/register', {'epoch': 4, 'listen_port': 7400, 'features': 0}),
@@ -156,11 +170,19 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         good = {'node': str(GATEWAY), 'address': '127.9.0.1', 'port': 7400}
         for item in (dict(good, node='x'), dict(good, address='::1'), dict(good, address='300.1.1.1'),
                      dict(good, port=0), dict(good, port='7400'), dict(good, port=True), {'node': str(GATEWAY)},
-                     dict(good, node=None)):
+                     dict(good, node=None), dict(good, wg_public_key='AQID'),
+                     dict(good, wg_endpoint='peer.example.net:51820'),
+                     dict(good, wg_public_key=WG_SIM, wg_endpoint='peer.example.net'),
+                     dict(good, wg_public_key=WG_SIM, wg_next_key=WG_SIM, wg_switch_at=1),
+                     dict(good, wg_public_key=WG_SIM, wg_next_key=WG_NEXT),
+                     dict(good, wg_next_key=WG_NEXT, wg_switch_at=1)):
             with self.subTest(peer=item):
                 answers['peers'] = (200, {'peers': [item]})
                 with self.assertRaises(Invalid):
                     await client.peers()
+        answers['peers'] = (200, {'peers': [], 'wg_public_key': 'AQID'})
+        with self.assertRaises(Invalid):
+            await client.peers()
         answers['peers'] = b'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{}'
         with self.assertRaises(Invalid):
             await client.peers()
@@ -261,6 +283,64 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         # The keys are logged when they change, and the routes check grants with them.
         self.assertEqual(names.count('grant_keys'), 1)
         self.assertEqual(routes.keys, [key])
+
+    async def test_the_peer_list_gives_the_wireguard_peers_and_a_switch_follows_the_clock(self):
+        switch_at = int(time.time()) + 1
+        other = uuid4()
+        peers = [{'node': str(GATEWAY), 'address': '127.9.0.1', 'port': None, 'wg_public_key': WG_SIM,
+                  'wg_endpoint': 'gateway.example.net:51820', 'wg_next_key': WG_NEXT, 'wg_switch_at': switch_at},
+                 {'node': str(SIM), 'address': '127.9.0.2', 'port': 7400, 'wg_public_key': None,
+                  'wg_endpoint': None, 'wg_next_key': None, 'wg_switch_at': None},
+                 {'node': str(other), 'address': AUTHORITY, 'port': None, 'wg_public_key': WG_AUTHORITY,
+                  'wg_endpoint': None, 'wg_next_key': None, 'wg_switch_at': None}]
+
+        def answer(method, path, body):
+            if path.endswith('/grant-keys'):
+                return 200, {'keys': []}
+            if path.endswith('/peers'):
+                return 200, {'peers': peers, 'wg_public_key': WG_OWN, 'wg_next_key': None, 'wg_switch_at': None}
+            return 200, {'epoch': 5}
+        fake = await FakeAuthority(answer).start()
+        self.addAsyncCleanup(fake.stop)
+        client = AuthorityClient(AUTHORITY, fake.port, SOURCE, NODE)
+        stop, events = asyncio.Event(), []
+
+        def log(event, **fields):
+            events.append((event, fields))
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'wg-peers.conf')
+            writer = node_wireguard.PeerWriter(path, nat=False, reserved=(IPv4Address(SOURCE), IPv4Address(AUTHORITY)),
+                                               log=log)
+            with mock.patch.object(node_transit, 'log', log):
+                task = asyncio.create_task(node_transit.refresh(client, Service(), TransitRoutes(NODE, 5), 5, 7400,
+                                                                60.0, stop, writer))
+                keeper = asyncio.create_task(node_transit.keep_peers_file(writer, stop))
+                async with asyncio.timeout(5):
+                    while sum(1 for event, _ in events if event == 'wireguard_peers') < 2:
+                        await asyncio.sleep(0.01)
+                stop.set()
+                await task
+                await keeper
+            with open(path) as file:
+                written = file.read()
+        gateway = node_wireguard.Peer(GATEWAY, IPv4Address('127.9.0.1'), base64.b64decode(WG_NEXT),
+                                      'gateway.example.net:51820')
+        self.assertEqual(written, node_wireguard.render(base64.b64decode(WG_OWN), [gateway], False))
+        self.assertTrue(time.time() >= switch_at)
+        writes = [fields for event, fields in events if event.startswith('wireguard')]
+        self.assertEqual(writes[:4], [{'path': path, 'peers': 1}, {'peer': SIM, 'reason': 'no_key'},
+                                      {'peer': other, 'reason': 'reserved_address'}, {'key': WG_OWN}])
+        # Only one peer list was asked for: the switch came from the clock.
+        self.assertEqual(sum(1 for request in fake.requests if request[2].endswith('/peers')), 1)
+
+    def test_the_transit_node_writes_as_a_public_node_without_the_base_addresses(self):
+        writer = node_transit.peers_writer('/run/x/wg-peers.conf', IPv4Address(SOURCE), AUTHORITY)
+        self.assertEqual((writer.path, writer.nat, writer.reserved),
+                         ('/run/x/wg-peers.conf', False, (IPv4Address(SOURCE), IPv4Address(AUTHORITY))))
+        events = []
+        with mock.patch.object(node_transit, 'log', lambda event, **fields: events.append((event, fields))):
+            writer.log('wireguard_peers', peers=0)
+        self.assertEqual(events, [('wireguard_peers', {'peers': 0})])
 
     async def test_a_failed_call_is_retried_sooner_than_the_interval(self):
         fake = await FakeAuthority(lambda *args: (503, {'error': 'busy'})).start()

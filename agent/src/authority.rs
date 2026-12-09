@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
+use opengoip_wg::{parse_key, valid_endpoint, Keys, Switch, WireGuard};
 use serde_json::{json, Value};
 
 use crate::channel::Peer;
@@ -17,7 +18,6 @@ use crate::grant::{PublishedKey, SIZE};
 use crate::node_link::RouteDescriptor;
 use crate::relay::PATH_RTT_CEILING_SECONDS;
 use crate::sockets::sys;
-use crate::wireguard::{parse_key, valid_endpoint, Keys, Switch, WireGuard};
 
 pub const PREFIX: &str = "/node-link/v1";
 /// Connect, write and read timeout of one call.

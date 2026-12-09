@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.11 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.12 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -17,6 +17,8 @@ Changes from 0.8: transit selection by RTT. A binding lists up to eight transit 
 Changes from 0.9: WireGuard key rotation by a scheduled switch. The operator gives the authority a node's next public key and a switch time; the peer list carries both, for each peer and for the caller itself; every holder of the node's key switches at that time by its own clock, and the node's interface takes the next private key that the operator placed beside its base configuration (NL-12, NL-27).
 
 Changes from 0.10: the channel session policy of the site agent is now normative (NL-38): both sides send `HELLO` at once, a channel is up when each side has the other's `HELLO` and the `HELLO_ACK` of its own nonce, the peer is pinned to its tunnel address, channel `PING`, the silence limit and the drain of a losing duplicate. The reference implementation now holds a transit node's forwarding entries (NL-10), and the Python node carries routes as a transit node (NL-T19).
+
+Changes from 0.11: the WireGuard peers are handed from the process that speaks Node Link to the process that applies them as one peers file in a fixed format, and the two are separate programs: the first holds no WireGuard key and no code that changes the interface (NL-12). The site agent, the Python node and the authority's host write that format, and one applier takes it from each (NL-T20).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -84,6 +86,12 @@ A node's WireGuard key changes by a scheduled switch, without a flag day:
 - Until the switch time the authority lists the node's current key; from then on the next key is the node's key. The peer list gives each peer's key in force with its next key and switch time, and the caller's own (NL-27).
 - At the switch time every node with a peer for that node changes the peer's key, the authority's host does the same, and the node's interface takes the next private key, each by its own clock. The process that applies the peers is told which public key the interface must hold now and chooses between the base private key and the next one by that key; it refuses a key it does not hold and changes nothing. After the switch the operator makes the next private key the base one.
 - Tunnel addresses do not change, so a channel stalls only from the first holder's switch to the last one's: clock skew plus the time to apply. A channel whose silence limit is longer keeps its routes. A holder that refreshes the peer list less often than the notice switches at its next refresh.
+
+The process that speaks Node Link and the process that applies the WireGuard peers are separate programs, and the peers file is the only thing between them:
+- The writer holds no WireGuard key and no code that changes the interface; the applier runs with the right to change it and holds no Node Link code. A node whose peers the operator keeps by hand runs neither part; Node Link needs only a tunnel that pins each node to its own tunnel address.
+- The peers file is a WireGuard configuration. An optional first `[Interface]` section holds only `PublicKey`, the public key the interface must hold now, named when the node has a key. Then one `[Peer]` section per peer, in tunnel address order, with `PublicKey` (the key in force by the writer's clock), `AllowedIPs` (the tunnel address as one `/32`), `Endpoint` when the peer has one and, when the writer is behind NAT and the peer has an endpoint, `PersistentKeepalive` of 25 seconds. Comment lines name the file and each peer's node; the applier ignores them.
+- The writer replaces the file in one step, so that the applier reads either the old file or the new one, and only when its text changes, so that an applier started on every change does work only then.
+- The site agent, the Python node and the authority's host write the same text for the same peers; the reference implementation's output is the conformance vector for the others.
 
 Every message is one length-delimited envelope:
 
@@ -286,6 +294,7 @@ Channel loss never replays traffic: the route closes, and reuse requires a new g
 | NL-T17 | A binding between two NAT nodes with two transit candidates: the authority names the candidate with the lower reported RTT sum, before the operator's order, and the route runs through it. When it stops, the route's next generation runs through the other candidate without a release. A candidate over the route's limit is left out; an `OPEN` with no candidate left is refused without using a generation. |
 | NL-T18 | A node's WireGuard key switch: before the switch time its peers and the authority's host hold its current key and its interface the base private key; from the switch time they hold the next key and its interface the next private key, with no change to tunnel addresses. A public key the interface does not hold, or a next private key readable by others, is refused without changing the interface. |
 | NL-T19 | A Python node and a site agent hold one channel between them: each answers the other's `PING`, and when both dial, both keep the channel the lower node UUID dialled. Two NAT site agents carry a card exchange byte for byte through a Python transit node that checks the authority's grant; when it loses either site it closes the route at the other, and after a restart with a higher epoch it carries the route's next generation. |
+| NL-T20 | The site agent, the Python transit node and the authority's host each write a peers file that the separate applier accepts and applies; the same peers give the same file text from the reference and from the agent; the agent process contains no code that changes the interface. |
 
 ## 13. Owner end and device end
 

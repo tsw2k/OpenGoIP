@@ -5,6 +5,11 @@
 # UUID. Set OPENGOIP_NODE_TRANSIT_ADDRESS (the server's tunnel address) and
 # OPENGOIP_NODE_AUTHORITY (the authority's tunnel address and port, ADDRESS:PORT) in
 # /etc/opengoip/platform.env.
+# To keep this server's WireGuard peers from the peer list, add
+# `--wireguard-peers /run/opengoip-node-transit/wg-peers.conf` to ExecStart and
+# `RuntimeDirectory=opengoip-node-transit` with `RuntimeDirectoryPreserve=yes` below; root
+# applies the file with `opengoip-wg apply --peers /run/opengoip-node-transit/wg-peers.conf`
+# (agent/wireguard/deploy/opengoip-wg-peers.path and .service with that path).
 [Unit]
 Description=OpenGoIP Node Link transit node
 After=network-online.target postgresql.service opengoip-migrate.service

@@ -32,6 +32,8 @@ from test_foundation import PostgresCase
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = os.environ.get('GOIP_AGENT_BINARY')
+# The root helper of `agent/wireguard`, built beside the agent by `cargo build --workspace`.
+WG = None if AGENT is None else str(Path(AGENT).with_name('opengoip-wg'))
 GATEWAY = UUID('11111111-1111-1111-1111-111111111111')
 SIM = UUID('22222222-2222-2222-2222-222222222222')
 TRANSIT = UUID('33333333-3333-3333-3333-333333333333')
@@ -247,7 +249,7 @@ class AuthorityWithAgentsTests(AuthorityCase):
         wg.write_text(f'#!/bin/sh\ncp "$3" {directory}/wg-seen\n')
         wg.chmod(0o755)
         for peers, applied in (('authority-wg.conf', 2), (f'{SIM}-wg.conf', 1)):
-            result = subprocess.run([AGENT, '--wireguard-apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
+            result = subprocess.run([WG, 'apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
                                      '--base', str(directory / 'base.conf'), '--peers', str(directory / peers),
                                      '--merged', str(directory / 'merged.conf'), '--wg', str(wg)],
                                     capture_output=True, text=True, timeout=20)
@@ -302,7 +304,7 @@ class AuthorityWithAgentsTests(AuthorityCase):
         wg.chmod(0o755)
 
         def apply():
-            result = subprocess.run([AGENT, '--wireguard-apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
+            result = subprocess.run([WG, 'apply', '--interface', 'wg-ogip', '--network', '127.9.0.0/16',
                                      '--base', str(directory / 'base.conf'), '--peers', files[SIM],
                                      '--merged', str(directory / 'merged.conf'), '--wg', str(wg),
                                      '--next-key', str(next_key)], capture_output=True, text=True, timeout=20)

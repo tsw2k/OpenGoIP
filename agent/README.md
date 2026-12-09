@@ -29,7 +29,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `grant` | `goipcore/node_grant.py` | Signed card-leg grants (NL-17): the published keys and their ids, the 102-byte grant, and every check in the order the specification gives |
 | `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat with the channel report, grant keys, the node's bindings with their transit candidates and peers, `OPEN` with a signed grant and its transit node, grant renewal |
 | `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys, bindings and peers, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
-| `wireguard` (Linux) | none; NL-12, NL-27 | The WireGuard peers of the authority's peer list as a peers file, written whole and only when it changes, and `--wireguard-apply`: the root side that checks such a file against the tunnel network and the operator's base configuration and runs `wg syncconf` |
+| `wireguard` (Linux) | `goipcore/node_wireguard.py` `PeerWriter`; NL-12, NL-27 | The WireGuard peers of the authority's peer list as a peers file, written whole and only when it changes, through the `opengoip-wg` crate without its root side (`wireguard/`) |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
@@ -49,7 +49,9 @@ the node to its peers: it accepts channels on the node's tunnel address when the
 public and dials every public peer, and the relay sends through `channel::Mesh`. The
 agent relies on WireGuard for peer authentication and encryption; it holds no key
 material. With `wireguard_peers` it writes the WireGuard peers of the authority's list to
-a file, which root applies (`wireguard`). The `opengoip-agent` binary (`src/main.rs`) runs all of this from a
+a file, which root applies with the separate `opengoip-wg` binary. Everything about
+WireGuard is in the `opengoip-wg` crate (`wireguard/`, see `wireguard/README.md`), a member
+of this Cargo workspace; the agent uses it without the root side. The `opengoip-agent` binary (`src/main.rs`) runs all of this from a
 configuration file. With an `authority` key, `authority::Client` fetches the cross-site
 bindings, the peers and the grant keys, the channels follow the peer list, and every card leg needs a grant that the authority signed
 for its route, generation and descriptor (`grant::Check`). The gateway agent renews the
@@ -66,8 +68,11 @@ python tools/agent_vectors.py --write
 ```
 
 ```bash
-cd agent && cargo test --locked
+cd agent && cargo build --workspace && cargo test --workspace --locked
 ```
+
+The process tests run the built `opengoip-wg` beside `opengoip-agent`, so the workspace
+build comes first.
 
 - `vectors/relay/handwritten.json`: relay traces from the bench exchanges (GHSFVT Long
   and short mode, PPS, SELECT and GET RESPONSE, tracked reset repeat, silence timeouts,
@@ -140,7 +145,7 @@ slows a live route down past the binding's RTT limit: the gateway closes it with
 path stays slow, and opens the route again once it recovers, with the bank slot connected
 throughout. With the WireGuard keys and endpoints the test authority lists, each site
 writes its WireGuard peers file: a peer without a key left out, the NAT site's keepalive,
-one write per change, and no peer after the release; `--wireguard-apply` then sets an
+one write per change, and no peer after the release; `opengoip-wg apply` then sets an
 interface (a recording `wg`) from the SIM site's file and refuses one that names the
 authority's address. Four agent processes, two NAT sites and two transit candidates with a
 binding's 50 ms limit, the far candidate behind a delaying proxy: the sites report both
@@ -182,15 +187,10 @@ stops and at the SIM site when the gateway stops, and after its own restart regi
 higher epoch and carries the route's next generation. Set `GOIP_AGENT_BINARY` to the built
 binary.
 
-`tests/wireguard_peers.rs` checks the WireGuard side alone: canonical base64 keys,
-endpoints, the rendered `[Peer]` sections, the peers left out, the atomic file, the base
-configuration without its `wg-quick` keys and with `SaveConfig = true` refused, every
-refusal of a peers file (other sections and keys, a wider or outside address, a key or
-address of the base or twice, too many peers), and `Apply` with a recording `wg`. For key
-rotation it checks the X25519 public key against RFC 7748, the switch at its second, the
-`[Interface]` section and its refusals, the base private key and its line, and `Apply`
-choosing the base or the next private key and refusing one it does not hold or that others
-may read.
+`tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
+a peer without a key or at a reserved address left out, and each peer's key in force by
+the agent's clock. The peers file itself, the root side and the vectors from the Python
+module are tested in the crate (`wireguard/README.md`).
 
 `tests/relay_transit.rs` runs a gateway node, a transit node and a SIM node over an
 in-memory network: the route and a reset and ATR cross with `hops` 1; the transit node
@@ -264,67 +264,12 @@ endpoint when it has one and, when this node is NAT, `PersistentKeepalive = 25` 
 peer with an endpoint (NL-12). It leaves out a peer without a key and one at its own or the
 authority's tunnel address (`wireguard_peer_left_out`).
 
-Root applies the file:
-
-```bash
-opengoip-agent --wireguard-apply --interface wg0 --network 10.70.0.0/16
-```
-
-reads `/etc/wireguard/wg0.conf` (`--base`), the operator's `wg-quick` file with the
-interface, its private key and the authority's peer, drops its `wg-quick` keys (`Address`,
-`DNS`, `MTU`, `Table`, `PreUp` and the rest) and refuses `SaveConfig = true`, which would
-save the authority's peers into it. It checks the peers file (`--peers`, default
-`/run/opengoip-agent/wg-peers.conf`): an optional first `[Interface]` section with only the
-`PublicKey` the interface must hold now (see Key rotation), then only `[Peer]` sections, each with a public key and
-one `/32` inside `--network`, an optional endpoint and keepalive, no key or address twice
-or already in the base, at most 256 peers. It writes the base and the checked peers to
-`/run/opengoip-wireguard/wg0.conf` (`--merged`, mode 0600) and runs `wg syncconf`, so
-that peers the authority no longer lists go and the base stays. A refused file changes
-nothing and exits 1; without a peers file it changes nothing and exits 0.
-`deploy/opengoip-wg-peers.path` runs `deploy/opengoip-wg-peers.service` when the agent
-writes the file, and the service also runs when `wg-quick@wg0` starts.
-
-On the authority host, `python -m goipcontrol node-enroll NODE ADDRESS --wg-public-key KEY
-[--wg-endpoint HOST:PORT]` enrolls a node's key and, for a node that others reach
-directly, its endpoint, and `python -m goipcontrol node-wg-peers --output FILE` writes a
-peer for every enrolled node with a key in the same format, for the same root helper. It
-replaces the file only when the peers change, so
-`../deploy/native/opengoip-node-wg-peers.timer` runs it every 10 seconds into
-`/run/opengoip-authority/wg-peers.conf`; the authority host's path unit watches that file
-and its helper takes `--peers /run/opengoip-authority/wg-peers.conf`.
-
-#### Key rotation
-
-A node's WireGuard key changes by a scheduled switch (NL-12), with no flag day:
-
-1. On the node, as root, generate the next key pair beside the base configuration:
-   `umask 077; wg genkey > /etc/wireguard/wg0.next.key; wg pubkey < /etc/wireguard/wg0.next.key`.
-2. On the authority host, schedule the switch:
-   `python -m goipcontrol node-wg-key-switch NODE --wg-public-key NEXT [--switch-at UNIX]`.
-   The switch comes 600 seconds later by default, and from 300 seconds to 30 days ahead with
-   `--switch-at`. The next key must differ from the node's key and belong to no other node.
-   Scheduling again replaces a pending switch, `--cancel` drops it, and enrolling the node
-   again drops it too.
-3. Until the switch time the peer list gives the node's current key with `wg_next_key` and
-   `wg_switch_at`, to every peer and to the node itself. At the switch time each agent
-   rewrites its peers file by its own clock, without waiting for the next list: its peers
-   with the next key, and, on the node itself, the `[Interface]` section that names the
-   public key its interface must hold now. The authority host's timer writes the next key
-   within 10 seconds, and from then on the authority lists the next key as the node's.
-4. The root helper chooses the private key by that public key: the base `PrivateKey`, or the
-   next private key in `--next-key` (default `/etc/wireguard/wg0.next.key`), which must be
-   readable by its owner only. It logs `wireguard_applied ... key=base` or `key=next`. A
-   named key it holds neither way, a next key file that others may read and a broken key
-   are refused, and the interface keeps what it has.
-5. After the switch, put the next private key into the base `PrivateKey` and remove the
-   next key file, so that the base holds the node's key again before the next rotation.
-
-Tunnel addresses do not change. A channel stalls from the first holder's switch to the
-last one's: clock skew plus the time to apply, so the sites need synchronized clocks, as
-grants already do. A channel keeps its routes while the stall is shorter than its silence
-limit (30 seconds by default). The agent logs `wireguard_interface_key key=` whenever the
-key its file names changes. The authority's own WireGuard key stays in each node's base
-configuration and is not rotated this way.
+Root applies the file with `opengoip-wg apply --interface wg0 --network 10.70.0.0/16`
+from `wireguard/deploy/opengoip-wg-peers.path` and `.service`. The checks it makes, the
+authority host's file, the units and key rotation are in `wireguard/README.md`. At a
+scheduled key switch the agent rewrites the file by its own clock, without waiting for the
+next peer list, and logs `wireguard_interface_key key=` whenever the key its file names
+changes.
 
 The agent opens a binding when its line is registered and, for a remote bank slot, the
 channel to the SIM node is up. It tries again while the line has no route. With an
@@ -443,3 +388,4 @@ cargo build --release --target aarch64-unknown-linux-musl
 ```
 
 The release profile optimizes for size and builds one static binary, `opengoip-agent`.
+Add `-p opengoip-wg` for the root helper, on nodes whose WireGuard peers the agent writes.

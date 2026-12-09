@@ -9,7 +9,9 @@
 //! a configuration file (`config`). The route authority's part (`local`) comes either from
 //! that file alone or from a node authority (`authority`, Node Link NL-27), whose signed
 //! card-leg grants are checked by `grant` (NL-17). The authority's peer list also gives the
-//! node's WireGuard peers, which `wireguard` writes for root to apply. Conformance is
+//! node's WireGuard peers, which `wireguard` writes for root to apply with the separate
+//! `opengoip-wg` crate and binary (`agent/wireguard`), the only place that knows WireGuard;
+//! the agent uses that crate without its root side. Conformance is
 //! checked against the vectors in `agent/vectors`, which `tools/agent_vectors.py`
 //! generates from the Python reference (architecture items NODE-28 and NODE-29).
 

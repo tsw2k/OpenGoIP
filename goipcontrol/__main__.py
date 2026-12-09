@@ -100,6 +100,8 @@ def main():
     transit.add_argument('--authority', required=True, help="The authority's tunnel address and port, ADDRESS:PORT")
     transit.add_argument('--interval', type=float, default=30.0,
                          help='Seconds between heartbeats and refreshes of the grant keys and the peers')
+    transit.add_argument('--wireguard-peers',
+                         help='The file to write the WireGuard peers of the peer list to, for opengoip-wg apply')
     for timer in ('ping-interval', 'silence-limit', 'hello-timeout', 'redial'):
         transit.add_argument(f'--{timer}', type=float, help='Channel timer in seconds')
     args = parser.parse_args()
@@ -196,13 +198,15 @@ def main():
                       if getattr(args, name) is not None}
             if not args.interval > 0:
                 raise ValueError('--interval must be positive')
+            if args.wireguard_peers is not None and not os.path.isabs(args.wireguard_peers):
+                raise ValueError('--wireguard-peers needs an absolute file path')
             with Connection(settings) as db:
                 require_current_schema(db)
             # The epoch is committed before any channel is accepted or dialled (NL-19).
             node, epoch = start_epoch(settings, 'node-transit', connect=Connection)
             try:
                 asyncio.run(serve(node, epoch, IPv4Address(args.address), args.listen, authority_address,
-                                  interval=args.interval, **timers))
+                                  interval=args.interval, wireguard_peers=args.wireguard_peers, **timers))
             except OSError as error:
                 raise ValueError(f'Node Link channels on {args.address}:{args.listen}: {error.strerror}') from None
         elif args.command.startswith('node-'):
@@ -228,12 +232,13 @@ def main():
                         print(f'Node {args.node} switches to {args.wg_public_key} at {switch_at} '
                               f'({authority.moment(switch_at).isoformat()}).')
                 elif args.command == 'node-wg-peers':
+                    from goipcore.node_wireguard import write_peers
                     text, count = authority.wireguard_peers(db, time.time())
                     if args.output is None:
                         print(text, end='')
                     else:
                         try:
-                            written = authority.write_peers(args.output, text)
+                            written = write_peers(args.output, text)
                         except OSError as error:
                             raise ValueError(f'{args.output}: {error.strerror}') from None
                         print(f'{count} WireGuard peers {"written to" if written else "unchanged in"} {args.output}.')

@@ -31,6 +31,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_opengoip-agent");
+
+/// The root helper of the `opengoip-wg` crate, built beside the agent by
+/// `cargo build --workspace`.
+fn wg_helper() -> PathBuf {
+    let path = Path::new(AGENT).with_file_name("opengoip-wg");
+    assert!(path.is_file(), "{} is missing: run cargo build --workspace first", path.display());
+    path
+}
 const GATEWAY: &str = "11111111-1111-1111-1111-111111111111";
 const SIM: &str = "22222222-2222-2222-2222-222222222222";
 const TRANSIT: &str = "33333333-3333-3333-3333-333333333333";
@@ -522,6 +530,9 @@ struct AuthorityState {
     wireguard: HashMap<Ipv4Addr, (String, Option<String>)>,
     /// Each node's scheduled WireGuard key switch: the next key and its time (NL-12).
     switches: HashMap<Ipv4Addr, (String, i64)>,
+    /// Entries added to every peer list as they are, such as a peer at the authority's own
+    /// tunnel address, which no real authority lists.
+    listed_extra: Vec<Value>,
     /// Source address, method and path of every call.
     calls: Vec<(Ipv4Addr, String, String)>,
 }
@@ -582,6 +593,7 @@ impl TestAuthority {
             port_override: HashMap::new(),
             wireguard: HashMap::new(),
             switches: HashMap::new(),
+            listed_extra: Vec::new(),
             calls: Vec::new(),
         }));
         let shared = Arc::clone(&state);
@@ -707,7 +719,7 @@ impl TestAuthority {
                     item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
                     item
                 };
-                let peers: Vec<Value> = (state.nodes.iter())
+                let mut peers: Vec<Value> = (state.nodes.iter())
                     .filter(|(address, (other, _))| !state.released && **address != peer && linked(other))
                     .map(|(address, (other, _))| {
                         let registered = state.ports.get(address).copied().flatten();
@@ -718,6 +730,7 @@ impl TestAuthority {
                         with(item, keys(address))
                     })
                     .collect();
+                peers.extend(state.listed_extra.iter().cloned());
                 (200, with(json!({"peers": peers}), keys(&peer)))
             }
             ("POST", ["bindings", route, "open"]) => {
@@ -1443,7 +1456,7 @@ fn a_route_whose_path_slows_down_is_degraded_and_admitted_again() {
 
 #[test]
 fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_them() {
-    use opengoip_agent::wireguard::{base64_encode, public_key};
+    use opengoip_wg::{apply::public_key, base64_encode};
     use std::os::unix::fs::PermissionsExt;
 
     let (document, _) = rc4_scenario();
@@ -1501,6 +1514,23 @@ fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_the
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(gateway.lines_with("wireguard_peers path=").len(), 2);
     assert_eq!(sim.lines_with("wireguard_peers path=").len(), 2);
+    // A listed peer at the authority's own tunnel address never reaches the file: the base
+    // configuration owns that address. The files do not change.
+    let impostor = json!({"node": "77777777-7777-7777-7777-777777777777", "address": "127.6.249.9", "port": null,
+                          "wg_public_key": base64_encode(&[0x77; 32]), "wg_endpoint": "203.0.113.77:51820",
+                          "wg_next_key": null, "wg_switch_at": null});
+    authority.state.lock().unwrap().listed_extra.push(impostor);
+    let calls = authority.state.lock().unwrap().calls.len();
+    while authority.state.lock().unwrap().calls[calls..].iter().filter(|(_, _, path)| path.ends_with("/peers")).count()
+        < 4
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(gateway.lines_with("wireguard_peers path=").len(), 2);
+    assert_eq!(sim.lines_with("wireguard_peers path=").len(), 2);
+    assert!(!read("gateway-wg.conf").contains("127.6.249.9") && !read("sim-wg.conf").contains("127.6.249.9"));
+    authority.state.lock().unwrap().listed_extra.clear();
 
     // Root applies the SIM site's file to an interface whose base has the authority's peer.
     let base = format!(
@@ -1515,8 +1545,8 @@ fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_the
     std::fs::write(&wg, script).unwrap();
     std::fs::set_permissions(&wg, std::fs::Permissions::from_mode(0o755)).unwrap();
     let apply = |peers: &str| {
-        let output = Command::new(AGENT)
-            .args(["--wireguard-apply", "--interface", "wg-ogip", "--network", "127.6.0.0/16"])
+        let output = Command::new(wg_helper())
+            .args(["apply", "--interface", "wg-ogip", "--network", "127.6.0.0/16"])
             .arg("--base")
             .arg(dir.join("base.conf"))
             .arg("--peers")
@@ -1547,8 +1577,12 @@ fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_the
         (0, true),
         "{log}"
     );
-    let usage = Command::new(AGENT).args(["--wireguard-apply", "--interface", "wg0"]).output().unwrap();
+    let usage = Command::new(wg_helper()).args(["apply", "--interface", "wg0"]).output().unwrap();
     assert_eq!(usage.status.code(), Some(2));
+    // The agent itself holds no root side and says where it went.
+    let moved = Command::new(AGENT).args(["--wireguard-apply", "--interface", "wg0"]).output().unwrap();
+    assert_eq!(moved.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&moved.stderr).contains("opengoip-wg apply"));
 
     // Released: no peer is listed, and both files lose their peers.
     authority.state.lock().unwrap().released = true;
@@ -1563,7 +1597,7 @@ fn each_site_writes_the_wireguard_peers_the_authority_lists_and_root_applies_the
 
 #[test]
 fn every_holder_of_a_key_switches_to_the_next_key_at_its_time_by_its_own_clock() {
-    use opengoip_agent::wireguard::{base64_encode, public_key};
+    use opengoip_wg::{apply::public_key, base64_encode};
     use std::os::unix::fs::PermissionsExt;
 
     let (document, _) = rc4_scenario();
@@ -1621,8 +1655,8 @@ fn every_holder_of_a_key_switches_to_the_next_key_at_its_time_by_its_own_clock()
     std::fs::write(&wg, format!("#!/bin/sh\ncp \"$3\" {0}/wg-seen\n", dir.display())).unwrap();
     std::fs::set_permissions(&wg, std::fs::Permissions::from_mode(0o755)).unwrap();
     let apply = || {
-        let output = Command::new(AGENT)
-            .args(["--wireguard-apply", "--interface", "wg-ogip", "--network", "127.6.0.0/16"])
+        let output = Command::new(wg_helper())
+            .args(["apply", "--interface", "wg-ogip", "--network", "127.6.0.0/16"])
             .args([OsStr::new("--base"), dir.join("base.conf").as_os_str()])
             .args([OsStr::new("--peers"), dir.join("sim-wg.conf").as_os_str()])
             .args([OsStr::new("--merged"), dir.join("merged.conf").as_os_str()])

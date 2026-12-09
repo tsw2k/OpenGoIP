@@ -16,11 +16,15 @@ Node Link, device listener and full-stack route vectors (``node_link.json``,
 ``listener.json``, ``stack.json``) come from ``tools/node_link_vectors.py``,
 ``tools/listener_vectors.py`` and ``tools/stack_vectors.py``.
 
+WireGuard vectors (``wireguard.json``) are the key, endpoint and switch verdicts and the
+peers files of ``goipcore/node_wireguard.py``, from ``tools/wireguard_vectors.py``; the
+``opengoip-wg`` crate in ``agent/wireguard`` must match them.
+
     python tools/agent_vectors.py --write   regenerate agent/vectors
     python tools/agent_vectors.py --check   fail if the stored vectors differ
 
-Every other implementation (the Rust site agent) must reproduce the stored vectors
-exactly; ``cargo test`` in ``agent`` replays them.
+Every other implementation (the Rust site agent and its ``opengoip-wg`` crate) must reproduce the stored vectors
+exactly; ``cargo test --workspace`` in ``agent`` replays them.
 """
 
 import argparse
@@ -43,6 +47,7 @@ from goipcore.card_transport import ATR  # noqa: E402
 import grant_vectors  # noqa: E402
 import listener_vectors  # noqa: E402
 import node_link_vectors  # noqa: E402
+import wireguard_vectors  # noqa: E402
 
 
 FORMAT = 1
@@ -519,7 +524,8 @@ def generate():
             'node_link.json': node_link_vectors.generate(),
             'grants.json': grant_vectors.generate(),
             'listener.json': listener_vectors.generate(),
-            'stack.json': stack_vectors.generate(bases)}
+            'stack.json': stack_vectors.generate(bases),
+            'wireguard.json': wireguard_vectors.generate()}
 
 
 COMPACT = {'node_link.json', 'listener.json', 'stack.json'}

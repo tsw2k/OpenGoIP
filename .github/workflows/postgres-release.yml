@@ -41,7 +41,10 @@ jobs:
           npm run test:ui
       - name: Check site agent conformance
         working-directory: agent
-        run: cargo test --locked
+        # The process tests run opengoip-wg beside opengoip-agent, so build the workspace first.
+        run: |
+          cargo build --workspace --locked
+          cargo test --workspace --locked
       - name: Check PostgreSQL and portal workflows
         run: bash tools/test_postgres.sh --ui
 

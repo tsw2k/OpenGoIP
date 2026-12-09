@@ -3,11 +3,14 @@
 A Python channel service and an agent built from ``agent/`` hold one channel and keep the
 same one of two. Then the Python transit node (``python -m goipcontrol node-transit``)
 carries a card exchange between two NAT agents for the authority on PostgreSQL, byte for
-byte, and closes the route at both ends when it loses one. Set ``GOIP_AGENT_BINARY`` to the
-agent binary to run this module; without it the tests skip.
+byte, closes the route at both ends when it loses one, and writes its WireGuard peers for
+``opengoip-wg apply``. Set ``GOIP_AGENT_BINARY`` to the agent binary, with ``opengoip-wg``
+beside it, to run this module; without it the tests skip.
 """
 
 import asyncio
+import base64
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import socket
@@ -19,13 +22,16 @@ import time
 import unittest
 from uuid import UUID
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
 from goipcore import node_link as nl
+from goipcore import node_wireguard
 from goipcontrol import node_authority as authority
 from goipcontrol.database import Connection
 from goipcontrol.node_identity import node_id
 from goipcontrol.node_link_channel import ChannelService, Peer, Settings
 
-from test_node_authority_agents import (AGENT, AUTHORITY_IP, GATEWAY, GATEWAY_IP, SCENARIO, SIM, SIM_IP, TRANSIT_IP,
+from test_node_authority_agents import (AGENT, AUTHORITY_IP, GATEWAY, GATEWAY_IP, SCENARIO, SIM, SIM_IP, TRANSIT_IP, WG,
                                         Agent, AuthorityCase, stack)
 
 
@@ -123,12 +129,12 @@ class ChannelWithAgentTests(unittest.IsolatedAsyncioTestCase):
 class Transit(Agent):
     """The Python transit node as a process, with the lines it wrote to standard error."""
 
-    def __init__(self, settings, address, authority_port):
+    def __init__(self, settings, address, authority_port, wireguard_peers=None, interval=1):
         env = dict(os.environ, GOIP_DATABASE_URL=settings.database_url.get_secret_value(),
                    PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
         command = [sys.executable, '-m', 'goipcontrol', 'node-transit', '--address', address, '--listen', '7400',
-                   '--authority', f'{AUTHORITY_IP}:{authority_port}', '--interval', '1', '--ping-interval', '1',
-                   '--redial', '0.2']
+                   '--authority', f'{AUTHORITY_IP}:{authority_port}', '--interval', str(interval), '--ping-interval', '1',
+                   '--redial', '0.2'] + ([] if wireguard_peers is None else ['--wireguard-peers', wireguard_peers])
         self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                         text=True)
         self.lines = []
@@ -218,10 +224,97 @@ def generations(agent):
 
 @unittest.skipUnless(AGENT, 'Set GOIP_AGENT_BINARY to the opengoip-agent binary')
 class PythonTransitTests(AuthorityCase):
-    def transit(self):
-        transit = Transit(self.settings, TRANSIT_IP, self.port)
+    def transit(self, wireguard_peers=None, interval=1):
+        transit = Transit(self.settings, TRANSIT_IP, self.port, wireguard_peers, interval)
         self.addCleanup(transit.kill)
         return transit
+
+    def test_the_python_transit_node_writes_its_wireguard_peers_and_opengoip_wg_applies_them(self):
+        private = X25519PrivateKey.generate()
+        own = private.public_key().public_bytes_raw()
+        keys = {GATEWAY: bytes([0x21]) * 32, SIM: bytes([0x22]) * 32}
+        text = lambda key: base64.b64encode(key).decode()  # noqa: E731
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+            node = node_id(db)
+            authority.enroll(db, node, TRANSIT_IP, wg_public_key=text(own), wg_endpoint='transit.example.net:51820')
+            authority.enroll(db, GATEWAY, GATEWAY_IP, wg_public_key=text(keys[GATEWAY]),
+                             wg_endpoint='198.51.100.1:51820')
+            authority.enroll(db, SIM, SIM_IP)
+            self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True, transit_nodes=[node])
+        directory = Path(self.directory)
+        peers = str(directory / 'transit-wg.conf')
+        transit = self.transit(peers)
+        transit.wait_for(f'wireguard_peers path={peers} peers=1')
+        transit.wait_for(f'wireguard_peer_left_out peer={SIM} reason=no_key')
+        transit.wait_for(f'wireguard_interface_key key={text(own)}')
+        gateway = node_wireguard.Peer(GATEWAY, IPv4Address(GATEWAY_IP), keys[GATEWAY], '198.51.100.1:51820')
+        self.assertEqual(Path(peers).read_text(), node_wireguard.render(own, [gateway], nat=False))
+
+        # The same root helper as on a site: the base holds the interface, its private key and
+        # the authority's peer.
+        (directory / 'base.conf').write_text(
+            f'[Interface]\nAddress = {TRANSIT_IP}/32\nListenPort = 51820\n'
+            f'PrivateKey = {text(private.private_bytes_raw())}\n\n'
+            f'[Peer]\nPublicKey = {text(bytes([0x64]) * 32)}\nAllowedIPs = {AUTHORITY_IP}/32\n')
+        wg = directory / 'wg'
+        wg.write_text(f'#!/bin/sh\ncp "$3" {directory}/wg-seen\n')
+        wg.chmod(0o755)
+
+        def apply():
+            result = subprocess.run([WG, 'apply', '--interface', 'wg-ogip', '--network', '127.0.0.0/8',
+                                     '--base', str(directory / 'base.conf'), '--peers', peers,
+                                     '--merged', str(directory / 'merged.conf'), '--wg', str(wg)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stderr.strip()
+
+        self.assertEqual(apply(), 'wireguard_applied interface=wg-ogip peers=1 key=base')
+        self.assertIn(f'PublicKey = {text(keys[GATEWAY])}\nAllowedIPs = {GATEWAY_IP}/32\n'
+                      'Endpoint = 198.51.100.1:51820\n', (directory / 'wg-seen').read_text())
+
+        # The SIM site gets a key: the next peer list carries it, and the file follows.
+        with Connection(self.settings) as db:
+            authority.enroll(db, SIM, SIM_IP, wg_public_key=text(keys[SIM]))
+        transit.wait_for(f'wireguard_peers path={peers} peers=2')
+        self.assertEqual(apply(), 'wireguard_applied interface=wg-ogip peers=2 key=base')
+
+        # Released: no peer is listed, and the file loses its peers.
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+        transit.wait_for(f'wireguard_peers path={peers} peers=0')
+        self.assertEqual(apply(), 'wireguard_applied interface=wg-ogip peers=0 key=base')
+        self.assertEqual(transit.stop(), 0, transit.lines)
+        self.assertEqual(transit.with_prefix('wireguard_failed'), [])
+
+    def test_the_python_transit_node_switches_a_peer_key_by_its_own_clock(self):
+        text = lambda key: base64.b64encode(key).decode()  # noqa: E731
+        current, following = bytes([0x21]) * 32, bytes([0x31]) * 32
+        with Connection(self.settings) as db:
+            authority.release_binding(db, self.route)
+            node = node_id(db)
+            authority.enroll(db, node, TRANSIT_IP)
+            authority.enroll(db, GATEWAY, GATEWAY_IP, wg_public_key=text(current), wg_endpoint='198.51.100.1:51820')
+            self.route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                               sim_node=SIM, sim_wire_id=501, ghsfvt_long=True, transit_nodes=[node])
+            # Scheduled as the operator does, with the clock moved back by all but 8 s of the
+            # notice, so that the switch comes during the test.
+            switch_at = int(time.time()) + 8
+            authority.schedule_key_switch(db, GATEWAY, text(following), switch_at,
+                                          switch_at - authority.KEY_SWITCH_NOTICE_SECONDS)
+        peers = f'{self.directory}/transit-wg.conf'
+        # One peer list only: the next refresh is a minute away, so the switch must come from
+        # the node's own clock.
+        transit = self.transit(peers, interval=60)
+        transit.wait_for(f'wireguard_peers path={peers} peers=1')
+        self.assertLess(time.time(), switch_at - 1, 'the test machine is too slow for this test')
+        self.assertIn(f'PublicKey = {text(current)}\n', Path(peers).read_text())
+        transit.wait_for(f'wireguard_peers path={peers} peers=1', 2, seconds=15)
+        self.assertGreaterEqual(time.time(), switch_at)
+        self.assertIn(f'PublicKey = {text(following)}\nAllowedIPs = {GATEWAY_IP}/32\n', Path(peers).read_text())
+        self.assertEqual(len(transit.with_prefix('peer_added')), 2)
+        self.assertEqual(transit.stop(), 0, transit.lines)
 
     def test_a_route_between_two_nat_agents_runs_through_the_python_transit_node(self):
         document, registrations = stack()

@@ -22,6 +22,7 @@ from goipcontrol import node_authority as authority
 from goipcontrol.database import Connection, migrate
 from goipcontrol.settings import Settings
 from goipcore import node_grant as grants
+from goipcore import node_wireguard
 from goipcore.node_link import RouteDescriptor
 
 from test_foundation import PostgresCase
@@ -209,7 +210,7 @@ class NodeAuthorityTests(PostgresCase):
         with Connection(self.settings) as db:
             text, count = authority.wireguard_peers(db, time.time())
         self.assertEqual(count, 2)
-        self.assertEqual(text, authority.PEERS_HEADER
+        self.assertEqual(text, node_wireguard.HEADER
                          + f'\n[Peer]\n# node {GATEWAY}\nPublicKey = {gateway_key}\nAllowedIPs = 127.7.0.2/32\n'
                            'Endpoint = gateway.example.net:51820\n'
                          + f'\n[Peer]\n# node {SIM}\nPublicKey = {sim_key}\nAllowedIPs = 127.7.0.3/32\n')

@@ -5,7 +5,9 @@ with its listen port, sends a heartbeat with the last `PING` round trip of each 
 channel, and refreshes the grant keys and its peer list every `interval` seconds. Its
 channels follow the peer list (`node_link_channel`). It holds no device and no card device
 end: it forwards the routes whose grant names it as transit node (`TransitTable`), checks
-that grant under the authority's published keys, and refuses every other `OPEN`.
+that grant under the authority's published keys, and refuses every other `OPEN`. With a
+peers file it also writes its WireGuard peers from the peer list (`node_wireguard`), as a
+site agent does, for root to apply with `opengoip-wg apply`.
 
 The control plane is plain HTTP/1.1 to the authority's tunnel address, one request per
 connection, dialled from this node's tunnel address, as the site agent calls it
@@ -17,11 +19,12 @@ import asyncio
 import json
 import signal
 import sys
-import time
+from dataclasses import dataclass
 from ipaddress import IPv4Address
+import time
 from uuid import UUID
 
-from goipcore import node_grant
+from goipcore import node_grant, node_wireguard
 from goipcore.node_link import TransitTable
 
 from .node_link_channel import ChannelService, Peer, Settings
@@ -126,12 +129,28 @@ def published_key(item):
         raise Invalid(f'grant key: {error}') from None
 
 
+@dataclass(frozen=True)
+class Listed:
+    """A peer as the authority lists it: what the channels need, and its WireGuard identity
+    when the operator enrolled one."""
+    peer: Peer
+    wireguard: node_wireguard.WireGuard | None = None
+
+
+@dataclass(frozen=True)
+class PeerList:
+    """The authority's peer list, with this node's own WireGuard keys."""
+    peers: list
+    own: node_wireguard.Keys | None = None
+
+
 def listed_peer(item):
     try:
         port = field(item, 'port')
         if port is not None:
             port = integer(item, 'port', 1, 65535)
-        return Peer(UUID(field(item, 'node')), IPv4Address(field(item, 'address')), port)
+        peer = Peer(UUID(field(item, 'node')), IPv4Address(field(item, 'address')), port)
+        return Listed(peer, node_wireguard.listed_wireguard(item))
     except (TypeError, ValueError, AttributeError) as error:
         raise Invalid(f'peer: {error}') from None
 
@@ -189,12 +208,17 @@ class AuthorityClient:
         return [published_key(item) for item in items]
 
     async def peers(self):
-        """The nodes this node must hold channels to. The WireGuard fields are not used here:
-        the node's host takes its WireGuard peers from `node-wg-peers` or a site agent."""
-        items = field(await self.call('GET', self.node_path('peers')), 'peers')
+        """The nodes this node must hold channels to, each with its WireGuard identity, and
+        this node's own WireGuard keys."""
+        reply = await self.call('GET', self.node_path('peers'))
+        items = field(reply, 'peers')
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise Invalid('peers')
-        return [listed_peer(item) for item in items]
+        try:
+            own = node_wireguard.listed_keys(reply)
+        except ValueError as error:
+            raise Invalid(f'own WireGuard keys: {error}') from None
+        return PeerList([listed_peer(item) for item in items], own)
 
 
 class TransitRoutes:
@@ -245,9 +269,10 @@ def follow_peers(service, peers):
             log(event, peer=peer.node, address=peer.address, port=peer.port)
 
 
-async def refresh(client, service, routes, epoch, listen, interval, stop):
+async def refresh(client, service, routes, epoch, listen, interval, stop, wireguard=None):
     """Register or send a heartbeat, then refresh the grant keys and the peers, every
-    `interval` seconds; after a failure at most `RETRY_SECONDS` later."""
+    `interval` seconds; after a failure at most `RETRY_SECONDS` later. A peers file writer
+    (`wireguard`) takes each peer list."""
     registered = False
     while not stop.is_set():
         pause = interval
@@ -268,7 +293,11 @@ async def refresh(client, service, routes, epoch, listen, interval, stop):
             if keys != routes.keys:
                 log('grant_keys', keys=','.join(key.key_id.hex() for key in keys))
                 routes.keys = keys
-            follow_peers(service, peers)
+            follow_peers(service, [item.peer for item in peers.peers])
+            if wireguard is not None:
+                wireguard.take([(item.peer.node, item.peer.address, item.wireguard) for item in peers.peers],
+                               peers.own)
+                wireguard.write(time.time())
         except AuthorityError as error:
             log('authority_failed', error=error)
             pause = min(interval, RETRY_SECONDS)
@@ -279,9 +308,31 @@ async def refresh(client, service, routes, epoch, listen, interval, stop):
             pass
 
 
-async def serve(node, epoch, address, listen, authority, *, interval=AUTHORITY_INTERVAL_SECONDS, **timers):
-    """Run the transit node until SIGTERM or SIGINT. `authority` is `(host, port)`; `timers`
-    are the channel settings `ping_interval`, `silence_limit`, `hello_timeout` and `redial`."""
+def peers_writer(path, address, authority_address):
+    """The transit node's peers file. A transit node listens, so it is not NAT and keeps no
+    peer alive; the base configuration owns this node's and the authority's tunnel
+    addresses."""
+    return node_wireguard.PeerWriter(path, nat=False, reserved=(IPv4Address(address), IPv4Address(authority_address)),
+                                     log=lambda event, **fields: log(event, **fields))
+
+
+async def keep_peers_file(wireguard, stop):
+    """Write the peers file again every second when it changed: a scheduled key switch
+    takes effect by this node's clock (NL-12), without a new peer list."""
+    while not stop.is_set():
+        wireguard.write(time.time())
+        try:
+            async with asyncio.timeout(1.0):
+                await stop.wait()
+        except TimeoutError:
+            pass
+
+
+async def serve(node, epoch, address, listen, authority, *, interval=AUTHORITY_INTERVAL_SECONDS,
+                wireguard_peers=None, **timers):
+    """Run the transit node until SIGTERM or SIGINT. `authority` is `(host, port)`;
+    `wireguard_peers` is the peers file to write, if any; `timers` are the channel settings
+    `ping_interval`, `silence_limit`, `hello_timeout` and `redial`."""
     routes = TransitRoutes(node, epoch)
     service = ChannelService(Settings(node, address, listen, **timers), routes, log=log)
     routes.service = service
@@ -290,10 +341,15 @@ async def serve(node, epoch, address, listen, authority, *, interval=AUTHORITY_I
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, stop.set)
+    wireguard = None if wireguard_peers is None else peers_writer(wireguard_peers, address, authority[0])
     await service.start()
     log('ready', node=node, epoch=epoch)
+    keeper = None if wireguard is None else asyncio.create_task(keep_peers_file(wireguard, stop))
     try:
-        await refresh(client, service, routes, epoch, listen, interval, stop)
+        await refresh(client, service, routes, epoch, listen, interval, stop, wireguard)
     finally:
+        stop.set()
+        if keeper is not None:
+            await keeper
         await service.stop()
     log('stopped')

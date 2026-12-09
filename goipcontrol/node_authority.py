@@ -10,10 +10,8 @@ node of each generation by those reports. A caller is
 identified by its source address; nothing in the request can claim another node.
 """
 
-import base64
-import binascii
 from datetime import datetime, timezone
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address, ip_address
 import json
 import os
 from os import urandom
@@ -32,7 +30,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from goipcore import node_grant
+from goipcore import node_wireguard
 from goipcore.node_link import RouteDescriptor, SourceKind
+from goipcore.node_wireguard import encode_key as encoded_key, valid_endpoint
 
 from .database import Connection, require_current_schema
 
@@ -53,14 +53,12 @@ RTT_REPORT_SECONDS = 120
 SWITCH_MARGIN_US = 10_000
 MAX_U32 = 0xFFFFFFFF
 NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
-LABEL = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
 # The keepalive toward a peer with an endpoint, below common NAT timeouts (as the agent).
 KEEPALIVE_SECONDS = 25
 # A WireGuard key switch is scheduled at least this far ahead, so that every holder of the
 # node's key reads it from the peer list in time, and at most this far (NL-12).
 KEY_SWITCH_NOTICE_SECONDS = 300
 KEY_SWITCH_HORIZON_SECONDS = 30 * 86400
-PEERS_HEADER = '# WireGuard peers of the enrolled nodes, written by the OpenGoIP authority.\n'
 WRAP_CONTEXT = b'OpenGoIP Node Link grant key\x00'
 NIL = UUID(int=0)
 
@@ -109,33 +107,9 @@ def tunnel_ipv4(value):
 def wireguard_key(value):
     """A WireGuard public key as `wg` prints it: 32 bytes in canonical padded base64."""
     try:
-        key = base64.b64decode(str(value), validate=True)
-    except (binascii.Error, ValueError):
-        key = b''
-    if len(key) != 32 or base64.b64encode(key).decode() != value:
-        raise AuthorityError(400, 'Expected a WireGuard public key: 32 bytes in base64')
-    return key
-
-
-def valid_endpoint(value):
-    """`host:port` as the agent takes it: an IPv4 address or a DNS name, or an IPv6 address
-    in brackets, and a port from 1 to 65535 without a leading zero."""
-    if not isinstance(value, str) or ':' not in value:
-        return False
-    host, port = value.rsplit(':', 1)
-    if not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535:
-        return False
-    if host.startswith('[') and host.endswith(']'):
-        try:
-            return isinstance(ip_address(host[1:-1]), IPv6Address) and '%' not in host
-        except ValueError:
-            return False
-    if re.fullmatch(r'[0-9.]+', host):
-        try:
-            return isinstance(ip_address(host), IPv4Address)
-        except ValueError:
-            return False
-    return len(host) <= 253 and all(LABEL.fullmatch(label) for label in host.split('.'))
+        return node_wireguard.parse_key(value)
+    except ValueError:
+        raise AuthorityError(400, 'Expected a WireGuard public key: 32 bytes in base64') from None
 
 
 # Operator side: enrollment, keys and the binding ledger.
@@ -215,46 +189,16 @@ def cancel_key_switch(db, node, now):
         raise AuthorityError(404, f'Node {node} has no pending key switch')
 
 
-def encoded_key(value):
-    return None if value is None else base64.b64encode(bytes(value)).decode()
-
-
 def wireguard_peers(db, now):
-    """The `[Peer]` sections of every enrolled node with a WireGuard key, in the agent's
-    format, for the authority host's interface: it holds a peer for each node, with the key
-    in force at `now`. The root helper (`opengoip-agent --wireguard-apply`) applies the text
-    there too."""
+    """The authority host's peers file (`node_wireguard`): a `[Peer]` section for every
+    enrolled node with a WireGuard key, with the key in force at `now`. Root applies it with
+    `opengoip-wg apply`, as on every node."""
     switch_keys(db, now)
     rows = db.execute('SELECT node_id, host(tunnel_address) AS address, wg_public_key, wg_endpoint '
                       'FROM node_link_nodes WHERE wg_public_key IS NOT NULL ORDER BY tunnel_address').fetchall()
-    text = PEERS_HEADER
-    for item in rows:
-        text += (f'\n[Peer]\n# node {item["node_id"]}\nPublicKey = {encoded_key(item["wg_public_key"])}\n'
-                 f'AllowedIPs = {item["address"]}/32\n')
-        if item['wg_endpoint'] is not None:
-            text += f'Endpoint = {item["wg_endpoint"]}\n'
-    return text, len(rows)
-
-
-def write_peers(path, text):
-    """Replace `path` in one step, as the agent does: a reader sees the old file or the new.
-    A file that already holds `text` is left alone, so that a timer can run this often and a
-    path unit sees only changes. True when written."""
-    try:
-        with open(path, encoding='utf-8') as file:
-            if file.read() == text:
-                return False
-    except (FileNotFoundError, UnicodeDecodeError):
-        pass
-    directory, name = os.path.split(os.path.abspath(path))
-    partial = os.path.join(directory, f'.{name}.partial')
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    with os.fdopen(descriptor, 'w') as file:
-        file.write(text)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(partial, path)
-    return True
+    peers = [node_wireguard.Peer(item['node_id'], IPv4Address(item['address']), bytes(item['wg_public_key']),
+                                 item['wg_endpoint']) for item in rows]
+    return node_wireguard.render(None, peers, nat=False), len(peers)
 
 
 def add_binding(db, *, name, gateway_node, gateway_wire_id, sim_node, sim_wire_id, ghsfvt_long=False,

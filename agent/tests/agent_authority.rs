@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use opengoip_agent::authority::{parse_reply, Client, Error, Listed, CHANNEL_REPORTS};
 use opengoip_agent::channel::Peer;
-use opengoip_agent::wireguard::{self, Keys, Switch, WireGuard};
+use opengoip_wg::{base64_encode, Keys, Switch, WireGuard};
 use serde_json::{json, Value};
 
 const NODE: [u8; 16] = [0x11; 16];
@@ -208,7 +208,7 @@ fn a_renewal_asks_for_the_current_generation_and_must_get_it() {
 fn peers_come_with_their_tunnel_address_and_listen_port() {
     let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7422);
     let key = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
-    let other = wireguard::base64_encode(&[7; 32]);
+    let other = base64_encode(&[7; 32]);
     let body = json!({"peers": [
         {"node": "22222222-2222-2222-2222-222222222222", "address": "10.9.0.2", "port": 7400,
          "wg_public_key": key, "wg_endpoint": "203.0.113.2:51820", "wg_next_key": null, "wg_switch_at": null},
@@ -278,7 +278,7 @@ fn peers_come_with_their_tunnel_address_and_listen_port() {
 #[test]
 fn peers_and_the_node_itself_come_with_a_scheduled_key_switch() {
     let (key, next, own, own_next) = ([1; 32], [2; 32], [3; 32], [4; 32]);
-    let b64 = wireguard::base64_encode;
+    let b64 = base64_encode;
     let switching = |public: &[u8; 32], next: Option<(&[u8; 32], Value)>| {
         let (next, at) = next.map_or((Value::Null, Value::Null), |(key, at)| (json!(b64(key)), at));
         json!({"wg_public_key": b64(public), "wg_next_key": next, "wg_switch_at": at})
