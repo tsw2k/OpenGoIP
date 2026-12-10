@@ -99,6 +99,11 @@ The crate is a member of the agent's Cargo workspace (`agent/Cargo.toml` `[works
 
 `tests/test_agent_vectors.py` keeps the stored file equal to the reference. The other vector files did not change.
 
+## CI
+
+- The verify job builds and tests the agent workspace before the PostgreSQL step.
+- The PostgreSQL step now gets `GOIP_AGENT_BINARY`, set to the debug agent from that build, with `opengoip-wg` beside it. Before this, the 13 tests that run agent processes against the Python authority and transit node skipped in CI and ran only on the lab VM.
+
 ## Evidence
 
 | Check | Outcome |

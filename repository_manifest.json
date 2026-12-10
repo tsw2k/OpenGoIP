@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repository_version": "0.18-en",
-  "generated_on": "2026-12-09",
+  "generated_on": "2026-12-10",
   "files": [
     {
       "path": ".github/workflows/postgres-release.yml",
-      "bytes": 5385,
-      "sha256": "2b028674981ca73162e884aea55272a4e53cff44e4d30edb472eaa1fb5b545e6"
+      "bytes": 5666,
+      "sha256": "f8bef66c84e7c430a404637661fe9b4947d62fc0f0f870b5ec2fb3e351cc1b3b"
     },
     {
       "path": ".gitignore",
@@ -80,8 +80,8 @@
     },
     {
       "path": "agent/README.md",
-      "bytes": 32124,
-      "sha256": "f48acd3ba176376c8d9ff81b2b6a87ae885605f084aab033dbde4cb900ea106f"
+      "bytes": 32207,
+      "sha256": "3012da00befea2733d9de94103b9d3e56c3ccf3680e67c0becb17968bc0a8eb7"
     },
     {
       "path": "agent/deploy/gateway-authority.conf.example",
@@ -1220,8 +1220,8 @@
     },
     {
       "path": "docs/stage_reports/36_RESULT_EN.md",
-      "bytes": 17279,
-      "sha256": "92d6965661f72fc14143d329b208b4c0fa6cf000a7bbf66aec4bf23180179786"
+      "bytes": 17630,
+      "sha256": "1a1a42675cbd5f7d6b0ea6d6c2a0e7049dee1d0a32cedb7cab90ec00c8cbb9ef"
     },
     {
       "path": "docs/summary_dashboard_references.json",

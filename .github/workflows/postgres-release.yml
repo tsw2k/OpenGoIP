@@ -46,6 +46,10 @@ jobs:
           cargo build --workspace --locked
           cargo test --workspace --locked
       - name: Check PostgreSQL and portal workflows
+        # The agent binaries from the step above let the tests run the sites, the transit node
+        # and opengoip-wg apply against the authority; without them those tests skip.
+        env:
+          GOIP_AGENT_BINARY: ${{ github.workspace }}/agent/target/debug/opengoip-agent
         run: bash tools/test_postgres.sh --ui
 
   publish:

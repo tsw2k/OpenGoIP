@@ -185,7 +185,7 @@ goipcontrol node-transit`) carry the stack scenario byte for byte; the Python tr
 reports its channels in its heartbeats, closes the route at the gateway when the SIM site
 stops and at the SIM site when the gateway stops, and after its own restart registers a
 higher epoch and carries the route's next generation. Set `GOIP_AGENT_BINARY` to the built
-binary.
+binary. CI sets it to the debug build of the workspace, so both modules run on every push.
 
 `tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
 a peer without a key or at a reserved address left out, and each peer's key in force by
