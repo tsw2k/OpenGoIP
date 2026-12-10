@@ -22,6 +22,26 @@ from . import postgres_backup
 from .settings import Settings
 
 
+TIMERS = ('ping_interval', 'silence_limit', 'hello_timeout', 'redial')
+
+
+def authority_option(value, option):
+    """`ADDRESS:PORT` of the Node Link authority as `(address, port)`."""
+    from ipaddress import IPv4Address
+
+    host, colon, port = value.rpartition(':')
+    if not colon or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError(f'{option} is ADDRESS:PORT')
+    return str(IPv4Address(host)), int(port)
+
+
+def check_node_options(interval, wireguard_peers, interval_option):
+    if not interval > 0:
+        raise ValueError(f'{interval_option} must be positive')
+    if wireguard_peers is not None and not os.path.isabs(wireguard_peers):
+        raise ValueError('--wireguard-peers needs an absolute file path')
+
+
 def main():
     parser = argparse.ArgumentParser(description='GoIP Control PostgreSQL administration')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -49,6 +69,17 @@ def main():
     sim_listener = commands.add_parser('remote-sim-listen', help='Accept native Remote SIM registration')
     sim_listener.add_argument('--host')
     sim_listener.add_argument('--allow-network', help=source_help)
+    sim_listener.add_argument('--node-address',
+                              help="Also run this server's Node Link node on this tunnel address (IPv4): its bank "
+                                   'slots serve the card legs of routes that other nodes own')
+    sim_listener.add_argument('--node-listen', type=int, default=7400, help='The Node Link listen port')
+    sim_listener.add_argument('--node-authority', help="The authority's tunnel address and port, ADDRESS:PORT")
+    sim_listener.add_argument('--node-interval', type=float, default=30.0,
+                              help='Seconds between heartbeats and refreshes of the grant keys and the peers')
+    sim_listener.add_argument('--wireguard-peers',
+                              help='The file to write the WireGuard peers of the peer list to, for opengoip-wg apply')
+    for timer in ('ping-interval', 'silence-limit', 'hello-timeout', 'redial'):
+        sim_listener.add_argument(f'--node-{timer}', type=float, help='Channel timer in seconds')
     provision = commands.add_parser('provision-listen', help='Serve Auto-provision profiles on the device network')
     provision.add_argument('--host')
     provision.add_argument('--allow-network', help=source_help)
@@ -165,7 +196,32 @@ def main():
             if settings.gateway_wrapping_key is None:
                 raise ValueError('Set GOIP_GATEWAY_WRAPPING_KEY before starting the Remote SIM listener.')
             logging.basicConfig(format='%(message)s', level=logging.INFO)
-            asyncio.run(listen(settings, args.host, args.allow_network))
+            node = None
+            if args.node_address is not None or args.node_authority is not None:
+                from ipaddress import IPv4Address
+                from .node_card import NodeOptions
+                from .node_identity import start_epoch
+
+                if args.node_address is None or args.node_authority is None:
+                    raise ValueError('--node-address and --node-authority go together')
+                node_address = IPv4Address(args.node_address)
+                authority_address = authority_option(args.node_authority, '--node-authority')
+                check_node_options(args.node_interval, args.wireguard_peers, '--node-interval')
+                timers = {name: getattr(args, 'node_' + name) for name in TIMERS
+                          if getattr(args, 'node_' + name) is not None}
+                # The epoch is committed before any channel is accepted or dialled (NL-19).
+                node_uuid, epoch = start_epoch(settings, 'remote-sim-listen', connect=Connection)
+                node = NodeOptions(node_uuid, epoch, node_address, authority_address,
+                                   args.node_listen, args.node_interval, args.wireguard_peers, timers)
+            elif args.wireguard_peers is not None:
+                raise ValueError('--wireguard-peers needs the Node Link node (--node-address)')
+            try:
+                asyncio.run(listen(settings, args.host, args.allow_network, node))
+            except OSError as error:
+                if node is None:
+                    raise
+                raise ValueError(f'Remote SIM listener with Node Link on {args.node_address}:{args.node_listen}: '
+                                 f'{error.strerror}') from None
         elif args.command == 'provision-listen':
             from uvicorn import run
             from .provision_listener import create_app
@@ -190,16 +246,9 @@ def main():
             from .node_identity import start_epoch
             from .node_transit import serve
 
-            host, colon, port = args.authority.rpartition(':')
-            if not colon or not port.isdecimal() or not 1 <= int(port) <= 65535:
-                raise ValueError('--authority is ADDRESS:PORT')
-            authority_address = (str(IPv4Address(host)), int(port))
-            timers = {name: getattr(args, name) for name in ('ping_interval', 'silence_limit', 'hello_timeout', 'redial')
-                      if getattr(args, name) is not None}
-            if not args.interval > 0:
-                raise ValueError('--interval must be positive')
-            if args.wireguard_peers is not None and not os.path.isabs(args.wireguard_peers):
-                raise ValueError('--wireguard-peers needs an absolute file path')
+            authority_address = authority_option(args.authority, '--authority')
+            timers = {name: getattr(args, name) for name in TIMERS if getattr(args, name) is not None}
+            check_node_options(args.interval, args.wireguard_peers, '--interval')
             with Connection(settings) as db:
                 require_current_schema(db)
             # The epoch is committed before any channel is accepted or dialled (NL-19).

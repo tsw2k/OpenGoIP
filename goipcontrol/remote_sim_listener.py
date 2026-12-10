@@ -566,6 +566,7 @@ class SimConnections:
         self.clients = 0
         self.connect = connect
         self.relay = native_sim_relay.NativeRelay(settings, connect=connect)
+        self.writers = set()
 
     async def handle(self, reader, writer, mode):
         peer = writer.get_extra_info('peername')
@@ -573,6 +574,7 @@ class SimConnections:
             writer.close()
             return
         self.clients += 1
+        self.writers.add(writer)
         admitted = None
         connection_id = uid()
         established = False
@@ -632,7 +634,8 @@ class SimConnections:
                         rejections = 0
                         continue
                     elif (frame is not None and frame.command in wire.RELAY_COMMANDS
-                          and self.relay.physical_route(relay_session)):
+                          and (self.relay.physical_route(relay_session) or self.relay.leg_of(relay_session))):
+                        # A card frame of a live route, local or a card leg, takes no database round trip.
                         result = replace(admitted, reply=None, frame=frame)
                     else:
                         if frame is not None and frame.command in (11, 93, *wire.BANK_TEXT_LENGTHS):
@@ -742,6 +745,7 @@ class SimConnections:
             LOG.error('Remote SIM TCP registration processing failed')
         finally:
             self.clients -= 1
+            self.writers.discard(writer)
             writer.close()
             if bank_update is not None:
                 relay_session.bank_update = None
@@ -759,7 +763,14 @@ class SimConnections:
             native_simbank.observe_atr_before_registration(db, admitted.generation, identities)
 
 
-async def listen(settings, host, network):
+class NodeStopped(Exception):
+    """The listener's Node Link node stopped on SIGTERM or SIGINT."""
+
+
+async def listen(settings, host, network, node=None):
+    """Accept Remote SIM devices on `host`. With `node`, a `node_card.NodeOptions` whose epoch is
+    committed, the listener also runs this server's Node Link node: its bank slots serve the
+    card legs of routes that other nodes own, and it forwards the routes it is transit node for."""
     host, allowed = str(IPv4Address(host)), DeviceNetworks(network)
     key = wrapping_key(settings)
     with Connection(settings) as db:
@@ -791,7 +802,25 @@ async def listen(settings, host, network):
         for server in servers:
             await server.start_serving()
         LOG.info('Remote SIM device registration listeners are active')
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(connections.relay.maintenance())
-            for listener in datagrams:
-                tasks.create_task(listener.run())
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(connections.relay.maintenance())
+                for listener in datagrams:
+                    tasks.create_task(listener.run())
+                if node is not None:
+                    tasks.create_task(run_node(node, connections.relay))
+        except* NodeStopped:
+            # The servers wait for their connections when they close.
+            for writer in list(connections.writers):
+                writer.transport.abort()
+
+
+async def run_node(options, relay):
+    from .node_card import NodeRoutes
+    from .node_transit import run, stop_on_signals
+
+    routes = NodeRoutes(options.node, options.epoch, relay)
+    await run(options.node, options.epoch, options.address, options.listen, options.authority, routes,
+              stop_on_signals(), interval=options.interval, wireguard_peers=options.wireguard_peers,
+              **options.timers)
+    raise NodeStopped

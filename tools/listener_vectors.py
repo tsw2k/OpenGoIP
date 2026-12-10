@@ -757,6 +757,10 @@ class StubRelay:
     def physical_route(self, session):
         return self.route if self.scenario['route'] and session is self.registered else None
 
+    def leg_of(self, session):
+        # No card leg: the scenarios run the listener of a node without Node Link.
+        return None
+
     def keepalive(self, session, frame, peer):
         self.log.append(['keepalive', at(self.loop), frame.encode().hex()])
         if session.bank_requires_registration:
@@ -840,6 +844,7 @@ def session_run(scenario):
             connections.settings = connections.key = None
             connections.allowed = Allowed()
             connections.clients = 0
+            connections.writers = set()
             connections.connect = connect
             connections.relay = StubRelay(scenario, log, loop)
 

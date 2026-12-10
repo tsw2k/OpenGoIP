@@ -187,6 +187,13 @@ stops and at the SIM site when the gateway stops, and after its own restart regi
 higher epoch and carries the route's next generation. Set `GOIP_AGENT_BINARY` to the built
 binary. CI sets it to the debug build of the workspace, so both modules run on every push.
 
+`tests_postgres/test_node_card.py` runs a gateway agent as owner end against a Python node as
+card device end: the bank slot registers with the server's Remote SIM listener, which runs the
+node (`python -m goipcontrol remote-sim-listen --node-address ...`). The stack scenario's card
+exchange crosses the leg byte for byte, and the leg closes as NL-37 states when the slot
+disconnects, is replaced, loses its grant key or loses the owner's channel. The same variable
+runs it.
+
 `tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
 a peer without a key or at a reserved address left out, and each peer's key in force by
 the agent's clock. The peers file itself, the root side and the vectors from the Python

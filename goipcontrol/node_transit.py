@@ -328,28 +328,44 @@ async def keep_peers_file(wireguard, stop):
             pass
 
 
-async def serve(node, epoch, address, listen, authority, *, interval=AUTHORITY_INTERVAL_SECONDS,
-                wireguard_peers=None, **timers):
-    """Run the transit node until SIGTERM or SIGINT. `authority` is `(host, port)`;
-    `wireguard_peers` is the peers file to write, if any; `timers` are the channel settings
-    `ping_interval`, `silence_limit`, `hello_timeout` and `redial`."""
-    routes = TransitRoutes(node, epoch)
+async def run(node, epoch, address, listen, authority, routes, stop, *, interval=AUTHORITY_INTERVAL_SECONDS,
+              wireguard_peers=None, **timers):
+    """Run this node's channels for `routes` until `stop` is set. `authority` is
+    `(host, port)`; `wireguard_peers` is the peers file to write, if any; `timers` are the
+    channel settings `ping_interval`, `silence_limit`, `hello_timeout` and `redial`. Routes
+    with a `maintain(stop)` coroutine run it beside the channels."""
     service = ChannelService(Settings(node, address, listen, **timers), routes, log=log)
     routes.service = service
     client = AuthorityClient(authority[0], authority[1], address, node)
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(signum, stop.set)
     wireguard = None if wireguard_peers is None else peers_writer(wireguard_peers, address, authority[0])
     await service.start()
     log('ready', node=node, epoch=epoch)
-    keeper = None if wireguard is None else asyncio.create_task(keep_peers_file(wireguard, stop))
+    helpers = []
+    if wireguard is not None:
+        helpers.append(asyncio.create_task(keep_peers_file(wireguard, stop)))
+    if hasattr(routes, 'maintain'):
+        helpers.append(asyncio.create_task(routes.maintain(stop)))
     try:
         await refresh(client, service, routes, epoch, listen, interval, stop, wireguard)
     finally:
         stop.set()
-        if keeper is not None:
-            await keeper
+        for helper in helpers:
+            await helper
         await service.stop()
     log('stopped')
+
+
+def stop_on_signals():
+    """An event that SIGTERM and SIGINT set."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop.set)
+    return stop
+
+
+async def serve(node, epoch, address, listen, authority, *, interval=AUTHORITY_INTERVAL_SECONDS,
+                wireguard_peers=None, **timers):
+    """Run the transit node until SIGTERM or SIGINT."""
+    await run(node, epoch, address, listen, authority, TransitRoutes(node, epoch), stop_on_signals(),
+              interval=interval, wireguard_peers=wireguard_peers, **timers)

@@ -251,6 +251,7 @@ def run(scenario):
             connections.settings = connections.key = None
             connections.allowed = lv.Allowed()
             connections.clients = 0
+            connections.writers = set()
             connections.connect = connect
             connections.relay = owner
             names = iter([item['name'] + '-conn' for item in sorted(connections_, key=lambda item: item['start'])])
