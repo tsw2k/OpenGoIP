@@ -194,6 +194,12 @@ exchange crosses the leg byte for byte, and the leg closes as NL-37 states when 
 disconnects, is replaced, loses its grant key or loses the owner's channel. The same variable
 runs it.
 
+`tests_postgres/test_node_owner.py` is the reverse: the GoIP line registers with the server's
+Remote SIM listener, whose Python node is the owner end, and a SIM agent holds the bank slot.
+The stack scenario crosses byte for byte; the owner measures the path with route `PING`,
+renews the grant, and closes the route when the line leaves, the slot disconnects or is
+replaced, the binding is released or the SIM site stops. The same variable runs it.
+
 `tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
 a peer without a key or at a reserved address left out, and each peer's key in force by
 the agent's clock. The peers file itself, the root side and the vectors from the Python

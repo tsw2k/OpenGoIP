@@ -382,6 +382,11 @@ class ChannelService:
         ident = self.active.get(peer)
         return None if ident is None else self.open[ident].rtt
 
+    def buffered(self, peer):
+        """Bytes queued on the peer's kept channel and not yet written."""
+        ident = self.active.get(peer)
+        return 0 if ident is None else self.open[ident].buffered()
+
     def channel_report(self):
         """The last `PING` round trip of each active channel, in microseconds (NL-27)."""
         return [(state.peer, min(round(state.rtt * 1e6), REPORTED_RTT_MAX_US))

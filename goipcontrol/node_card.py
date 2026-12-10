@@ -15,8 +15,9 @@ authority's published keys, attaches the leg to the free bank slot of the descri
 - A leg's grant is checked again every second; an expired grant lets the open exchange
   finish, then ends the leg (NL-22, NL-28).
 
-The same rules run in the site agent (`agent/src/relay.rs`). `NodeRoutes` gives a node both
-roles: the transit forwarding of `TransitRoutes` and the card legs of its listener.
+The same rules run in the site agent (`agent/src/relay.rs`). `NodeRoutes` gives a node every
+role: the transit forwarding of `TransitRoutes`, the card legs of its bank slots, and the
+legs it opens for its lines as owner end (`node_owner`).
 """
 
 import asyncio
@@ -30,6 +31,7 @@ from goipcore.node_link import (CloseReason, DeliveryTracker, DeliveryMode, Erro
 from . import card_diagnostics
 from .native_sim_relay import BANK_RESPONSE_SILENCE_SECONDS
 from .node_link_session import delivery_mode
+from .node_owner import PROBE_SECONDS, OwnerEnd
 from .node_transit import TransitRoutes, log
 
 
@@ -408,16 +410,29 @@ def peername(session):
 
 
 class NodeRoutes(TransitRoutes):
-    """A node with a Remote SIM listener: transit forwarding and the card legs of its bank
-    slots, on one set of channels."""
+    """A node with a Remote SIM listener: transit forwarding, the card legs of its bank slots
+    and the legs of its lines, on one set of channels."""
 
     def __init__(self, node, epoch, relay, *, clock=time.time):
         super().__init__(node, epoch, clock=clock)
         self.legs = CardLegs(self.table.node, epoch, relay, submit=self.submit, verify=self.verify)
         relay.legs = self.legs
+        self.owner = OwnerEnd(self.table.node, epoch, relay, self, wall=clock)
 
     def submit(self, peer, envelope):
         return self.service.submit(peer, envelope)
+
+    def connected(self, peer):
+        return self.service.connected(peer)
+
+    def rtt(self, peer):
+        return self.service.rtt(peer)
+
+    def buffered(self, peer):
+        return self.service.buffered(peer)
+
+    def follow_bindings(self, bindings):
+        self.owner.follow_bindings(bindings)
 
     def verify(self, route_id, generation, descriptor, grant):
         if self.keys is None:
@@ -440,6 +455,8 @@ class NodeRoutes(TransitRoutes):
             return super().receive(peer, envelope)
         if envelope.route_id in self.legs.legs:
             return self.legs.receive(peer, envelope)
+        if envelope.route_id in self.owner.owned:
+            return self.owner.receive(peer, envelope)
         if envelope.route_id:
             reply = self.legs.table.dispatch(envelope).reply
             if reply is not None:
@@ -448,19 +465,28 @@ class NodeRoutes(TransitRoutes):
     def channel_lost(self, peer):
         super().channel_lost(peer)
         self.legs.channel_lost(peer)
+        self.owner.channel_lost(peer)
 
     async def maintain(self, stop):
-        """`DELIVERED` reports and grant checks until `stop` is set."""
-        checked = 0.0
-        while not stop.is_set():
-            self.legs.report()
-            now = time.monotonic()
-            if now - checked >= GRANT_CHECK_SECONDS:
-                checked = now
-                self.legs.check_grants()
-            try:
-                async with asyncio.timeout(REPORT_INTERVAL_SECONDS):
-                    await stop.wait()
-            except TimeoutError:
-                pass
+        """`DELIVERED` reports, grant checks, route `PING`s and the owner end's `OPEN`s until
+        `stop` is set."""
+        opener = asyncio.create_task(self.owner.run(stop))
+        checked = probed = 0.0
+        try:
+            while not stop.is_set():
+                self.legs.report()
+                now = time.monotonic()
+                if now - checked >= GRANT_CHECK_SECONDS:
+                    checked = now
+                    self.legs.check_grants()
+                if now - probed >= PROBE_SECONDS:
+                    probed = now
+                    self.owner.probe()
+                try:
+                    async with asyncio.timeout(REPORT_INTERVAL_SECONDS):
+                        await stop.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            await opener
 

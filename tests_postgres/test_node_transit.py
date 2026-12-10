@@ -142,7 +142,7 @@ class Transit(Agent):
         self.reader.start()
 
 
-def play(scenario, line_host, bank_host, sim, bank_port=56300):
+def play(scenario, line_host, bank_host, sim, bank_port=56300, line_port=56300):
     """Play the scenario's line and bank devices against the device listeners, timed from
     the card leg's attach at `sim`; what each device received that the scenario did not expect."""
     open_at = scenario['timers'][0][0]
@@ -152,7 +152,7 @@ def play(scenario, line_host, bank_host, sim, bank_port=56300):
 
     def device(connection):
         name = connection['name']
-        host, port = (line_host, 56300) if name.startswith('line') else (bank_host, bank_port)
+        host, port = (line_host, line_port) if name.startswith('line') else (bank_host, bank_port)
         stream = socket.create_connection((host, port))
         stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         received, ended = bytearray(), []

@@ -25,7 +25,7 @@ import time
 from uuid import UUID
 
 from goipcore import node_grant, node_wireguard
-from goipcore.node_link import TransitTable
+from goipcore.node_link import NodeLinkError, RouteDescriptor, TransitTable
 
 from .node_link_channel import ChannelService, Peer, Settings
 
@@ -39,6 +39,10 @@ MAX_REPLY = 1 << 20
 RETRY_SECONDS = 5.0
 AUTHORITY_INTERVAL_SECONDS = 30.0
 CHANNEL_REPORTS = 256
+# A binding lists at most this many transit candidates (NL-10).
+TRANSIT_CANDIDATES = 8
+# The highest RTT limit of a route in milliseconds (NL-23).
+RTT_CEILING_MS = 2000
 
 
 def log(event, **fields):
@@ -220,6 +224,110 @@ class AuthorityClient:
             raise Invalid(f'own WireGuard keys: {error}') from None
         return PeerList([listed_peer(item) for item in items], own)
 
+    async def bindings(self):
+        """This node's cross-site bindings as the gateway node."""
+        items = field(await self.call('GET', self.node_path('bindings')), 'bindings')
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise Invalid('bindings')
+        return [listed_binding(item, self.node) for item in items]
+
+    async def open(self, route_id, epoch):
+        """The next generation of `route_id` and its grant."""
+        return granted(await self.call('POST', f'/bindings/{route_id}/open', {'epoch': epoch}), route_id)
+
+    async def renew(self, route_id, generation, epoch):
+        """A renewed grant of `route_id` at its current `generation` (NL-22)."""
+        reply = await self.call('POST', f'/bindings/{route_id}/grant', {'epoch': epoch, 'generation': generation})
+        return granted(reply, route_id, generation)
+
+
+@dataclass(frozen=True)
+class Binding:
+    """A cross-site binding of this node as gateway node, as the authority lists it.
+    `descriptor.transit_node` is the transit node of the last generation; each `OPEN` gets
+    its own (NL-10)."""
+    route_id: int
+    name: str
+    descriptor: RouteDescriptor
+    candidates: tuple = ()
+    ghsfvt_long: bool = False
+    require_bank_atr: bool = False
+    rtt_limit_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class Opened:
+    """A generation of a binding and its grant, from `open` or `renew`."""
+    route_id: int
+    generation: int
+    not_after: int
+    transit_node: UUID | None
+    grant: bytes
+
+
+def optional_uuid(value, key):
+    item = field(value, key)
+    if item is None:
+        return None
+    try:
+        return UUID(item)
+    except (TypeError, ValueError, AttributeError):
+        raise Invalid(key) from None
+
+
+def flag(value, key):
+    item = field(value, key)
+    if type(item) is not bool:
+        raise Invalid(key)
+    return item
+
+
+def listed_binding(item, node):
+    """One binding of the authority's list, checked as the site agent checks it."""
+    try:
+        transit = optional_uuid(item, 'transit_node')
+        descriptor = RouteDescriptor(node, UUID(field(item, 'gateway_line')), integer(item, 'gateway_wire_id', 0, 2 ** 32 - 1),
+                                     UUID(field(item, 'sim_node')), UUID(field(item, 'sim_source')),
+                                     integer(item, 'sim_wire_id', 0, 2 ** 32 - 1), integer(item, 'source_kind', 0, 255),
+                                     transit)
+    except (TypeError, ValueError, AttributeError, NodeLinkError) as error:
+        raise Invalid(f'binding descriptor: {error}') from None
+    listed = field(item, 'transit_candidates')
+    if not isinstance(listed, list):
+        raise Invalid('transit_candidates')
+    try:
+        candidates = tuple(UUID(node) for node in listed)
+    except (TypeError, ValueError, AttributeError):
+        raise Invalid('transit_candidates') from None
+    # The current transit node is a candidate; no candidate repeats or is an end.
+    ends = (descriptor.gateway_node, descriptor.sim_node, UUID(int=0))
+    if (len(candidates) > TRANSIT_CANDIDATES or len(set(candidates)) != len(candidates)
+            or any(node in ends for node in candidates)
+            or (transit not in candidates if transit is not None else bool(candidates))):
+        raise Invalid('transit_candidates')
+    name = field(item, 'name')
+    if not isinstance(name, str):
+        raise Invalid('name')
+    limit = field(item, 'rtt_limit_ms')
+    if limit is not None:
+        limit = integer(item, 'rtt_limit_ms', 1, RTT_CEILING_MS)
+    return Binding(integer(item, 'route_id', 1, 2 ** 64 - 1), name, descriptor, candidates,
+                   flag(item, 'ghsfvt_long'), flag(item, 'require_bank_atr'), limit)
+
+
+def granted(reply, route_id, generation=None):
+    """A grant reply for `route_id`, and for `generation` when it is known."""
+    try:
+        grant = bytes.fromhex(field(reply, 'grant'))
+    except (TypeError, ValueError):
+        raise Invalid('grant') from None
+    opened = Opened(integer(reply, 'route_id', 0, 2 ** 64 - 1), integer(reply, 'generation', 0, 2 ** 32 - 1),
+                    integer(reply, 'not_after', -2 ** 63, 2 ** 63 - 1), optional_uuid(reply, 'transit_node'), grant)
+    if (opened.route_id != route_id or opened.generation == 0 or len(grant) != node_grant.SIZE
+            or (generation is not None and opened.generation != generation)):
+        raise Invalid('grant')
+    return opened
+
 
 class TransitRoutes:
     """The node's routes: the forwarding entries of a transit node, nothing else."""
@@ -230,6 +338,7 @@ class TransitRoutes:
         # The authority's published grant keys; None until the first refresh.
         self.keys = None
         self.service = None
+        self.client = None
 
     def check(self, route_id, generation, descriptor, grant):
         if self.keys is None:
@@ -294,6 +403,8 @@ async def refresh(client, service, routes, epoch, listen, interval, stop, wiregu
                 log('grant_keys', keys=','.join(key.key_id.hex() for key in keys))
                 routes.keys = keys
             follow_peers(service, [item.peer for item in peers.peers])
+            if hasattr(routes, 'follow_bindings'):
+                routes.follow_bindings(await client.bindings())
             if wireguard is not None:
                 wireguard.take([(item.peer.node, item.peer.address, item.wireguard) for item in peers.peers],
                                peers.own)
@@ -337,6 +448,7 @@ async def run(node, epoch, address, listen, authority, routes, stop, *, interval
     service = ChannelService(Settings(node, address, listen, **timers), routes, log=log)
     routes.service = service
     client = AuthorityClient(authority[0], authority[1], address, node)
+    routes.client = client
     wireguard = None if wireguard_peers is None else peers_writer(wireguard_peers, address, authority[0])
     await service.start()
     log('ready', node=node, epoch=epoch)

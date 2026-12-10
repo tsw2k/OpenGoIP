@@ -20,10 +20,10 @@ from time import monotonic
 
 from goipcore import node_link, sim_transport as wire
 
-from .native_sim_relay import BUFFER_LIMIT, TCP_MODES, Session
+from .native_sim_relay import BUFFER_LIMIT, PEER_MODE, TCP_MODES, Session
 
 
-MODE = 'node_link'
+MODE = PEER_MODE
 
 
 class LinkWriter:
