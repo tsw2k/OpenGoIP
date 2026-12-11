@@ -93,6 +93,9 @@ class Fabric:
             def buffered(self, peer):
                 return 0
 
+            def peername(self, peer):
+                return ('10.77.0.' + str(peer.int % 250 + 1), 7400)
+
         return Links()
 
     def pump(self):
@@ -485,6 +488,9 @@ class Links:
     def buffered(self, peer):
         return 0
 
+    def peername(self, peer):
+        return ('10.77.0.9', 7400)
+
     def take(self, kind=None):
         sent, self.sent = self.sent, []
         return [item for item in sent if kind is None or item[1].type == kind]
@@ -543,6 +549,15 @@ class OwnerCase(unittest.IsolatedAsyncioTestCase):
 
     def events(self, name):
         return [fields for event, fields in self.logged if event == name]
+
+    def records(self, kind=None):
+        """The leg records queued so far: (kind, route, generation, fields)."""
+        return [(item[1], item[3], item[4], item[6]) for item in self.owner.records.pending
+                if kind is None or item[1] == kind]
+
+    def closes(self):
+        return [(route, generation, fields['by'], fields['reason'], fields['bank_lost'])
+                for _, route, generation, fields in self.records('closed')]
 
     async def opened(self, item=None, *, delivery=DeliveryMode.REPORTED):
         """Open a leg for `item` and accept it as the card device end does."""
@@ -899,16 +914,27 @@ class LegTests(OwnerCase):
         self.assertEqual(read_reason(envelope)[0], CloseReason.NORMAL)
         self.assertEqual(self.relay.routes, {})
 
-    async def test_nothing_of_the_leg_goes_to_this_nodes_database(self):
+    async def test_the_leg_writes_no_route_row_and_its_events_name_the_channel_peer(self):
         leg, card = await self.opened()
+        # No route row, card diagnostics, reset or card start: the bank has no device here.
         self.assertTrue(self.relay.mark_card_started(leg.route))
         self.assertTrue(self.relay.try_save_reset(leg.route, None))
         leg.route.trace.dirty = True
+        self.relay.connect = mock.Mock(side_effect=AssertionError)
         await self.relay.flush_card_diagnostics([leg.route])
-        with mock.patch.object(relay.device_connections, 'write', side_effect=AssertionError):
-            relay.NativeRelay.write_relay_event(None, leg.session, None, 0, 0, 'x', None, 'observed')
-            relay.NativeRelay.event(self.relay, leg.session, None, bank_frame(1), 'observed', 'x')
-            relay.NativeRelay.control_event(self.relay, leg.session, 90, 'x')
+        # The peer session's relay events: transport node_link, no device, the peer's tunnel address.
+        self.assertEqual(leg.session.writer.get_extra_info('peername'), ('10.77.0.9', 7400))
+        self.relay.connect = mock.MagicMock()
+        with mock.patch.object(relay.device_connections, 'write') as write:
+            relay.NativeRelay.write_relay_event(None, leg.session, ('10.77.0.9', 7400), 0, 3, 'x', None, 'observed')
+            relay.NativeRelay.event(self.relay, leg.session, ('10.77.0.9', 7400), bank_frame(1), 'observed', 'y')
+            relay.NativeRelay.control_event(self.relay, leg.session, 90, 'z')
+        for call, (command, size, reason) in zip(write.call_args_list, ((0, 3, 'x'), (1, 0, 'y'), (90, None, 'z'))):
+            self.assertEqual(call.args[1:7], ('sim', 'node_link', 'observed', ('10.77.0.9', 7400), None, 0))
+            self.assertEqual((call.kwargs['reason'], call.kwargs['wire_id'], call.kwargs['role'],
+                              call.kwargs['command'], call.kwargs.get('payload_bytes')),
+                             (reason, BANK_WIRE, wire.BANK, command, size))
+        self.assertEqual(write.call_count, 3)
 
     async def test_local_planning_leaves_a_line_with_a_binding_alone(self):
         self.owner.follow_bindings([binding()])
@@ -918,6 +944,128 @@ class LegTests(OwnerCase):
         with mock.patch.object(self.relay, 'candidates', return_value=[pair]), \
                 mock.patch.object(self.relay, 'valid_pair', side_effect=AssertionError):
             self.assertFalse(await self.relay.attach(self.line, 1))
+
+
+class LegRecordTests(OwnerCase):
+    async def test_a_leg_is_recorded_from_its_open_to_its_end(self):
+        self.client.transit = TRANSIT
+        leg, card = await self.opened(binding(candidates=(TRANSIT,)))
+        (kind, route, generation, opened), (live, *_, fields) = self.records()
+        self.assertEqual((kind, route, generation, live), ('opened', 9, 1, 'live'))
+        self.assertEqual({name: opened[name] for name in ('binding', 'peer', 'device_id', 'endpoint', 'delivery')},
+                         {'binding': 'gw-line', 'peer': TRANSIT, 'device_id': 'gw', 'endpoint': 1, 'delivery': None})
+        self.assertEqual(opened['descriptor'], descriptor(LINE_WIRE, BANK_WIRE, TRANSIT))
+        self.assertEqual(fields, {'delivery': 'reported'})
+        self.assertEqual(self.owner.records.pending[0][2], 'owner')
+        await self.relay.close_route(self.line)
+        await self.settle()
+        (_, route, generation, closed), = self.records('closed')
+        self.assertEqual(closed, {'by': 'local', 'reason': 'normal', 'bank_lost': False, 'exchange_open': False,
+                                  'observed': '', 'path': None})
+
+    async def test_each_close_of_a_live_leg_is_recorded_once_with_its_cause(self):
+        cases = ((CloseReason.NORMAL, 'remote', 'normal', False), (CloseReason.CARD_LOST, 'remote', 'card_lost', True),
+                 (ErrorCode.UNKNOWN_ROUTE, 'remote', 'error_unknown_route', True))
+        for reason, by, name, lost in cases:
+            with self.subTest(reason=reason):
+                self.owner.attempts.clear()
+                self.owner.table = RouteTable(7)
+                self.owner.records.pending.clear()
+                leg, card = await self.opened()
+                envelope = card.close(reason) if isinstance(reason, CloseReason) else replace(
+                    card.reject(reason).reply, direction=Direction.LINE)
+                card.closed = None
+                self.owner.receive(SIM, envelope)
+                await self.settle()
+                self.assertEqual(self.closes(), [(9, leg.generation, by, name, lost)])
+                self.line.notify_unbound = False
+
+    async def test_a_broken_rule_of_the_card_device_end_is_closed_here(self):
+        leg, card = await self.opened()
+        frame = card.send(bank_frame(10).encode())[0]
+        self.owner.receive(SIM, replace(frame, seq=frame.seq + 1))
+        await self.settle()
+        self.assertEqual(self.closes(), [(9, 1, 'local', 'error_sequence_gap', True)])
+
+    async def test_a_leg_that_never_carried_frames_is_recorded_with_why(self):
+        # Refused by the card device end.
+        self.owner.follow_bindings([binding()])
+        await self.owner.pass_bindings()
+        (peer, envelope), = self.links.take(Type.OPEN)
+        refusal = RouteTable(8).refusal(envelope, ErrorCode.GRANT_INVALID)
+        self.owner.receive(SIM, refusal)
+        # Not answered in time.
+        self.owner.attempts[9].pending, self.owner.attempts[9].next = False, 0
+        await self.owner.pass_bindings()
+        self.links.take()
+        self.monotonic += node_owner.OPEN_ANSWER_SECONDS
+        self.owner.probe()
+        # Not sent: the channel took no envelope.
+        self.owner.attempts[9].pending, self.owner.attempts[9].next = False, 0
+        with mock.patch.object(self.links, 'submit', return_value=False):
+            await self.owner.pass_bindings()
+        # Lost with its channel before an answer.
+        self.owner.attempts[9].pending, self.owner.attempts[9].next = False, 0
+        await self.owner.pass_bindings()
+        self.owner.channel_lost(SIM)
+        self.assertEqual(self.closes(), [(9, 1, 'remote', 'error_grant_invalid', None),
+                                         (9, 2, 'local', 'unanswered', None), (9, 3, 'local', 'unsent', None),
+                                         (9, 4, 'channel', 'channel_lost', None)])
+        self.assertEqual([item[2] for item in self.records('opened')], [1, 2, 3, 4])
+        self.assertEqual(self.records('live'), [])
+
+    async def test_an_open_ack_that_finds_no_line_or_breaks_the_rules_is_recorded(self):
+        self.owner.follow_bindings([binding()])
+        await self.owner.pass_bindings()
+        (peer, envelope), = self.links.take(Type.OPEN)
+        card, replies = RouteTable(8).accept(envelope, DeliveryMode.REPORTED)
+        self.line.writer.closing = True
+        self.owner.receive(SIM, replies[-1])
+        self.line = self.register_line('line-2')
+        self.owner.attempts[9].pending, self.owner.attempts[9].next = False, 0
+        await self.owner.pass_bindings()
+        (peer, envelope), = self.links.take(Type.OPEN)
+        card, replies = RouteTable(8).accept(envelope, DeliveryMode.REPORTED)
+        self.owner.receive(SIM, replace(replies[-1], payload=bytes([9])))
+        self.assertEqual(self.closes(), [(9, 1, 'local', 'line_left', None), (9, 2, 'local', 'open_ack_invalid', None)])
+
+    async def test_a_lost_channel_and_a_silent_bank_end_live_legs_as_lost_banks(self):
+        leg, card = await self.opened()
+        # A reset waits for its ATR: the outcome of the exchange is unknown.
+        leg.route.bank_reset_since = self.monotonic
+        self.owner.channel_lost(SIM)
+        await self.settle()
+        self.owner.attempts.clear()
+        self.owner.table = RouteTable(7)
+        leg, card = await self.opened()
+        route = leg.route
+        command = line_frame(0, b'\xa0\xa4\x00\x00\x02').relay(BANK_WIRE)
+        route.bank.send(command)
+        route.bank_card_end = len(command)
+        route.bank_wait_since = self.monotonic
+        self.monotonic += relay.BANK_RESPONSE_SILENCE_SECONDS
+        await self.relay.expire_routes([])
+        await self.settle()
+        closes = self.records('closed')
+        self.assertEqual(self.closes(), [(9, 1, 'channel', 'channel_lost', True),
+                                         (9, 2, 'local', 'bank_slot_response_timeout', True)])
+        self.assertEqual([(fields['exchange_open'], fields['observed']) for *_, fields in closes],
+                         [(True, ''), (True, 'bank_card_tcp_unacked')])
+
+    async def test_a_degraded_path_is_recorded_with_its_estimate(self):
+        leg, card = await self.opened(binding(limit=300))
+        self.links.take()
+        for _ in range(3):
+            self.owner.probe()
+            (peer, ping), = self.links.take()
+            self.monotonic += 0.2
+            self.owner.receive(SIM, card.receive(ping).reply)
+            self.monotonic += 0.8
+        await self.settle()
+        (*_, fields), = self.records('closed')
+        self.assertEqual((fields['by'], fields['reason'], fields['bank_lost']), ('local', 'path_degraded', True))
+        self.assertEqual(fields['path'], {'rtt_us': 200000, 'rttvar_us': 56250, 'samples': 3, 'lost': 0,
+                                          'limit_us': 300000})
 
 
 class GrantTests(OwnerCase):

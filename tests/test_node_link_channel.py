@@ -410,6 +410,13 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     ChannelService(settings, Routes())
 
+    def test_a_peers_name_in_relay_events_is_its_tunnel_address_and_listen_port(self):
+        node = ChannelService(Settings(HIGH, self.address(1), None, [Peer(LOW, self.address(2), 7400),
+                                                                     Peer(OTHER, self.address(3))]), Routes())
+        self.assertEqual(node.peername(LOW), (self.address(2), 7400))
+        self.assertEqual(node.peername(OTHER), (self.address(3), 0))
+        self.assertEqual(node.peername(UUID(int=9)), ('0.0.0.0', 0))
+
     async def test_a_channel_holding_too_many_unsent_bytes_refuses_more(self):
         public, _ = await self.service(HIGH, 1, 7400, [Peer(LOW, self.address(2))])
         raw = await Raw.connect(self.address(2), (self.address(1), 7400))

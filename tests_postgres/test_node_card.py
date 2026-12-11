@@ -103,6 +103,10 @@ class PythonCardEndTests(AuthorityCase):
             return db.execute('SELECT result, native_command FROM device_connections WHERE device_id = ? AND reason = ?',
                               (self.device, reason)).fetchall()
 
+    def legs(self):
+        with Connection(self.settings) as db:
+            return db.execute("SELECT * FROM node_link_legs WHERE role = 'card' ORDER BY generation").fetchall()
+
     def wait_for_event(self, reason, seconds=10.0):
         deadline = time.monotonic() + seconds
         while not (rows := self.events(reason)):
@@ -182,6 +186,20 @@ class PythonCardEndTests(AuthorityCase):
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)
         self.assertIn('stopped', listener.lines)
+
+        # The node recorded each leg, with who ended it and why (NL-39).
+        legs = self.legs()
+        self.assertEqual([(row['closed_by'], row['close_reason']) for row in legs[:5]],
+                         [('remote', 'normal'), ('local', 'card_lost'), ('local', 'normal'),
+                          ('local', 'grant_revoked'), ('channel', 'channel_lost')])
+        self.assertEqual(len(legs), 6)
+        self.assertEqual([row['generation'] for row in legs], generations(listener))
+        for row in legs:
+            self.assertEqual((row['route_id'], row['peer_node'], row['gateway_node'], row['sim_node'], row['device_id'],
+                              row['endpoint'], row['binding'], row['bank_lost'], row['delivery']),
+                             (self.route, GATEWAY, GATEWAY, self.node, self.device, 1, None, None, 'reported'))
+            self.assertIsNotNone(row['live_at'])
+        self.assertEqual(legs[0]['exchange_open'], False)
 
 
 if __name__ == '__main__':

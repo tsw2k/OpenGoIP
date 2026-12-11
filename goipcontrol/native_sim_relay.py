@@ -53,8 +53,9 @@ ACTIVE_ASSIGNMENT = (
     "OR (r.bank_session IS NOT NULL AND a.phase IN ('dispatching','unknown')))"
 )
 BUFFER_LIMIT = 32 * wire.MAX_FRAME
-# The mode of a route's bank side that is a Node Link leg (`node_link_session`): it has no
-# device on this node, so nothing is recorded for it here.
+# The mode of a route's bank side that is a Node Link leg (`node_link_session`). It has no
+# device on this node: its relay events name no device and the channel peer's tunnel address,
+# and no route row, card diagnostics or reset is written for it here.
 PEER_MODE = 'node_link'
 KEEPALIVE_QUEUE_LIMIT = 512
 ROUTE_DISCOVERY = (*wire.REGISTER, 10, *wire.BANK_TEXT_LENGTHS)
@@ -1531,8 +1532,6 @@ class NativeRelay:
             ).fetchone() is not None
 
     def event(self, session, peer, frame, result, reason):
-        if session.mode == PEER_MODE:
-            return
         with self.connect(self.settings) as db, db.write_transaction():
             self.write_event(db, session, peer, frame, result, reason)
 
@@ -1544,15 +1543,11 @@ class NativeRelay:
 
     @staticmethod
     def write_relay_event(db, session, peer, command, size, reason, at, result):
-        if session.mode == PEER_MODE:
-            return
         device_connections.write(db, 'sim', session.mode, result, peer, session.device_id, session.ordinal,
                                  reason=reason, wire_id=session.wire_id, role=session.role, command=command,
                                  payload_bytes=size, at=at)
 
     def control_event(self, session, command, reason):
-        if session.mode == PEER_MODE:
-            return
         peer = session.writer.get_extra_info('peername')[:2]
         with self.connect(self.settings) as db, db.write_transaction():
             device_connections.write(db, 'sim', session.mode, 'observed', peer, session.device_id, session.ordinal,

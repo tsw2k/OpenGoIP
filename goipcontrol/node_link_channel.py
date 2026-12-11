@@ -387,6 +387,14 @@ class ChannelService:
         ident = self.active.get(peer)
         return 0 if ident is None else self.open[ident].buffered()
 
+    def peername(self, peer):
+        """The peer's tunnel address and listen port (0 without one), as relay events record
+        a channel peer; the unspecified address for a node that is no peer."""
+        found = next((item for item in self.peers if item.node == peer), None)
+        if found is None:
+            return ('0.0.0.0', 0)
+        return (str(found.address), found.port or 0)
+
     def channel_report(self):
         """The last `PING` round trip of each active channel, in microseconds (NL-27)."""
         return [(state.peer, min(round(state.rtt * 1e6), REPORTED_RTT_MAX_US))

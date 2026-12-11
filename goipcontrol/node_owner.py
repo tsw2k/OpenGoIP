@@ -20,6 +20,8 @@ it, and the bank's frames arrive over the leg:
 - Each live leg sends a route `PING` every second. A path whose RTT and variation reach the
   binding's limit closes with `CLOSE(path_degraded)`, and the next `OPEN` waits (NL-23).
 - A lost channel ends its legs as lost bank slots (NL-28).
+- Each leg has a record from its `OPEN` to its end (`node_legs`, NL-39), and the relay's
+  events of its peer session name the channel peer's tunnel address.
 
 The same rules run in the site agent (`agent/src/local.rs` and `agent/src/relay.rs`).
 """
@@ -34,6 +36,7 @@ from goipcore import sim_transport as wire
 from goipcore.node_link import CloseReason, NodeLinkError, RouteTable, Type
 
 from . import native_sim_relay as relay_module
+from .node_legs import LegRecords
 from .node_link_session import LinkWriter, RelayPeerSession
 from .node_transit import AuthorityError, Refused, log
 
@@ -162,12 +165,13 @@ class Attempt:
 
 
 class Channel:
-    """The channel surface of `node_link_session.LinkWriter` for one peer node."""
+    """The channel surface of `node_link_session.LinkWriter` for one peer node. `peername`
+    is the peer's tunnel address and listen port, as the relay's events record them."""
 
     def __init__(self, links, peer):
         self.links = links
         self.peer = peer
-        self.peername = (str(peer), 0)
+        self.peername = links.peername(peer)
 
     @property
     def closing(self):
@@ -197,6 +201,8 @@ class OwnedLeg:
     opened_at: float
     restart_after_peer: bool = False
     authorized: bool = True
+    # Who ended the leg and why, as first known: (closed_by, reason) of its record.
+    ended: tuple | None = None
     session: RelayPeerSession | None = None
     route: object = None
     queue: asyncio.Queue | None = field(default=None, repr=False)
@@ -216,15 +222,17 @@ class OwnerEnd:
 
     `relay` is the listener's `NativeRelay`. `links` hands envelopes to the channels:
     `submit(node, envelope)`, `connected(node)`, `rtt(node)` in seconds or None,
-    `buffered(node)`, and `client`, the authority client, None until the node runs.
+    `buffered(node)`, `peername(node)`, and `client`, the authority client, None until the
+    node runs. `records` keeps the legs' records (`node_legs.LegRecords`).
     """
 
-    def __init__(self, node, epoch, relay, links, *, wall=time.time):
+    def __init__(self, node, epoch, relay, links, *, wall=time.time, records=None):
         self.node = node
         self.epoch = epoch
         self.relay = relay
         self.links = links
         self.wall = wall
+        self.records = records if records is not None else LegRecords(None, epoch)
         self.table = RouteTable(epoch)
         self.attempts = {}
         self.owned = {}
@@ -376,7 +384,10 @@ class OwnerEnd:
                        restart_after_peer, authorized)
         # Known before the OPEN goes, so that an answer finds it however soon it comes.
         self.owned[binding.route_id] = leg
+        self.records.opened('owner', binding.route_id, opened.generation, descriptor, peer, binding=binding.name,
+                            device_id=line.device_id, endpoint=line.ordinal)
         if not all(self.links.submit(peer, envelope) for envelope in envelopes):
+            self.ending(leg, 'local', 'unsent')
             self.drop(leg)
             return False
         return True
@@ -417,6 +428,7 @@ class OwnerEnd:
             try:
                 leg.endpoint.opened(envelope)
             except NodeLinkError:
+                self.ending(leg, 'local', 'open_ack_invalid')
                 self.close_end(leg, CloseReason.NORMAL)
                 self.drop(leg)
                 return
@@ -434,6 +446,8 @@ class OwnerEnd:
             if leg.route is not None and leg.path.answered(outcome.value, now):
                 self.assess(leg, 'rtt', now)
         elif outcome.action == 'close':
+            # A close with a reply is this end's answer to a broken rule of the other end.
+            self.ending(leg, 'remote' if outcome.reply is None else 'local', outcome.reason)
             if leg.route is None:
                 # The card device end refused the leg before it carried anything.
                 self.drop(leg)
@@ -446,11 +460,13 @@ class OwnerEnd:
         if not (line is not None and not line.writer.is_closing()
                 and self.relay.sessions.get((wire.MODULE, line.wire_id)) is line
                 and line.connection_id not in self.relay.routes):
+            self.ending(leg, 'local', 'line_left')
             self.close_end(leg, CloseReason.NORMAL)
             self.drop(leg)
             return
         channel = Channel(self.links, leg.peer)
-        session = RelayPeerSession.for_route(leg.endpoint, channel, leg.descriptor, device_id='', ordinal=0)
+        # The bank has no device on this node.
+        session = RelayPeerSession.for_route(leg.endpoint, channel, leg.descriptor, device_id=None, ordinal=0)
         session.writer = LegWriter(channel, leg.endpoint)
         # The card device end reports startup ATRs itself (NL-35).
         session.bank_reset_dispatched = True
@@ -465,7 +481,9 @@ class OwnerEnd:
         line.notify_unbound = False
         leg.queue = asyncio.Queue()
         leg.task = asyncio.get_running_loop().create_task(self.carry(leg))
-        log('leg_live', route=leg.route_id, generation=leg.generation, delivery=leg.endpoint.delivery.name.lower())
+        delivery = leg.endpoint.delivery.name.lower()
+        self.records.live('owner', leg.route_id, leg.generation, delivery)
+        log('leg_live', route=leg.route_id, generation=leg.generation, delivery=delivery)
 
     async def carry(self, leg):
         """Give the leg's frames to the relay in order, then its close."""
@@ -499,7 +517,24 @@ class OwnerEnd:
         if leg.endpoint.closed is None:
             self.links.submit(leg.peer, leg.endpoint.close(reason))
 
+    @staticmethod
+    def ending(leg, by, reason):
+        """Note who ended the leg and why, unless that is already known."""
+        if leg.ended is None:
+            leg.ended = (by, reason)
+
+    def record_end(self, leg, **fields):
+        """The leg's close record: `drop` writes it for a leg that never joined a route,
+        `route_closed` for the leg of a route, which the relay closes once."""
+        by, reason = leg.ended or ('local', 'normal')
+        path = leg.path.estimate() if leg.path.samples else None
+        self.records.closed('owner', leg.route_id, leg.generation, by, reason, path=path, **fields)
+
     def drop(self, leg):
+        if leg.route is None:
+            # A leg that never joined a route ends here; a route's leg when the route's close
+            # is recorded (`route_closed`).
+            self.record_end(leg)
         if self.owned.get(leg.route_id) is leg:
             del self.owned[leg.route_id]
         if self.table.routes.get(leg.route_id) is leg.endpoint:
@@ -511,6 +546,7 @@ class OwnerEnd:
         """The channel to `peer` is gone, so every leg to it ends (NL-28). Nothing is replayed."""
         for leg in [leg for leg in self.owned.values() if leg.peer == peer]:
             accepted = leg.endpoint.peer_epoch is not None and leg.route is not None
+            self.ending(leg, 'channel', 'channel_lost')
             if leg.endpoint.closed is None:
                 # The CLOSE has no channel to travel on.
                 leg.endpoint.close(CloseReason.CARD_LOST)
@@ -529,6 +565,7 @@ class OwnerEnd:
             if leg.route is None:
                 if leg.endpoint.peer_epoch is None and now - leg.opened_at >= OPEN_ANSWER_SECONDS:
                     log('leg_unanswered', route=leg.route_id, generation=leg.generation)
+                    self.ending(leg, 'local', 'unanswered')
                     self.close_end(leg, CloseReason.NORMAL)
                     self.drop(leg)
                 continue
@@ -553,6 +590,7 @@ class OwnerEnd:
         if not path.degraded():
             return False
         log('path_degraded', route=leg.route_id, generation=leg.generation, cause=cause, **path.estimate())
+        self.ending(leg, 'local', CloseReason.PATH_DEGRADED)
         self.close_end(leg, CloseReason.PATH_DEGRADED)
         self.held[leg.route_id] = now + PATH_HOLD_SECONDS
         self.end_owned(leg, True)
@@ -573,18 +611,24 @@ class OwnerEnd:
         self.relay.observe_pending_delivery(session)
         log('leg_closed', route=leg.route_id, generation=leg.generation, reason=session.response_timeout,
             observed=','.join(observations(session)))
+        self.ending(leg, 'local', session.response_timeout)
         leg.queue.put_nowait(('close', (True, False)))
         self.close_end(leg, CloseReason.CARD_LOST)
 
-    @staticmethod
-    def route_closed(route, notify_bank_loss):
-        """`close_db_route` of a route over a leg: there is no route row on this node."""
+    def route_closed(self, route, notify_bank_loss):
+        """`close_db_route` of a route over a leg: there is no route row on this node; the
+        leg's record ends, with what the bank had acknowledged and whether a card exchange
+        was still open."""
         log('route_closed', binding=route.binding_id, route=route.remote.route_id, generation=route.generation,
             bank_lost=notify_bank_loss, idle=route.bank.idle_binding is not None)
+        exchange_open = route.bank_reset_since is not None or route.bank_wait_since is not None
+        self.record_end(route.remote, bank_lost=bool(notify_bank_loss), exchange_open=exchange_open,
+                        observed=observations(route.bank))
         return notify_bank_loss
 
     def route_ended(self, route):
         """The relay closed the route: the leg ends normally unless it already ended."""
         leg = route.remote
+        self.ending(leg, 'local', 'normal')
         self.close_end(leg, CloseReason.NORMAL)
         self.drop(leg)

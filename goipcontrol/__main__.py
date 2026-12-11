@@ -55,7 +55,7 @@ def main():
     commands.add_parser('run-simulation', help='Recover expired attempts and execute one synthetic job')
     commands.add_parser('subscription-tick', help='Plan due balance and activity jobs without transmitting')
     commands.add_parser('integration-tick', help='Send one due notification to a configured destination')
-    commands.add_parser('prune-device-connections', help='Remove device connection events older than seven days')
+    commands.add_parser('prune-device-connections', help='Remove device connection events older than seven days and Node Link leg records that ended more than 30 days ago')
     commands.add_parser('sync-pptp-accounts', help='Update native PPTP accounts from device inventory')
     server = commands.add_parser('serve', help='Run the ASGI portal with redacted access logs')
     server.add_argument('--host', default='127.0.0.1')
@@ -171,8 +171,10 @@ def main():
             print(json.dumps(action(settings, args.directory)))
         elif args.command == 'prune-device-connections':
             from .device_connections import prune
+            from .node_legs import prune as prune_legs
 
             prune(settings)
+            prune_legs(settings)
         elif args.command == 'sync-pptp-accounts':
             from portal.resources import APIError
             from .pptp_api import synchronize

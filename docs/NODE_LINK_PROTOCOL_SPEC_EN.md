@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.14 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.15 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -23,6 +23,8 @@ Changes from 0.11: the WireGuard peers are handed from the process that speaks N
 Changes from 0.12: a Python node can be the card device end of a route that another node owns. A server's Remote SIM listener runs the node, and its bank slots serve card legs under the rules of NL-34 to NL-37, which the site agent already follows. One node runs one Node Link process: the same node forwards the routes it is transit node for, so an `OPEN` that is not for it as transit node goes to its card device end (NL-10, NL-37, NL-T21).
 
 Changes from 0.13: a Python node can be the owner end of a route whose card is at another node. A GoIP line registered with the server's Remote SIM listener is the gateway line of a binding of that node; the node opens the card leg with the authority's grant, joins it to the line in one relay route with a peer session as bank side, renews the grant, measures the path by route `PING` and closes the leg as NL-37 states for the owner end (NL-22, NL-23, NL-32, NL-34 to NL-37, NL-T22).
+
+Changes from 0.14: an end of a leg keeps a record of it. A Python node, as owner end or as card device end, records each leg from its `OPEN` to its end: who ended it and why, whether the route ended as a lost bank slot, whether a card exchange was open, what the bank had acknowledged and the path's estimate. Rows that an earlier epoch left open close at the next start with an unknown outcome. The relay's events of a peer session name no device and the channel peer's tunnel address (NL-37, NL-39, NL-T23).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -301,6 +303,7 @@ Channel loss never replays traffic: the route closes, and reuse requires a new g
 | NL-T20 | The site agent, the Python transit node and the authority's host each write a peers file that the separate applier accepts and applies; the same peers give the same file text from the reference and from the agent; the agent process contains no code that changes the interface. |
 | NL-T21 | A bank slot registered with a server's Remote SIM listener serves, through that server's Python node, the card leg of a route that a gateway site agent owns: the card exchange crosses byte for byte; the leg closes with `card_lost` when the slot disconnects and with `normal` when a new registration replaces it; a revoked grant key ends it at the Python node; when the owner's channel ends, the slot stays registered for the next `OPEN`. |
 | NL-T22 | A GoIP line registered with a server's Remote SIM listener uses, through that server's Python node as owner end, the bank slot of a SIM site agent: the card exchange crosses byte for byte; the owner closes the route without a bank loss when the line leaves, and as a lost bank slot when the slot disconnects or the channel ends; a replaced slot ends the leg normally and the next generation opens; three route `PING`s measure the path under the binding's limit; the grant is renewed at half its life with the generation kept; after a release no `OPEN` follows. Every scenario of the stack vectors that a remote leg can express gives the local relay's log when the Python owner end and the Python card device end carry it. |
+| NL-T23 | A Python node records every leg it holds, as owner end and as card device end, under the route's id and generation, with who ended it and why: the owner's records show the line leaving, a lost bank slot, a replaced slot, a lost channel and the path's estimate; the card device end's records show the owner's close, a slot that disconnects or is replaced, a revoked grant and a lost channel. A record that an earlier epoch left open closes at the next start with an unknown outcome. The relay's events of a peer session name no device and the SIM site's tunnel address. |
 
 ## 13. Owner end and device end
 
@@ -330,10 +333,19 @@ NL-37. **Leg close and records.**
 - The owner end handles `card_lost` as a lost bank slot: the line hears of the loss (`bank_binding_lost`). It handles `normal` as a route close without that notice.
 - On `card_lost` the owner end records the leg's delivery observations from the last `DELIVERED`. The observations stay known after the bank's socket is gone, so a remote leg can report them where a local relay could not.
 - When the owner end gives up on the bank's exchange (reset or response timeout), it records the timeout with the delivery observations. It closes the leg with `card_lost`, and the card device end then closes the bank slot's connection, as the local relay does. The route ends as with a lost bank slot.
-- The authority joins the owner end's leg record to the card device end's close record of the bank slot.
+- Each end keeps its record of the leg (NL-39); the authority joins the owner end's record to the card device end's on the route's id and generation.
 - A bank report that resets the route's authorization in the local listener (commands 11, 93, 76, 77) does so on the owner end when it arrives over the leg.
 
 The Rust site agent implements NL-35 to NL-37 (`agent/src/relay.rs`). On a Python node, `goipcontrol/node_card.py` implements them for the card device end, with the Remote SIM listener's bank slots: the listener takes a leg's card frames as it takes a local route's, without database work per frame. The owner end of a Python node implements them in `goipcontrol/node_owner.py`, with the relay's own route over a `RelayPeerSession`, and also renews grants (NL-22) and measures the path with route `PING` under the binding's limit (NL-23). The transit node of NL-10 has two implementations: the Rust site agent (`agent/src/relay.rs`), and the reference `goipcore.node_link.TransitTable`, which the Python node runs as `python -m goipcontrol node-transit` over the channels of `goipcontrol/node_link_channel.py` (NL-38).
+
+NL-39. **Leg records.** An end of a leg records it under the node's epoch, the route's id and generation, and its role (owner end or card device end):
+- the descriptor's ends, the transit node, the channel peer, the local device (the line's at the owner end, the bank slot's at the card device end), and the binding's name at the owner end;
+- when the leg opened (the owner sent its `OPEN`, or the card device end accepted one) and when it began to carry frames (`OPEN_ACK`), with its delivery mode;
+- when it ended, and the first cause known: who ended it (`local`, `remote`, `channel`, or `restart` for a record an earlier epoch left open) and why, as the `CLOSE` reason or `error_` with the `ERROR` code, or one of `unsent`, `unanswered`, `open_ack_invalid`, `line_left`, `superseded`, `node_restarted` and the relay's bank timeouts. A `CLOSE` or `ERROR` that an end sends in answer to a broken rule of the other end counts as `local`;
+- whether a card exchange was open when the leg ended. Its outcome is then unknown, and nothing may count it as delivered; after a restart this is not known either;
+- at the owner end, whether the route ended as a lost bank slot, the delivery observations of NL-37 and the path's last estimate (NL-23).
+
+A record is written when its leg opens, begins to carry frames and ends, never per frame. A record still open when its node starts again is closed as `restart` with the outcome unknown. The relay's events of a peer session (`RelayPeerSession`) carry the transport `node_link`, no device, and the channel peer's tunnel address and listen port. On a Python node `goipcontrol/node_legs.py` implements this rule in the table `node_link_legs` (schema 51). The site agent keeps no database and logs the same events.
 
 ## 14. Boundaries
 

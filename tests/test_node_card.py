@@ -6,6 +6,7 @@ against a site agent.
 """
 
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -279,7 +280,7 @@ class BankRuleTests(CardEndCase):
         self.assertEqual(self.forwarded(), [])
         # A reset that an earlier leg delivered counts for every later leg of the slot.
         self.send(line_frame(50).encode())
-        self.routes.legs.forget(9)
+        self.routes.legs.forget(9, 'local', 'normal')
         self.open(generation=2)
         await self.relay.handle(self.bank, atr, ('127.0.0.1', 4000))
         self.assertEqual(self.forwarded(), [atr.relay(LINE_WIRE)])
@@ -471,6 +472,76 @@ class GrantTests(CardEndCase):
         self.assertEqual(self.close_reasons(), [CloseReason.GRANT_EXPIRED])
 
 
+class LegRecordTests(CardEndCase):
+    def records(self, kind=None):
+        return [(item[1], item[2], item[3], item[4], item[6]) for item in self.routes.records.pending
+                if kind is None or item[1] == kind]
+
+    def closes(self):
+        return [(generation, fields['by'], fields['reason'], fields['exchange_open'])
+                for _, _, _, generation, fields in self.records('closed')]
+
+    def test_a_leg_is_recorded_from_its_open_to_its_end(self):
+        self.open()
+        (kind, role, route, generation, opened), live = self.records()
+        self.assertEqual((kind, role, route, generation), ('opened', 'card', 9, 1))
+        self.assertEqual(opened, {'binding': None, 'peer': GATEWAY, 'descriptor': descriptor(),
+                                  'device_id': 'bank-device', 'endpoint': 1, 'delivery': 'reported'})
+        self.assertEqual(live, ('live', 'card', 9, 1, {'delivery': 'reported'}))
+        self.routes.receive(GATEWAY, self.owner.close(CloseReason.NORMAL))
+        (*_, closed), = self.records('closed')
+        self.assertEqual(closed, {'by': 'remote', 'reason': 'normal', 'bank_lost': None, 'exchange_open': False,
+                                  'observed': '', 'path': None})
+        item = descriptor(transit=TRANSIT)
+        self.open(generation=2, item=item, peer=TRANSIT)
+        self.assertEqual(self.records('opened')[-1][4]['peer'], TRANSIT)
+
+    async def test_every_end_of_a_leg_is_recorded_with_who_ended_it_and_why(self):
+        self.open()
+        await self.relay.disconnect(self.bank, ('127.0.0.1', 4000), 'bank_slot_disconnected')
+        self.bank = bank_session('bank-2')
+        await self.relay.register(self.bank)
+        self.open(generation=2)
+        await self.relay.register(bank_session('bank-3'))
+        self.bank = self.relay.sessions[(wire.BANK, BANK_WIRE)]
+        self.open(generation=3)
+        self.routes.receive(GATEWAY, self.owner.close(CloseReason.CARD_LOST))
+        self.bank = bank_session('bank-4')
+        self.relay.sessions[(wire.BANK, BANK_WIRE)] = self.bank
+        self.open(generation=4)
+        self.routes.channel_lost(GATEWAY)
+        self.open(generation=5)
+        self.routes.keys = []
+        self.routes.legs.check_grants()
+        self.routes.keys = keys()
+        self.open(generation=6)
+        self.routes.receive(GATEWAY, self.owner.renew(grant(9, 6, ghsfvt_long=True)))
+        self.open(generation=7)
+        frame = self.owner.send(line_frame(50).encode())[0]
+        self.routes.receive(GATEWAY, replace(frame, seq=frame.seq + 1))
+        self.open(generation=8)
+        self.bank.writer.closing = True
+        self.send(line_frame(50).encode())
+        # A bank frame that the owner's channel no longer takes.
+        self.bank = bank_session('bank-5')
+        self.relay.sessions[(wire.BANK, BANK_WIRE)] = self.bank
+        self.open(generation=9)
+        self.service.accepting = False
+        self.relay.keepalive(self.bank, bank_frame(1), None)
+        self.assertEqual(self.closes(), [(1, 'local', 'card_lost', False), (2, 'local', 'normal', False),
+                                         (3, 'remote', 'card_lost', False), (4, 'channel', 'channel_lost', False),
+                                         (5, 'local', 'grant_revoked', False),
+                                         (6, 'local', 'error_grant_invalid', False),
+                                         (7, 'local', 'error_sequence_gap', False), (8, 'local', 'card_lost', False),
+                                         (9, 'local', 'card_lost', False)])
+
+    def test_an_exchange_open_at_the_end_has_an_unknown_outcome(self):
+        self.open()
+        self.send(line_frame(50).encode())
+        self.routes.channel_lost(GATEWAY)
+        self.assertEqual(self.closes(), [(1, 'channel', 'channel_lost', True)])
+
+
 class ListenerTests(unittest.TestCase):
     def test_the_listener_carries_a_legs_frames_as_a_local_routes(self):
         """The stored listener sessions with a route, played with a card leg instead: the same
@@ -507,7 +578,7 @@ class DispatchTests(CardEndCase):
 
     def test_an_envelope_of_an_unknown_route_gets_an_error(self):
         self.open()
-        self.routes.legs.forget(9)
+        self.routes.legs.forget(9, 'local', 'normal')
         self.send(line_frame(50).encode())
         self.assertEqual(self.close_reasons(), [ErrorCode.UNKNOWN_ROUTE])
 

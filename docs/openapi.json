@@ -28942,6 +28942,329 @@
         ]
       }
     },
+    "/api/v1/node-link-legs": {
+      "get": {
+        "summary": "Read recent Node Link leg records",
+        "description": "Administrator access. One record for each leg that this node held as owner end or as card device end, newest first. Both ends of a leg share route_id and generation. exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. A leg left open by an earlier epoch is closed by the restart.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "role": {
+                            "enum": [
+                              "owner",
+                              "card"
+                            ]
+                          },
+                          "epoch": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "route_id": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "generation": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "binding": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "peer_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "gateway_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "sim_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "transit_node": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "gateway_wire_id": {
+                            "type": "integer"
+                          },
+                          "sim_wire_id": {
+                            "type": "integer"
+                          },
+                          "device_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "device_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "endpoint": {
+                            "type": "integer"
+                          },
+                          "delivery": {
+                            "enum": [
+                              "reported",
+                              "unknown",
+                              null
+                            ]
+                          },
+                          "opened_at": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "live_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_by": {
+                            "enum": [
+                              "local",
+                              "remote",
+                              "channel",
+                              "restart",
+                              null
+                            ]
+                          },
+                          "close_reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "bank_lost": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "exchange_open": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "observed": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "path_rtt_us": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_rttvar_us": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_samples": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_lost": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or missing Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions, CSRF, or Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Uniqueness, state, or idempotency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request size limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Field validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "owner",
+                "card"
+              ]
+            }
+          },
+          {
+            "name": "closed_by",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "local",
+                "remote",
+                "channel",
+                "restart"
+              ]
+            }
+          },
+          {
+            "name": "route_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,19}$"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "1",
+                "true"
+              ]
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/radmin-devices": {
       "get": {
         "summary": "List devices with enrolled RADMIN credentials",

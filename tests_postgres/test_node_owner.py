@@ -51,6 +51,7 @@ class PythonOwnerEndTests(AuthorityCase):
                 'protocol': 'sim', 'line': 0, 'source_ip': '127.0.0.1', 'base_id': 4, 'transport': 'tcp_rc4',
                 'secret': line['password'], 'encryption_key': line['cipher'], 'data_format': 'long',
             }, 'gateway-sim', True)
+        self.device = device
 
     def listener(self):
         listener = Listener(self.settings, self.port)
@@ -66,6 +67,10 @@ class PythonOwnerEndTests(AuthorityCase):
         self.addCleanup(stream.close)
         stream.sendall(self.registrations[name])
         return stream
+
+    def legs(self):
+        with Connection(self.settings) as db:
+            return db.execute("SELECT * FROM node_link_legs WHERE role = 'owner' ORDER BY generation").fetchall()
 
     def start(self):
         listener = self.listener()
@@ -126,6 +131,28 @@ class PythonOwnerEndTests(AuthorityCase):
         self.assertEqual(listener.stop(), 0, listener.lines)
         self.assertIn('stopped', listener.lines)
 
+        # The node recorded each leg (NL-39): the line leaving, the lost slot, the replaced
+        # slot, and the release, which either end may close first.
+        legs = self.legs()
+        self.assertEqual([(row['generation'], row['closed_by'], row['close_reason'], row['bank_lost'])
+                          for row in legs[:3]],
+                         [(1, 'local', 'normal', False), (2, 'remote', 'card_lost', True),
+                          (3, 'remote', 'normal', False)])
+        self.assertEqual(len(legs), 4)
+        self.assertIsNotNone(legs[3]['closed_at'])
+        for row in legs:
+            self.assertEqual((row['route_id'], row['binding'], row['peer_node'], row['gateway_node'], row['sim_node'],
+                              row['sim_wire_id'], row['device_id'], row['delivery']),
+                             (self.route, 'binding-remote', SIM, self.node, SIM, 501, self.device, 'reported'))
+            self.assertIsNotNone(row['live_at'])
+        # The relay's events of the peer session: no device here, the SIM site's tunnel address.
+        with Connection(self.settings) as db:
+            events = db.execute("SELECT device_id, host(peer_ip) AS peer_ip, wire_id, reason FROM device_connections "
+                                "WHERE transport = 'node_link'").fetchall()
+        self.assertTrue(events)
+        self.assertEqual({(row['device_id'], row['peer_ip'], row['wire_id']) for row in events}, {(None, SIM_IP, 501)})
+        self.assertIn('bank_reset_response_relay', {row['reason'] for row in events})
+
     def test_the_owner_measures_renews_and_ends_the_leg_with_its_channel(self):
         with Connection(self.settings) as db:
             db.execute('UPDATE node_link_bindings SET rtt_limit_ms = 1500 WHERE route_id = ?', (self.route,))
@@ -165,6 +192,11 @@ class PythonOwnerEndTests(AuthorityCase):
 
         self.assertEqual(sim.stop(), 0, sim.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)
+        first, second = self.legs()
+        self.assertEqual((first['closed_by'], first['close_reason'], first['bank_lost']), ('channel', 'channel_lost', True))
+        self.assertGreaterEqual(first['path_samples'], 3)
+        self.assertGreater(first['path_rtt_us'], 0)
+        self.assertEqual((second['closed_by'], second['close_reason'], second['bank_lost']), ('local', 'normal', False))
 
 
 if __name__ == '__main__':

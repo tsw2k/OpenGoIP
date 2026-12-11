@@ -14,6 +14,8 @@ authority's published keys, attaches the leg to the free bank slot of the descri
   new registration replaces it, and a `card_lost` from the owner closes the slot (NL-37).
 - A leg's grant is checked again every second; an expired grant lets the open exchange
   finish, then ends the leg (NL-22, NL-28).
+- Each leg has a record from its `OPEN` to its end, with whether a card exchange was open
+  when it ended (`node_legs`, NL-39).
 
 The same rules run in the site agent (`agent/src/relay.rs`). `NodeRoutes` gives a node every
 role: the transit forwarding of `TransitRoutes`, the card legs of its bank slots, and the
@@ -30,6 +32,7 @@ from goipcore.node_link import (CloseReason, DeliveryTracker, DeliveryMode, Erro
 
 from . import card_diagnostics
 from .native_sim_relay import BANK_RESPONSE_SILENCE_SECONDS
+from .node_legs import LegRecords
 from .node_link_session import delivery_mode
 from .node_owner import PROBE_SECONDS, OwnerEnd
 from .node_transit import TransitRoutes, log
@@ -154,11 +157,13 @@ class CardLegs:
 
     `relay` is the listener's `NativeRelay`; `submit(node, envelope)` hands an envelope to
     the channel of `node`; `verify(route_id, generation, descriptor, grant)` returns the
-    checked `node_grant.Grant` or raises `node_grant.GrantError`.
+    checked `node_grant.Grant` or raises `node_grant.GrantError`; `records` keeps the legs'
+    records (`node_legs.LegRecords`).
     """
 
-    def __init__(self, node, epoch, relay, *, submit, verify, clock=time.monotonic):
+    def __init__(self, node, epoch, relay, *, submit, verify, clock=time.monotonic, records=None):
         self.node = node
+        self.records = records if records is not None else LegRecords(None, epoch)
         self.table = RouteTable(epoch)
         self.relay = relay
         self.submit = submit
@@ -218,13 +223,18 @@ class CardLegs:
             endpoint, envelopes = self.table.accept(envelope, delivery_mode(bank))
         except NodeLinkError as error:
             return self.refuse(peer, envelope, error.code)
-        self.forget(route_id)
+        # A leg of an earlier generation of the route gives way to this one.
+        self.forget(route_id, 'remote', 'superseded')
         for reply in envelopes:
             self.submit(peer, reply)
         ghsfvt_long, require_bank_atr = profile
         self.legs[route_id] = CardLeg(endpoint, bank, peer, descriptor.gateway_wire_id, descriptor, bytes(grant),
                                       profile, Hints(ghsfvt_long=ghsfvt_long, require_bank_atr=require_bank_atr))
         self.by_connection[bank.connection_id] = route_id
+        delivery = endpoint.delivery.name.lower()
+        self.records.opened('card', route_id, generation, descriptor, peer, device_id=bank.device_id,
+                            endpoint=bank.ordinal, delivery=delivery)
+        self.records.live('card', route_id, generation, delivery)
         log('leg_opened', route=route_id, generation=generation, connection=bank.connection_id)
         self.relay.note_event(bank, peername(bank), None, None, 'card_leg_opened')
 
@@ -242,13 +252,14 @@ class CardLegs:
                 return self.end(route_id, CloseReason.GRANT_EXPIRED)
             if not self.deliver(leg, outcome):
                 self.close_end(leg, CloseReason.CARD_LOST)
-                self.forget(route_id)
+                self.forget(route_id, 'local', CloseReason.CARD_LOST)
                 return
             self.report_leg(leg)
         elif outcome.action == 'grant':
             self.renewed(leg, envelope, outcome.value)
         elif outcome.action == 'close':
-            self.forget(route_id)
+            # A close with a reply is this end's answer to a broken rule of the other end.
+            self.forget(route_id, 'remote' if outcome.reply is None else 'local', outcome.reason)
             if outcome.reason is CloseReason.CARD_LOST:
                 # The owner gave up on the bank slot's exchange: the slot closes too (NL-37).
                 leg.session.disconnect_reason = 'card_leg_aborted'
@@ -283,7 +294,7 @@ class CardLegs:
         code = ErrorCode.GRANT_EXPIRED if check == 'expired' else ErrorCode.GRANT_INVALID
         leg.endpoint.closed = code
         self.refuse(leg.peer, envelope, code)
-        self.forget(route_id)
+        self.forget(route_id, 'local', code)
         log('leg_ended', route=route_id, generation=leg.generation,
             reason='grant_expired' if check == 'expired' else 'grant_invalid')
 
@@ -321,7 +332,7 @@ class CardLegs:
         if leg is None:
             return
         self.close_end(leg, reason)
-        self.forget(route_id)
+        self.forget(route_id, 'local', reason)
         log('leg_ended', route=route_id, generation=leg.generation,
             reason='grant_expired' if reason == CloseReason.GRANT_EXPIRED else 'grant_revoked')
 
@@ -330,10 +341,12 @@ class CardLegs:
         if leg.endpoint.closed is None:
             self.submit(leg.peer, leg.endpoint.close(reason))
 
-    def forget(self, route_id):
+    def forget(self, route_id, by, reason):
+        """The leg ended: `by` and `reason` go to its record."""
         leg = self.legs.pop(route_id, None)
         if leg is None:
             return
+        self.records.closed('card', route_id, leg.generation, by, reason, exchange_open=leg.hints.in_exchange())
         self.table.routes.pop(route_id, None)
         if self.by_connection.get(leg.session.connection_id) == route_id:
             del self.by_connection[leg.session.connection_id]
@@ -354,7 +367,7 @@ class CardLegs:
     def channel_lost(self, peer):
         """The channel to the owner end is gone: its legs end here, and the slots stay."""
         for route_id in [route_id for route_id, leg in self.legs.items() if leg.peer == peer]:
-            self.forget(route_id)
+            self.forget(route_id, 'channel', 'channel_lost')
 
     # The relay's side: the bank slot behind a leg.
 
@@ -386,15 +399,16 @@ class CardLegs:
             envelopes = None
         if envelopes is None or not all(self.submit(leg.peer, envelope) for envelope in envelopes):
             self.close_end(leg, CloseReason.CARD_LOST)
-            self.forget(route_id)
+            self.forget(route_id, 'local', CloseReason.CARD_LOST)
 
     def slot_closed(self, session, *, lost):
         """The bank slot disconnected or expired (`lost`), or a new registration replaced it."""
         leg = self.leg_of(session)
         if leg is None:
             return
-        self.close_end(leg, CloseReason.CARD_LOST if lost else CloseReason.NORMAL)
-        self.forget(leg.endpoint.route_id)
+        reason = CloseReason.CARD_LOST if lost else CloseReason.NORMAL
+        self.close_end(leg, reason)
+        self.forget(leg.endpoint.route_id, 'local', reason)
 
     def expiring(self, session):
         """The slot is about to expire: report what the bank acknowledged, so that the owner
@@ -415,9 +429,12 @@ class NodeRoutes(TransitRoutes):
 
     def __init__(self, node, epoch, relay, *, clock=time.time):
         super().__init__(node, epoch, clock=clock)
-        self.legs = CardLegs(self.table.node, epoch, relay, submit=self.submit, verify=self.verify)
+        # Written to the listener's database (NL-39).
+        self.records = LegRecords(relay.settings, epoch, connect=relay.connect)
+        self.legs = CardLegs(self.table.node, epoch, relay, submit=self.submit, verify=self.verify,
+                             records=self.records)
         relay.legs = self.legs
-        self.owner = OwnerEnd(self.table.node, epoch, relay, self, wall=clock)
+        self.owner = OwnerEnd(self.table.node, epoch, relay, self, wall=clock, records=self.records)
 
     def submit(self, peer, envelope):
         return self.service.submit(peer, envelope)
@@ -430,6 +447,9 @@ class NodeRoutes(TransitRoutes):
 
     def buffered(self, peer):
         return self.service.buffered(peer)
+
+    def peername(self, peer):
+        return self.service.peername(peer)
 
     def follow_bindings(self, bindings):
         self.owner.follow_bindings(bindings)
@@ -468,9 +488,10 @@ class NodeRoutes(TransitRoutes):
         self.owner.channel_lost(peer)
 
     async def maintain(self, stop):
-        """`DELIVERED` reports, grant checks, route `PING`s and the owner end's `OPEN`s until
-        `stop` is set."""
+        """`DELIVERED` reports, grant checks, route `PING`s, the owner end's `OPEN`s and the
+        leg records until `stop` is set."""
         opener = asyncio.create_task(self.owner.run(stop))
+        records = asyncio.create_task(self.records.run(stop))
         checked = probed = 0.0
         try:
             while not stop.is_set():
@@ -489,4 +510,5 @@ class NodeRoutes(TransitRoutes):
                     pass
         finally:
             await opener
+            await records
 

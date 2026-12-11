@@ -224,6 +224,9 @@ def serve_api(settings, request, data, remote_lab=None, request_id=None, measure
             return response(softsim_api.read(db, user, path, query))
         if path == '/api/v1/device-connections':
             return response(device_connections.read(db, user, query))
+        if method == 'GET' and path == '/api/v1/node-link-legs':
+            from .node_legs import read as node_link_legs
+            return response(node_link_legs(db, user, query))
         if method == 'GET' and path == '/api/v1/radmin-devices':
             return response(remote_lease.devices(db, user, query))
         if match := USSD_TRANSCRIPT.fullmatch(path):

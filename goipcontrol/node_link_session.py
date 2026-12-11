@@ -4,8 +4,8 @@ Phase 1 of DECENTRALIZED_NODE_ARCHITECTURE_EN.md. On the gateway node the relay
 keeps calling the Session surface it already uses (send, bytes_written,
 tcp_acknowledged, writer) while the frames travel as Node Link envelopes. On
 the SIM node, CardSide delivers the route's frames to the local card-side
-device and reports device delivery (NL-21). Registering a peer session with the
-relay, its lifecycle records and the channel service belong to phase 2.
+device and reports device delivery (NL-21). The owner end (`node_owner`) joins a peer
+session to the relay as the bank side of a route, and `node_legs` keeps each leg's record.
 
 A channel object provides:
   submit(envelope) -> bool   queue one envelope; False when the channel cannot take it

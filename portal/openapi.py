@@ -660,6 +660,40 @@ paths[connection_route]['get']['responses']['200']['content']['application/json'
         },
     }}},
 }
+node_link_legs_route = '/api/v1/node-link-legs'
+operation('get', node_link_legs_route, 'Read recent Node Link leg records',
+          description=('Administrator access. One record for each leg that this node held as owner end or as card '
+                       'device end, newest first. Both ends of a leg share route_id and generation. '
+                       'exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. '
+                       'A leg left open by an earlier epoch is closed by the restart.'),
+          params=tuple({'name': name, 'in': 'query', 'schema': schema} for name, schema in (
+              ('role', {'enum': ['owner', 'card']}),
+              ('closed_by', {'enum': ['local', 'remote', 'channel', 'restart']}),
+              ('route_id', {'type': 'string', 'pattern': '^[0-9]{1,19}$'}),
+              ('open', {'enum': ['1', 'true']}),
+          )))
+nullable_integer = {'type': ['integer', 'null'], 'minimum': 0}
+nullable_uuid = {'type': ['string', 'null'], 'format': 'uuid'}
+paths[node_link_legs_route]['get']['responses']['200']['content']['application/json']['schema'] = {
+    'type': 'object', 'properties': {'items': {'type': 'array', 'maxItems': 100, 'items': {
+        'type': 'object', 'properties': {
+            'id': {'type': 'integer'}, 'role': {'enum': ['owner', 'card']},
+            'epoch': {'type': 'integer', 'minimum': 1}, 'route_id': {'type': 'integer', 'minimum': 1},
+            'generation': {'type': 'integer', 'minimum': 1}, 'binding': {'type': ['string', 'null']},
+            'peer_node': string(format='uuid'), 'gateway_node': string(format='uuid'),
+            'sim_node': string(format='uuid'), 'transit_node': nullable_uuid,
+            'gateway_wire_id': {'type': 'integer'}, 'sim_wire_id': {'type': 'integer'},
+            'device_id': {'type': ['string', 'null']}, 'device_name': {'type': ['string', 'null']},
+            'endpoint': {'type': 'integer'}, 'delivery': {'enum': ['reported', 'unknown', None]},
+            'opened_at': string(), 'live_at': {'type': ['string', 'null']}, 'closed_at': {'type': ['string', 'null']},
+            'closed_by': {'enum': ['local', 'remote', 'channel', 'restart', None]},
+            'close_reason': {'type': ['string', 'null']}, 'bank_lost': {'type': ['boolean', 'null']},
+            'exchange_open': {'type': ['boolean', 'null']}, 'observed': string(),
+            'path_rtt_us': nullable_integer, 'path_rttvar_us': nullable_integer,
+            'path_samples': nullable_integer, 'path_lost': nullable_integer,
+        },
+    }}},
+}
 radmin_devices_route = '/api/v1/radmin-devices'
 operation('get', radmin_devices_route, 'List devices with enrolled RADMIN credentials', read='list',
           description='Return one row for each device in the account scope. A current session ID belongs to the signed-in session.',
