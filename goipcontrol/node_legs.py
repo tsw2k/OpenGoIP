@@ -11,6 +11,11 @@ Both ends of a leg know its `route_id` and generation, so their rows join on the
 are queued on the event loop and written once a second from a thread: a leg's frames cause
 no database work. When the node starts, rows of an earlier epoch still open are closed as
 `restart`, with the outcome of their last exchange unknown.
+
+Every change of a row raises its revision. Every few seconds the node reports the rows
+whose latest revision the authority has not seen (`POST /nodes/{node}/legs`, NL-27); the
+authority joins both ends' records with the generation it issued (NL-40). A row the
+authority refuses is logged and not sent again until it changes.
 """
 
 import asyncio
@@ -34,6 +39,9 @@ PENDING_LIMIT = 4096
 RETENTION_DAYS = 30
 READ_LIMIT = 100
 OBSERVED_LIMIT = 256
+REPORT_SECONDS = 5.0
+# Rows in one report; the authority takes at most this many (`node_authority.LEG_REPORTS`).
+REPORT_ROWS = 32
 
 
 def reason_name(reason):
@@ -63,6 +71,8 @@ class LegRecords:
         self.lock = Lock()
         self.sequence = 0
         self.dropped = 0
+        # The authority client (`node_transit.AuthorityClient`), once the node runs.
+        self.client = None
 
     def add(self, kind, role, route_id, generation, **fields):
         if role not in ROLES:
@@ -119,26 +129,73 @@ class LegRecords:
         with self.connect(self.settings) as db, db.write_transaction():
             closed = db.execute(
                 "UPDATE node_link_legs SET closed_at=clock_timestamp(),closed_by='restart',"
-                "close_reason='node_restarted',exchange_open=NULL WHERE closed_at IS NULL AND epoch<>?",
+                "close_reason='node_restarted',exchange_open=NULL,revision=revision+1 "
+                "WHERE closed_at IS NULL AND epoch<>?",
                 (self.epoch,),
             ).rowcount
         if closed:
             log('leg_records_restarted', count=closed)
         return closed
 
+    # Reporting to the authority.
+
+    def unreported(self):
+        """The oldest rows whose latest revision the authority has not had."""
+        with self.connect(self.settings) as db:
+            return db.execute(
+                'SELECT id,revision,role,epoch,route_id,generation,peer_node,delivery,opened_at,live_at,closed_at,'
+                'closed_by,close_reason,bank_lost,exchange_open,observed,path_rtt_us,path_rttvar_us,path_samples,'
+                f'path_lost FROM node_link_legs WHERE reported_revision<revision ORDER BY id LIMIT {REPORT_ROWS}',
+            ).fetchall()
+
+    def mark_reported(self, rows):
+        with self.connect(self.settings) as db, db.write_transaction():
+            for row in rows:
+                db.execute('UPDATE node_link_legs SET reported_revision=GREATEST(reported_revision,?) WHERE id=?',
+                           (row['revision'], row['id']))
+
+    async def report(self):
+        """Send the unreported rows to the authority; True when a full batch went, so that
+        more may wait. A failed call leaves them for the next pass."""
+        if self.settings is None or self.client is None:
+            return False
+        rows = await asyncio.to_thread(self.unreported)
+        if not rows:
+            return False
+        reply = await self.client.report_legs(self.epoch, [report_item(row) for row in rows])
+        for item in reply['refused']:
+            row = rows[item['index']]
+            log('leg_report_refused', route=row['route_id'], generation=row['generation'], role=row['role'],
+                error=item['error'])
+        await asyncio.to_thread(self.mark_reported, rows)
+        return len(rows) == REPORT_ROWS
+
     async def run(self, stop):
         """Close an earlier epoch's open rows, then write the queue once a second until `stop`
-        is set, and once more after."""
+        is set, and once more after; report to the authority every `REPORT_SECONDS`."""
+        from .node_transit import AuthorityError
+
         try:
             await asyncio.to_thread(self.close_previous)
         except Exception:
             LOG.exception('Node Link leg records of an earlier epoch could not be closed')
+        reported = None
         while True:
             stopping = stop.is_set()
             try:
                 await asyncio.to_thread(self.flush)
             except Exception:
                 LOG.exception('Node Link leg records could not be written')
+            now = asyncio.get_running_loop().time()
+            if not stopping and (reported is None or now - reported >= REPORT_SECONDS):
+                reported = now
+                try:
+                    while await self.report():
+                        pass
+                except AuthorityError as error:
+                    log('leg_report_failed', error=error)
+                except Exception:
+                    LOG.exception('Node Link leg records could not be reported')
             if stopping:
                 return
             try:
@@ -164,7 +221,7 @@ def write(db, epoch, record):
         )
     elif kind == 'live':
         db.execute(
-            'UPDATE node_link_legs SET live_at=?,delivery=? '
+            'UPDATE node_link_legs SET live_at=?,delivery=?,revision=revision+1 '
             'WHERE role=? AND epoch=? AND route_id=? AND generation=? AND live_at IS NULL AND closed_at IS NULL',
             (at, fields['delivery'], *key),
         )
@@ -172,11 +229,27 @@ def write(db, epoch, record):
         path = fields['path'] or {}
         db.execute(
             'UPDATE node_link_legs SET closed_at=?,closed_by=?,close_reason=?,bank_lost=?,exchange_open=?,observed=?,'
-            'path_rtt_us=?,path_rttvar_us=?,path_samples=?,path_lost=? '
+            'path_rtt_us=?,path_rttvar_us=?,path_samples=?,path_lost=?,revision=revision+1 '
             'WHERE role=? AND epoch=? AND route_id=? AND generation=? AND closed_at IS NULL',
             (at, fields['by'], fields['reason'], fields['bank_lost'], fields['exchange_open'], fields['observed'],
              path.get('rtt_us'), path.get('rttvar_us'), path.get('samples'), path.get('lost'), *key),
         )
+
+
+def seconds(value):
+    return None if value is None else value.timestamp()
+
+
+def report_item(row):
+    """A row as the authority takes it (NL-27): times in Unix seconds."""
+    path = None if row['path_samples'] is None else {
+        'rtt_us': row['path_rtt_us'], 'rttvar_us': row['path_rttvar_us'], 'samples': row['path_samples'],
+        'lost': row['path_lost']}
+    return {'role': row['role'], 'epoch': row['epoch'], 'route_id': row['route_id'], 'generation': row['generation'],
+            'peer_node': str(row['peer_node']), 'delivery': row['delivery'], 'opened_at': seconds(row['opened_at']),
+            'live_at': seconds(row['live_at']), 'closed_at': seconds(row['closed_at']), 'closed_by': row['closed_by'],
+            'close_reason': row['close_reason'], 'bank_lost': row['bank_lost'], 'exchange_open': row['exchange_open'],
+            'observed': row['observed'], 'path': path}
 
 
 # The portal and the operator.

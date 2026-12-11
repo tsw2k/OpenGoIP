@@ -8,6 +8,10 @@ control plane as plain HTTP on its WireGuard tunnel address. Nodes report the RT
 their channels with each heartbeat; a binding between two NAT nodes gets the transit
 node of each generation by those reports. A caller is
 identified by its source address; nothing in the request can claim another node.
+
+The authority also records each generation it issues, takes the leg records that the
+nodes report, and joins the owner end's and the card device end's record of each
+generation (NL-40).
 """
 
 from datetime import datetime, timezone
@@ -60,6 +64,17 @@ KEEPALIVE_SECONDS = 25
 KEY_SWITCH_NOTICE_SECONDS = 300
 KEY_SWITCH_HORIZON_SECONDS = 30 * 86400
 WRAP_CONTEXT = b'OpenGoIP Node Link grant key\x00'
+# Leg records in one report (NL-27): at most this many, each a JSON object of a few hundred bytes.
+LEG_REPORTS = 32
+LEG_ROLES = ('owner', 'card')
+LEG_CLOSED_BY = ('local', 'remote', 'channel', 'restart')
+LEG_DELIVERY = ('reported', 'unknown')
+LEG_PATH = ('rtt_us', 'rttvar_us', 'samples', 'lost')
+LEG_FIELDS = frozenset({'role', 'epoch', 'route_id', 'generation', 'peer_node', 'delivery', 'opened_at', 'live_at',
+                        'closed_at', 'closed_by', 'close_reason', 'bank_lost', 'exchange_open', 'observed', 'path'})
+# A reported time this far from the authority's clock is refused as wrong.
+LEG_CLOCK_SKEW_SECONDS = 400 * 86400
+LEG_JOIN_LIMIT = 100
 NIL = UUID(int=0)
 
 
@@ -543,6 +558,11 @@ def open_binding(db, settings, address, route_id, body, now):
         reply = granted(db, settings, row, generation, now)
         db.execute('UPDATE node_link_bindings SET generation = ?, transit_node = ? WHERE route_id = ?',
                    (generation, transit, route_id))
+        # The authority's record of the generation, for the join of its legs (NL-40).
+        db.execute('INSERT INTO node_link_generations(route_id, generation, gateway_epoch, transit_node, issued_at, '
+                   'not_after) VALUES (?, ?, ?, ?, ?, ?)',
+                   (route_id, generation, node_row['epoch'], transit, moment(reply['issued_at']),
+                    moment(reply['not_after'])))
     return reply
 
 
@@ -554,7 +574,233 @@ def renew_grant(db, settings, address, route_id, body, now):
         row = owned_binding(db, node_row, route_id)
         if row['generation'] != generation:
             raise AuthorityError(409, f'Generation {generation} is not the current generation of route {route_id}')
-        return granted(db, settings, row, generation, now)
+        reply = granted(db, settings, row, generation, now)
+        db.execute('UPDATE node_link_generations SET not_after = ?, renewals = renewals + 1 '
+                   'WHERE route_id = ? AND generation = ?', (moment(reply['not_after']), route_id, generation))
+        return reply
+
+
+# Leg records (NL-27, NL-40).
+
+def leg_time(item, key, now, *, required=False):
+    value = item.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value != value:
+        raise AuthorityError(400, f'`{key}` must be Unix seconds')
+    if abs(value - now) > LEG_CLOCK_SKEW_SECONDS:
+        raise AuthorityError(400, f'`{key}` is too far from the authority\'s clock')
+    return moment(value)
+
+
+def leg_choice(item, key, choices):
+    value = item.get(key)
+    if value is not None and value not in choices:
+        raise AuthorityError(400, f'`{key}` must be null or one of {", ".join(choices)}')
+    return value
+
+
+def leg_flag(item, key):
+    value = item.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise AuthorityError(400, f'`{key}` must be null or a boolean')
+    return value
+
+
+def leg_record(item, now):
+    """One reported leg record, checked for its form."""
+    if not isinstance(item, dict) or not set(item) <= LEG_FIELDS or not {'role', 'epoch', 'route_id', 'generation',
+                                                                        'peer_node', 'opened_at'} <= set(item):
+        raise AuthorityError(400, 'Each leg is an object with the fields of NL-27')
+    role = item['role']
+    if role not in LEG_ROLES:
+        raise AuthorityError(400, '`role` must be owner or card')
+    route_id = item['route_id']
+    if not isinstance(route_id, int) or isinstance(route_id, bool) or not 0 < route_id < 2 ** 63:
+        raise AuthorityError(400, '`route_id` must be a route id')
+    if not isinstance(item['peer_node'], str):
+        raise AuthorityError(400, '`peer_node` must be a node UUID')
+    closed_by, reason = leg_choice(item, 'closed_by', LEG_CLOSED_BY), item.get('close_reason')
+    closed_at = leg_time(item, 'closed_at', now)
+    if (closed_at is None) != (closed_by is None) or (closed_by is None) != (reason is None):
+        raise AuthorityError(400, '`closed_at`, `closed_by` and `close_reason` come together')
+    if reason is not None and (not isinstance(reason, str) or not NAME.fullmatch(reason)):
+        raise AuthorityError(400, '`close_reason` must be a name of 1 to 64 letters, digits, `.`, `_` or `-`')
+    observed = item.get('observed', '')
+    if not isinstance(observed, str) or len(observed) > 256 or not observed.isascii() or not observed.isprintable():
+        raise AuthorityError(400, '`observed` must be printable text of at most 256 characters')
+    bank_lost = leg_flag(item, 'bank_lost')
+    if role == 'card' and bank_lost is not None:
+        raise AuthorityError(400, 'Only the owner end reports `bank_lost`')
+    path = item.get('path')
+    if path is not None:
+        if not isinstance(path, dict) or set(path) != set(LEG_PATH) or not all(
+                isinstance(path[key], int) and not isinstance(path[key], bool) and 0 <= path[key] < 2 ** 62
+                for key in LEG_PATH):
+            raise AuthorityError(400, '`path` must be null or {rtt_us, rttvar_us, samples, lost}')
+        if role != 'owner' or path['samples'] >= 2 ** 31 or path['lost'] >= 2 ** 31:
+            raise AuthorityError(400, 'Only the owner end reports a path, with at most 2^31 samples')
+    return {
+        'role': role, 'epoch': u32(item['epoch'], 'epoch'), 'route_id': route_id,
+        'generation': u32(item['generation'], 'generation'), 'peer_node': node_uuid(item['peer_node']),
+        'delivery': leg_choice(item, 'delivery', LEG_DELIVERY), 'opened_at': leg_time(item, 'opened_at', now,
+                                                                                       required=True),
+        'live_at': leg_time(item, 'live_at', now), 'closed_at': closed_at, 'closed_by': closed_by,
+        'close_reason': reason, 'bank_lost': bank_lost, 'exchange_open': leg_flag(item, 'exchange_open'),
+        'observed': observed, 'path': path,
+    }
+
+
+def leg_refusal(db, node_row, record):
+    """Why the authority does not take a well-formed record from this node, or None."""
+    binding = db.execute('SELECT gateway_node, sim_node, generation FROM node_link_bindings WHERE route_id = ?',
+                         (record['route_id'],)).fetchone()
+    if binding is None:
+        return f'Route {record["route_id"]} is not a binding'
+    end = binding['gateway_node'] if record['role'] == 'owner' else binding['sim_node']
+    if end != node_row['node_id']:
+        return f'This node is not the {record["role"]} end of route {record["route_id"]}'
+    if record['generation'] > binding['generation']:
+        return f'Generation {record["generation"]} of route {record["route_id"]} was not issued'
+    if record['epoch'] > node_row['epoch']:
+        return f'Epoch {record["epoch"]} is newer than the registered epoch'
+    return None
+
+
+def report_legs(db, node, address, body, now):
+    """A node's leg records (NL-27): each one taken, or refused with its reason, so that one
+    bad record does not hold back the others. A record keeps the first close it reports; a
+    later report only fills what it lacked."""
+    items = body.get('legs')
+    if not isinstance(items, list) or not items or len(items) > LEG_REPORTS:
+        raise AuthorityError(400, f'`legs` is a list of 1 to {LEG_REPORTS} leg records')
+    records, refused = [], []
+    for index, item in enumerate(items):
+        try:
+            records.append((index, leg_record(item, now)))
+        except AuthorityError as error:
+            refused.append({'index': index, 'error': error.message})
+    with db.write_transaction():
+        node_row = caller(db, node, address)
+        current_epoch(node_row, body)
+        for index, record in records:
+            reason = leg_refusal(db, node_row, record)
+            if reason is not None:
+                refused.append({'index': index, 'error': reason})
+                continue
+            path = record['path'] or {}
+            db.execute(
+                'INSERT INTO node_link_leg_reports AS r (node_id, role, epoch, route_id, generation, peer_node, '
+                'delivery, opened_at, live_at, closed_at, closed_by, close_reason, bank_lost, exchange_open, '
+                'observed, path_rtt_us, path_rttvar_us, path_samples, path_lost, reported_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+                'ON CONFLICT (node_id, role, epoch, route_id, generation) DO UPDATE SET '
+                'delivery = COALESCE(r.delivery, EXCLUDED.delivery), live_at = COALESCE(r.live_at, EXCLUDED.live_at), '
+                'closed_at = COALESCE(r.closed_at, EXCLUDED.closed_at), '
+                'closed_by = COALESCE(r.closed_by, EXCLUDED.closed_by), '
+                'close_reason = COALESCE(r.close_reason, EXCLUDED.close_reason), '
+                'bank_lost = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.bank_lost ELSE r.bank_lost END, '
+                'exchange_open = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.exchange_open ELSE r.exchange_open END, '
+                'observed = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.observed ELSE r.observed END, '
+                'path_rtt_us = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_rtt_us ELSE r.path_rtt_us END, '
+                'path_rttvar_us = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_rttvar_us ELSE r.path_rttvar_us END, '
+                'path_samples = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_samples ELSE r.path_samples END, '
+                'path_lost = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_lost ELSE r.path_lost END, '
+                'reported_at = EXCLUDED.reported_at',
+                (node_row['node_id'], record['role'], record['epoch'], record['route_id'], record['generation'],
+                 record['peer_node'], record['delivery'], record['opened_at'], record['live_at'], record['closed_at'],
+                 record['closed_by'], record['close_reason'], record['bank_lost'], record['exchange_open'],
+                 record['observed'], path.get('rtt_us'), path.get('rttvar_us'), path.get('samples'), path.get('lost'),
+                 moment(now)))
+    refused.sort(key=lambda item: item['index'])
+    return {'accepted': len(items) - len(refused), 'refused': refused}
+
+
+REPORT_COLUMNS = ('node_id::text AS node, epoch, peer_node::text AS peer_node, delivery, opened_at, live_at, '
+                  'closed_at, closed_by, close_reason, bank_lost, exchange_open, observed, path_rtt_us, '
+                  'path_rttvar_us, path_samples, path_lost, reported_at')
+
+
+def timestamp(value):
+    return None if value is None else value.isoformat()
+
+
+def report_view(row):
+    if row is None:
+        return None
+    view = {key: row[key] for key in ('node', 'epoch', 'peer_node', 'delivery', 'closed_by', 'close_reason',
+                                      'bank_lost', 'exchange_open', 'observed')}
+    view.update({key: timestamp(row[key]) for key in ('opened_at', 'live_at', 'closed_at', 'reported_at')})
+    view['path'] = None if row['path_samples'] is None else {key: row['path_' + key] for key in LEG_PATH}
+    return view
+
+
+def findings(issued, owner, card):
+    """What the join of one generation shows (NL-40)."""
+    found = []
+    if owner is None:
+        if issued is not None:
+            found.append('owner_not_reported')
+    elif owner['live_at'] is not None and card is None:
+        # The owner had the card device end's OPEN_ACK, so that end held the leg.
+        found.append('card_not_reported')
+    ends = [end for end in (owner, card) if end is not None]
+    if any(end['closed_at'] is None for end in ends):
+        found.append('open')
+    if any(end['exchange_open'] or end['closed_by'] == 'restart' for end in ends):
+        found.append('outcome_unknown')
+    return found
+
+
+def route_legs(db, route_id, *, limit=LEG_JOIN_LIMIT):
+    """The binding of `route_id` and, newest first, its generations joined with the leg
+    records of its owner end and its card device end (NL-40)."""
+    binding = db.execute('SELECT route_id, name, gateway_node, sim_node, generation, released_at '
+                         'FROM node_link_bindings WHERE route_id = ?', (route_id,)).fetchone()
+    if binding is None:
+        raise AuthorityError(404, f'Route {route_id} is not a binding')
+    numbers = [row['generation'] for row in db.execute(
+        'SELECT generation FROM node_link_generations WHERE route_id = ? UNION '
+        'SELECT generation FROM node_link_leg_reports WHERE route_id = ? ORDER BY generation DESC LIMIT ?',
+        (route_id, route_id, limit)).fetchall()]
+    issued = {row['generation']: row for row in db.execute(
+        'SELECT generation, gateway_epoch, transit_node::text AS transit_node, issued_at, not_after, renewals '
+        'FROM node_link_generations WHERE route_id = ? AND generation = ANY(?)', (route_id, numbers)).fetchall()}
+    reports = {}
+    # The latest epoch's record of each role, should an end have reported a generation twice.
+    for row in db.execute(f'SELECT generation, role, {REPORT_COLUMNS} FROM node_link_leg_reports '
+                          'WHERE route_id = ? AND generation = ANY(?) ORDER BY epoch', (route_id, numbers)).fetchall():
+        reports[(row['generation'], row['role'])] = report_view(row)
+    generations = []
+    for number in numbers:
+        row = issued.get(number)
+        owner, card = reports.get((number, 'owner')), reports.get((number, 'card'))
+        generations.append({
+            'generation': number,
+            'issued': None if row is None else {
+                'gateway_epoch': row['gateway_epoch'], 'transit_node': row['transit_node'],
+                'issued_at': timestamp(row['issued_at']), 'not_after': timestamp(row['not_after']),
+                'renewals': row['renewals']},
+            'owner': owner, 'card': card, 'findings': findings(row, owner, card),
+        })
+    return {'route_id': binding['route_id'], 'name': binding['name'], 'gateway_node': str(binding['gateway_node']),
+            'sim_node': str(binding['sim_node']), 'generation': binding['generation'],
+            'released_at': timestamp(binding['released_at']), 'generations': generations}
+
+
+def read_route_legs(db, user, route, query):
+    """`GET /api/v1/node-link-routes/{route}` for administrators at the authority's host."""
+    from portal.resources import APIError
+
+    if user['role'] != 'admin':
+        raise APIError(403, 'Administrator permissions are required')
+    limit = query.get('limit', str(LEG_JOIN_LIMIT))
+    if not limit.isascii() or not limit.isdigit() or not 1 <= int(limit) <= LEG_JOIN_LIMIT:
+        raise APIError(422, f'`limit` is 1 to {LEG_JOIN_LIMIT}')
+    try:
+        return route_legs(db, route_number(route), limit=int(limit))
+    except AuthorityError as error:
+        raise APIError(404, error.message) from None
 
 
 # HTTP.
@@ -599,6 +845,8 @@ def application(settings, *, clock=time.time, connect=Connection):
                 return heartbeat(db, path[1], address, body, now)
             if path[0] == 'nodes' and path[2] == 'peers':
                 return peers(db, path[1], address, now)
+            if path[0] == 'nodes' and path[2] == 'legs':
+                return report_legs(db, path[1], address, body, now)
             if path[0] == 'nodes':
                 return bindings(db, path[1], address)
             if path[0] == 'grant-keys':
@@ -624,6 +872,7 @@ def application(settings, *, clock=time.time, connect=Connection):
         Route(PREFIX + '/nodes/{key}/heartbeat', endpoint(('nodes', 'heartbeat'), body=True), methods=['POST']),
         Route(PREFIX + '/nodes/{key}/bindings', endpoint(('nodes', 'bindings'), body=False), methods=['GET']),
         Route(PREFIX + '/nodes/{key}/peers', endpoint(('nodes', 'peers'), body=False), methods=['GET']),
+        Route(PREFIX + '/nodes/{key}/legs', endpoint(('nodes', 'legs'), body=True), methods=['POST']),
         Route(PREFIX + '/grant-keys', endpoint(('grant-keys', None), body=False), methods=['GET']),
         Route(PREFIX + '/bindings/{key}/open', endpoint(('bindings', 'open'), body=True), methods=['POST']),
         Route(PREFIX + '/bindings/{key}/grant', endpoint(('bindings', 'grant'), body=True), methods=['POST']),

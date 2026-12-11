@@ -117,6 +117,10 @@ def main():
                          help='A public node that may carry the routes of two NAT nodes; repeat it to list '
                               'candidates in order, and each OPEN gets the one with the lowest reported RTT')
     binding.add_argument('--rtt-limit-ms', type=int, help='The highest path RTT of the card leg, 1 to 2000 ms')
+    route_legs = commands.add_parser('node-route-legs',
+                                     help="Print a binding's generations joined with both ends' leg records as JSON")
+    route_legs.add_argument('route_id', type=int)
+    route_legs.add_argument('--limit', type=int, default=20, help='The newest generations to print, 1 to 100')
     release = commands.add_parser('node-binding-release', help='Release a cross-site binding')
     release.add_argument('route_id', type=int)
     key = commands.add_parser('node-grant-key', help='Add an Ed25519 grant key; prints its key id')
@@ -300,6 +304,10 @@ def main():
                                                 require_bank_atr=args.require_bank_atr,
                                                 transit_nodes=args.transit_node,
                                                 rtt_limit_ms=args.rtt_limit_ms))
+                elif args.command == 'node-route-legs':
+                    if not 1 <= args.limit <= authority.LEG_JOIN_LIMIT:
+                        raise ValueError(f'--limit is 1 to {authority.LEG_JOIN_LIMIT}')
+                    print(json.dumps(authority.route_legs(db, args.route_id, limit=args.limit), indent=2))
                 elif args.command == 'node-binding-release':
                     authority.release_binding(db, args.route_id)
                     print('Binding released.')

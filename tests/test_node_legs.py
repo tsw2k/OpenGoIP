@@ -12,7 +12,7 @@ from unittest import mock
 from uuid import UUID
 
 from goipcore.node_link import CloseReason, ErrorCode, RouteDescriptor, SourceKind
-from goipcontrol import node_legs
+from goipcontrol import node_legs, node_transit
 
 
 GATEWAY, SIM = UUID(int=1), UUID(int=2)
@@ -183,6 +183,113 @@ class Records(unittest.TestCase):
         self.assertIn('earlier epoch', output[0])
         self.assertTrue(all('could not be written' in line for line in output[1:]))
         self.assertEqual(len(self.records.pending), 1)
+
+
+class Client:
+    def __init__(self, refuse=(), failure=None):
+        self.reports = []
+        self.refuse = refuse
+        self.failure = failure
+
+    async def report_legs(self, epoch, legs):
+        if self.failure is not None:
+            raise self.failure
+        self.reports.append((epoch, legs))
+        refused = [{'index': index, 'error': 'not this end'} for index in self.refuse if index < len(legs)]
+        return {'accepted': len(legs) - len(refused), 'refused': refused}
+
+
+def row(number, revision=1, **fields):
+    base = {'id': number, 'revision': revision, 'role': 'owner', 'epoch': 7, 'route_id': 9, 'generation': number,
+            'peer_node': SIM, 'delivery': 'reported', 'opened_at': AT, 'live_at': None, 'closed_at': None,
+            'closed_by': None, 'close_reason': None, 'bank_lost': None, 'exchange_open': None, 'observed': '',
+            'path_rtt_us': None, 'path_rttvar_us': None, 'path_samples': None, 'path_lost': None}
+    return {**base, **fields}
+
+
+class Reporting(unittest.TestCase):
+    def setUp(self):
+        self.logged = []
+        patcher = mock.patch.object(node_legs, 'log', lambda event, **fields: self.logged.append((event, fields)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.rows = []
+        self.marked = []
+        self.records = node_legs.LegRecords('settings', 8)
+        self.records.unreported = lambda: self.rows[:node_legs.REPORT_ROWS]
+        self.records.mark_reported = self.mark
+
+    def mark(self, rows):
+        self.marked.append([item['id'] for item in rows])
+        self.rows = [item for item in self.rows if item not in rows]
+
+    def test_a_row_is_reported_as_the_authority_takes_it(self):
+        closed = row(1, 3, live_at=AT, closed_at=AT, closed_by='remote', close_reason='card_lost', bank_lost=True,
+                     exchange_open=True, observed='bank_card_tcp_unacked', path_rtt_us=41000, path_rttvar_us=9000,
+                     path_samples=4, path_lost=1)
+        self.assertEqual(node_legs.report_item(closed), {
+            'role': 'owner', 'epoch': 7, 'route_id': 9, 'generation': 1, 'peer_node': str(SIM),
+            'delivery': 'reported', 'opened_at': AT.timestamp(), 'live_at': AT.timestamp(),
+            'closed_at': AT.timestamp(), 'closed_by': 'remote', 'close_reason': 'card_lost', 'bank_lost': True,
+            'exchange_open': True, 'observed': 'bank_card_tcp_unacked',
+            'path': {'rtt_us': 41000, 'rttvar_us': 9000, 'samples': 4, 'lost': 1}})
+        opened = node_legs.report_item(row(2, role='card'))
+        self.assertEqual((opened['live_at'], opened['closed_at'], opened['path']), (None, None, None))
+
+    def test_reports_go_in_batches_and_refusals_are_logged_and_not_sent_again(self):
+        client = self.records.client = Client(refuse=(1,))
+        self.rows = [row(number) for number in range(1, node_legs.REPORT_ROWS + 3)]
+
+        async def scenario():
+            self.assertTrue(await self.records.report())
+            self.assertFalse(await self.records.report())
+            self.assertFalse(await self.records.report())
+
+        asyncio.run(scenario())
+        self.assertEqual([len(legs) for _, legs in client.reports], [node_legs.REPORT_ROWS, 2])
+        self.assertEqual({epoch for epoch, _ in client.reports}, {8})
+        self.assertEqual(self.marked, [list(range(1, node_legs.REPORT_ROWS + 1)),
+                                       [node_legs.REPORT_ROWS + 1, node_legs.REPORT_ROWS + 2]])
+        self.assertEqual([fields for event, fields in self.logged if event == 'leg_report_refused'],
+                         [{'route': 9, 'generation': 2, 'role': 'owner', 'error': 'not this end'},
+                          {'route': 9, 'generation': node_legs.REPORT_ROWS + 2, 'role': 'owner',
+                           'error': 'not this end'}])
+
+    def test_nothing_is_reported_without_a_client_or_settings_and_a_failure_keeps_the_rows(self):
+        self.rows = [row(1)]
+        self.assertFalse(asyncio.run(self.records.report()))
+        self.records.client = Client(failure=node_transit.Unreachable('down'))
+        with self.assertRaises(node_transit.Unreachable):
+            asyncio.run(self.records.report())
+        self.assertEqual((self.marked, len(self.rows)), ([], 1))
+        records = node_legs.LegRecords(None, 8)
+        records.client = Client()
+        self.assertFalse(asyncio.run(records.report()))
+        self.assertEqual(records.client.reports, [])
+
+    def test_run_reports_every_few_seconds_and_logs_a_failed_report(self):
+        self.records.flush = lambda: 0
+        self.records.close_previous = lambda: 0
+        client = self.records.client = Client(failure=node_transit.Refused(409, 'Epoch 3 is not the registered epoch'))
+        self.rows = [row(1)]
+
+        async def scenario():
+            stop = asyncio.Event()
+            task = asyncio.create_task(self.records.run(stop))
+            await asyncio.sleep(0.05)
+            client.failure = None
+            await asyncio.sleep(0.1)
+            self.assertEqual(client.reports, [], 'not before the report interval')
+            await asyncio.sleep(0.25)
+            stop.set()
+            await task
+
+        with mock.patch.object(node_legs, 'FLUSH_SECONDS', 0.01), mock.patch.object(node_legs, 'REPORT_SECONDS', 0.3):
+            asyncio.run(scenario())
+        failed = [fields['error'] for event, fields in self.logged if event == 'leg_report_failed']
+        self.assertEqual([(error.status, error.message) for error in failed],
+                         [(409, 'Epoch 3 is not the registered epoch')])
+        self.assertEqual(len(client.reports), 1)
 
 
 if __name__ == '__main__':

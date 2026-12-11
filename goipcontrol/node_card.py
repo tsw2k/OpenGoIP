@@ -491,6 +491,8 @@ class NodeRoutes(TransitRoutes):
         """`DELIVERED` reports, grant checks, route `PING`s, the owner end's `OPEN`s and the
         leg records until `stop` is set."""
         opener = asyncio.create_task(self.owner.run(stop))
+        # The leg records go to the authority through the node's client (NL-40).
+        self.records.client = getattr(self, 'client', None)
         records = asyncio.create_task(self.records.run(stop))
         checked = probed = 0.0
         try:

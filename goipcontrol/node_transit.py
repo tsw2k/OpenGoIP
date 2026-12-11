@@ -231,6 +231,21 @@ class AuthorityClient:
             raise Invalid('bindings')
         return [listed_binding(item, self.node) for item in items]
 
+    async def report_legs(self, epoch, legs):
+        """Report leg records (NL-27): `accepted` and the `refused` ones by index."""
+        reply = await self.call('POST', self.node_path('legs'), {'epoch': epoch, 'legs': legs})
+        accepted, refused = field(reply, 'accepted'), field(reply, 'refused')
+        if not isinstance(accepted, int) or isinstance(accepted, bool) or not isinstance(refused, list):
+            raise Invalid('leg report reply')
+        for item in refused:
+            if (not isinstance(item, dict) or not isinstance(item.get('index'), int)
+                    or isinstance(item.get('index'), bool) or not 0 <= item['index'] < len(legs)
+                    or not isinstance(item.get('error'), str)):
+                raise Invalid('refused leg record')
+        if accepted + len(refused) != len(legs):
+            raise Invalid('leg report counts')
+        return {'accepted': accepted, 'refused': refused}
+
     async def open(self, route_id, epoch):
         """The next generation of `route_id` and its grant."""
         return granted(await self.call('POST', f'/bindings/{route_id}/open', {'epoch': epoch}), route_id)

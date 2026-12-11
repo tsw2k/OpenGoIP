@@ -191,6 +191,37 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await client.peers()
         self.assertEqual(str(caught.exception), 'invalid reply: reply too long')
 
+    async def test_leg_records_go_to_the_authority_and_its_reply_is_checked(self):
+        answers = []
+        fake, client = await self.authority(lambda method, path, body: answers.pop(0))
+        legs = [{'role': 'owner', 'route_id': 9}, {'role': 'card', 'route_id': 10}]
+        answers.append((200, {'accepted': 1, 'refused': [{'index': 1, 'error': 'not the card end'}]}))
+        self.assertEqual(await client.report_legs(4, legs),
+                         {'accepted': 1, 'refused': [{'index': 1, 'error': 'not the card end'}]})
+        self.assertEqual(fake.requests[0][1:3], ('POST', f'/node-link/v1/nodes/{NODE}/legs'))
+        self.assertEqual(fake.requests[0][4], {'epoch': 4, 'legs': legs})
+        for body in ({'accepted': 2}, {'refused': []}, {'accepted': True, 'refused': []},
+                     {'accepted': 2, 'refused': {}}, {'accepted': 1, 'refused': []},
+                     {'accepted': 1, 'refused': [{'index': 2, 'error': 'x'}]},
+                     {'accepted': 1, 'refused': [{'index': True, 'error': 'x'}]},
+                     {'accepted': 1, 'refused': [{'index': 0}]}, {'accepted': 1, 'refused': [7]}):
+            with self.subTest(reply=body):
+                answers.append((200, body))
+                with self.assertRaises(Invalid):
+                    await client.report_legs(4, legs)
+        # The counts add up, but `accepted` is not a count.
+        for accepted in (2.0, '2'):
+            with self.subTest(accepted=accepted):
+                answers.append((200, {'accepted': accepted, 'refused': []}))
+                with self.assertRaises(Invalid):
+                    await client.report_legs(4, legs)
+        answers.append((200, {'accepted': True, 'refused': []}))
+        with self.assertRaises(Invalid):
+            await client.report_legs(4, legs[:1])
+        answers.append((409, {'error': 'Epoch 3 is not the registered epoch'}))
+        with self.assertRaises(Refused):
+            await client.report_legs(3, legs)
+
     async def test_an_authority_that_does_not_answer_is_unreachable(self):
         fake, client = await self.authority(lambda *args: (200, {}))
         await fake.stop()

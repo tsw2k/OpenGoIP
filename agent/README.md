@@ -202,7 +202,9 @@ replaced, the binding is released or the SIM site stops. The same variable runs 
 
 Both modules also read the server's leg records (`node_link_legs`, NL-39) after the run: each
 leg the Python node held, with who ended it and why. The agent at the other end keeps no
-database; its log holds the same events.
+database; its log holds the same events. The server is also the authority in these tests,
+so they read its join of the route too (NL-40): the Python node's records arrive while the
+legs run, and the agent's end shows as not reported, since the agent does not report yet.
 
 `tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
 a peer without a key or at a reserved address left out, and each peer's key in force by

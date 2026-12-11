@@ -107,6 +107,20 @@ class PythonCardEndTests(AuthorityCase):
         with Connection(self.settings) as db:
             return db.execute("SELECT * FROM node_link_legs WHERE role = 'card' ORDER BY generation").fetchall()
 
+    def reported(self, count, total, seconds=30):
+        """The authority's join of the route once the node reported `total` card records,
+        `count` of them closed (NL-40); this database is both the node's and the authority's."""
+        deadline = time.monotonic() + seconds
+        while True:
+            with Connection(self.settings) as db:
+                row = db.execute("SELECT count(*) FILTER (WHERE closed_at IS NOT NULL) AS closed, count(*) AS total "
+                                 "FROM node_link_leg_reports WHERE role = 'card' AND route_id = ?",
+                                 (self.route,)).fetchone()
+                if row['closed'] >= count and row['total'] >= total:
+                    return authority.route_legs(db, self.route)
+            self.assertLess(time.monotonic(), deadline, f'{dict(row)} card records reported')
+            time.sleep(0.5)
+
     def wait_for_event(self, reason, seconds=10.0):
         deadline = time.monotonic() + seconds
         while not (rows := self.events(reason)):
@@ -182,6 +196,21 @@ class PythonCardEndTests(AuthorityCase):
             connected = db.execute('SELECT count(*) AS n FROM simbank_native_slots WHERE connection_id IS NOT NULL'
                                    ).fetchone()['n']
         self.assertEqual(connected, 1, 'the bank slot outlived the owner channel')
+
+        # The node reports its card records; the authority joins them with the generations it
+        # issued to the gateway agent, which does not report yet (NL-40).
+        joined = self.reported(5, 6)
+        newest = {item['generation']: item for item in joined['generations']}
+        for number in generations(listener):
+            item = newest[number]
+            self.assertIsNotNone(item['issued'], item)
+            self.assertEqual((item['card']['node'], item['card']['peer_node'], item['owner']),
+                             (str(self.node), str(GATEWAY), None))
+            self.assertIn('owner_not_reported', item['findings'])
+        self.assertEqual([newest[number]['card']['close_reason'] for number in generations(listener)[:5]],
+                         ['normal', 'card_lost', 'normal', 'grant_revoked', 'channel_lost'])
+        self.assertIn('open', newest[generations(listener)[5]]['findings'])
+        self.assertEqual(listener.with_prefix('leg_report_refused'), [])
 
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)

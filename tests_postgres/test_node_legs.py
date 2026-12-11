@@ -71,6 +71,46 @@ class NodeLegTests(PostgresCase):
              'path_lost': 1})
         self.assertEqual((row['opened_at'], row['live_at'], row['closed_at']),
                          (START + timedelta(seconds=1), START + timedelta(seconds=2), START + timedelta(seconds=3)))
+        # Three changes, none reported yet (schema 52); the ignored ones raise no revision.
+        self.assertEqual((row['revision'], row['reported_revision']), (3, 0))
+
+    def test_rows_wait_for_the_authority_until_it_had_their_latest_revision(self):
+        """NL-40: the node reports a row again after each change the authority has not had."""
+        old = self.records(epoch=6)
+        old.opened('card', 9, 1, ITEM, TRANSIT, device_id='gw', endpoint=1, delivery='reported')
+        old.flush()
+        records = self.records()
+        for generation in range(2, node_legs.REPORT_ROWS + 4):
+            records.opened('owner', 9, generation, ITEM, TRANSIT, binding='gw-line', device_id='gw')
+        records.flush()
+        batch = records.unreported()
+        self.assertEqual(len(batch), node_legs.REPORT_ROWS)
+        self.assertEqual((batch[0]['role'], batch[0]['epoch'], batch[0]['generation']), ('card', 6, 1))
+        item = node_legs.report_item(batch[1])
+        self.assertEqual((item['role'], item['epoch'], item['generation'], item['peer_node'], item['opened_at'],
+                          item['closed_at'], item['path']),
+                         ('owner', 7, 2, str(TRANSIT), (START + timedelta(seconds=1)).timestamp(), None, None))
+        records.mark_reported(batch)
+        self.assertEqual([row['generation'] for row in records.unreported()], [node_legs.REPORT_ROWS + 1,
+                                                                                node_legs.REPORT_ROWS + 2,
+                                                                                node_legs.REPORT_ROWS + 3])
+        records.mark_reported(records.unreported())
+        self.assertEqual(records.unreported(), [])
+        # A row that changed after its batch was read keeps waiting: the revision sent is older.
+        records.closed('owner', 9, 2, 'local', 'normal', bank_lost=False)
+        records.flush()
+        records.mark_reported([dict(batch[1], revision=1)])
+        self.assertEqual([(row['generation'], row['revision']) for row in records.unreported()], [(2, 2)])
+        # Marks that arrive out of order keep the newest revision.
+        newest = records.unreported()
+        records.mark_reported(newest)
+        records.mark_reported([dict(newest[0], revision=1)])
+        self.assertEqual(records.unreported(), [])
+        # The restart's close of the earlier epoch's row is a change to report too.
+        self.assertEqual(records.close_previous(), 1)
+        row, = records.unreported()
+        self.assertEqual((row['epoch'], row['closed_by'], row['revision']), (6, 'restart', 2))
+        self.assertEqual(node_legs.report_item(row)['close_reason'], 'node_restarted')
 
     def test_a_card_leg_of_an_unknown_device_and_both_roles_of_one_generation(self):
         records = self.records()
@@ -155,6 +195,28 @@ class NodeLegTests(PostgresCase):
                           'route_id=99999999999999999999'):
                 with self.subTest(query=query):
                     self.assertEqual(admin.get('/api/v1/node-link-legs?' + query).status_code, 422)
+
+    def test_administrators_read_the_authoritys_join_of_a_route(self):
+        """NL-40 at the authority's host: the portal serves the join of one route."""
+        from goipcontrol import node_authority as authority
+
+        self.seed_user()
+        self.seed_user('viewer', 'viewer')
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, '127.7.1.1')
+            authority.enroll(db, SIM, '127.7.1.2')
+            route = authority.add_binding(db, name='binding-remote', gateway_node=GATEWAY, gateway_wire_id=401,
+                                          sim_node=SIM, sim_wire_id=501)
+        with self.client() as admin, self.client() as viewer:
+            self.login(admin)
+            self.login(viewer, 'viewer')
+            self.assertEqual(viewer.get(f'/api/v1/node-link-routes/{route}').status_code, 403)
+            joined = admin.get(f'/api/v1/node-link-routes/{route}?limit=5').json()
+            self.assertEqual((joined['route_id'], joined['name'], joined['sim_node'], joined['generations']),
+                             (route, 'binding-remote', str(SIM), []))
+            for path, status in ((f'{route + 1}', 404), ('x', 404), (f'{route}?limit=0', 422)):
+                with self.subTest(path=path):
+                    self.assertEqual(admin.get('/api/v1/node-link-routes/' + path).status_code, status)
 
     def test_records_of_legs_that_ended_long_ago_are_pruned(self):
         records = self.records()

@@ -72,6 +72,19 @@ class PythonOwnerEndTests(AuthorityCase):
         with Connection(self.settings) as db:
             return db.execute("SELECT * FROM node_link_legs WHERE role = 'owner' ORDER BY generation").fetchall()
 
+    def reported(self, count, seconds=30):
+        """The authority's join of the route once the node reported `count` closed owner records
+        (NL-40); this database is both the node's and the authority's."""
+        deadline = time.monotonic() + seconds
+        while True:
+            with Connection(self.settings) as db:
+                closed = db.execute("SELECT count(*) AS n FROM node_link_leg_reports WHERE role = 'owner' "
+                                    'AND route_id = ? AND closed_at IS NOT NULL', (self.route,)).fetchone()['n']
+                if closed >= count:
+                    return authority.route_legs(db, self.route)
+            self.assertLess(time.monotonic(), deadline, f'{closed} of {count} owner records reported')
+            time.sleep(0.5)
+
     def start(self):
         listener = self.listener()
         listener.wait_for('authority_registered epoch=')
@@ -126,6 +139,21 @@ class PythonOwnerEndTests(AuthorityCase):
         time.sleep(2)
         self.assertEqual(len(sim.with_prefix('leg_opened')), opened, 'no OPEN after the release')
         line.close()
+
+        # The node reports its records; the authority joins them with the generations it
+        # issued. The SIM agent does not report yet, so no card end is joined (NL-40).
+        joined = self.reported(4)
+        self.assertEqual([item['generation'] for item in joined['generations']], [4, 3, 2, 1])
+        for item in joined['generations']:
+            self.assertEqual((item['issued']['transit_node'], item['owner']['node'], item['owner']['peer_node']),
+                             (None, str(self.node), str(SIM)), item)
+            self.assertIsNone(item['card'])
+            self.assertIn('card_not_reported', item['findings'])
+            self.assertNotIn('open', item['findings'])
+        self.assertEqual([(item['owner']['closed_by'], item['owner']['close_reason'], item['owner']['bank_lost'])
+                          for item in joined['generations'][1:]],
+                         [('remote', 'normal', False), ('remote', 'card_lost', True), ('local', 'normal', False)])
+        self.assertEqual(listener.with_prefix('leg_report_refused'), [])
 
         self.assertEqual(sim.stop(), 0, sim.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)
@@ -189,6 +217,16 @@ class PythonOwnerEndTests(AuthorityCase):
         line.close()
         listener.wait_for('route_closed binding=binding-remote', 2, seconds=20)
         self.assertIn('bank_lost=False', listener.with_prefix('route_closed')[1])
+        # The authority recorded each generation and the renewals of the first; the node's
+        # report carries the path estimate (NL-40).
+        joined = self.reported(2)
+        second_issued, first_issued = (item['issued'] for item in joined['generations'])
+        self.assertGreaterEqual(first_issued['renewals'], 2)
+        self.assertEqual(second_issued['renewals'], 0)
+        self.assertGreater(first_issued['not_after'], first_issued['issued_at'])
+        owner = joined['generations'][1]['owner']
+        self.assertEqual((owner['closed_by'], owner['close_reason']), ('channel', 'channel_lost'))
+        self.assertGreaterEqual(owner['path']['samples'], 3)
 
         self.assertEqual(sim.stop(), 0, sim.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)

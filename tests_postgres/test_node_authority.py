@@ -639,6 +639,158 @@ class NodeAuthorityTests(PostgresCase):
         self.assertEqual(self.call('POST', f'/bindings/{self.route}/grant', {'epoch': 4, 'generation': 2})[0], 409)
         self.assertEqual(self.call('POST', f'/bindings/{self.route}/grant', {'epoch': 5})[0], 400)
 
+    def leg(self, generation, role='owner', **fields):
+        record = {'role': role, 'epoch': 5, 'route_id': self.route, 'generation': generation,
+                  'peer_node': str(SIM if role == 'owner' else GATEWAY), 'delivery': 'reported',
+                  'opened_at': self.now - 30, 'live_at': self.now - 29}
+        return {**record, **fields}
+
+    def report(self, legs, node=GATEWAY, epoch=5):
+        return self.call('POST', f'/nodes/{node}/legs', {'epoch': epoch, 'legs': legs}, node=node)
+
+    def test_the_authority_joins_both_ends_records_of_each_generation(self):
+        """NL-27, NL-40: each issued generation is recorded; each end reports its records,
+        refused one by one; a record keeps its first close; the join shows what is missing."""
+        self.register()
+        self.register(SIM, epoch=3)
+        _, first = self.open()
+        renewed = self.call('POST', f'/bindings/{self.route}/grant', {'epoch': 5, 'generation': 1})[1]
+        self.open()
+        self.open()
+        with Connection(self.settings) as db:
+            issued = db.execute('SELECT generation, gateway_epoch, transit_node, issued_at, not_after, renewals '
+                                'FROM node_link_generations WHERE route_id = ? ORDER BY generation',
+                                (self.route,)).fetchall()
+        self.assertEqual([(row['generation'], row['gateway_epoch'], row['transit_node'], row['renewals'])
+                          for row in issued], [(1, 5, None, 1), (2, 5, None, 0), (3, 5, None, 0)])
+        self.assertEqual(issued[0]['issued_at'], authority.moment(first['issued_at']))
+        self.assertEqual(issued[0]['not_after'], authority.moment(renewed['not_after']))
+
+        closed = {'closed_at': self.now - 10, 'closed_by': 'remote', 'close_reason': 'card_lost'}
+        path = {'rtt_us': 41000, 'rttvar_us': 9000, 'samples': 6, 'lost': 0}
+        status, reply = self.report([
+            self.leg(1, **closed, bank_lost=True, exchange_open=True, observed='bank_card_tcp_unacked', path=path),
+            self.leg(2),
+            self.leg(9),
+            self.leg(1, role='card'),
+            dict(self.leg(1), role='bank'),
+            self.leg(3, epoch=6),
+        ])
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply['accepted'], 2)
+        self.assertEqual([(item['index'], item['error']) for item in reply['refused']], [
+            (2, f'Generation 9 of route {self.route} was not issued'),
+            (3, f'This node is not the card end of route {self.route}'),
+            (4, '`role` must be owner or card'),
+            (5, 'Epoch 6 is newer than the registered epoch')])
+        # The card end reports from an earlier epoch too: the restart closed that leg.
+        status, reply = self.report([
+            self.leg(1, role='card', epoch=3, closed_at=self.now - 11, closed_by='local', close_reason='normal',
+                     exchange_open=False),
+            self.leg(2, role='card', epoch=2, closed_at=self.now - 5, closed_by='restart',
+                     close_reason='node_restarted')], node=SIM, epoch=3)
+        self.assertEqual((status, reply), (200, {'accepted': 2, 'refused': []}))
+        # A record of the same leg from an earlier epoch: the join shows the latest epoch's.
+        self.assertEqual(self.report([self.leg(1, role='card', epoch=2)], node=SIM, epoch=3)[1]['accepted'], 1)
+        # A later report of a closed record changes nothing; an open one gets its close.
+        self.report([self.leg(1, closed_at=self.now, closed_by='local', close_reason='normal', bank_lost=False,
+                              path=None),
+                     self.leg(2, closed_at=self.now - 4, closed_by='channel', close_reason='channel_lost',
+                              bank_lost=True)])
+
+        with Connection(self.settings) as db:
+            joined = authority.route_legs(db, self.route)
+            self.assertEqual(authority.route_legs(db, self.route, limit=1)['generations'][0]['generation'], 3)
+        self.assertEqual((joined['route_id'], joined['name'], joined['gateway_node'], joined['sim_node'],
+                          joined['generation']), (self.route, 'binding-remote', str(GATEWAY), str(SIM), 3))
+        third, second, first = joined['generations']
+        self.assertEqual((first['owner']['closed_by'], first['owner']['close_reason'], first['owner']['bank_lost'],
+                          first['owner']['exchange_open'], first['owner']['observed'], first['owner']['path']),
+                         ('remote', 'card_lost', True, True, 'bank_card_tcp_unacked', path))
+        self.assertEqual((first['card']['node'], first['card']['epoch'], first['card']['closed_by']),
+                         (str(SIM), 3, 'local'))
+        self.assertEqual(first['issued']['renewals'], 1)
+        self.assertEqual(first['findings'], ['outcome_unknown'])
+        self.assertEqual((second['owner']['closed_by'], second['owner']['bank_lost'], second['card']['closed_by']),
+                         ('channel', True, 'restart'))
+        self.assertEqual(second['findings'], ['outcome_unknown'])
+        self.assertEqual((third['owner'], third['card'], third['findings']), (None, None, ['owner_not_reported']))
+
+        # An open owner record whose card end never reported.
+        self.report([self.leg(3)])
+        with Connection(self.settings) as db:
+            third = authority.route_legs(db, self.route)['generations'][0]
+        self.assertEqual(third['findings'], ['card_not_reported', 'open'])
+        # Without an OPEN_ACK the owner cannot tell whether the card end held the leg.
+        self.open()
+        self.report([self.leg(4, live_at=None)])
+        with Connection(self.settings) as db:
+            self.assertEqual(authority.route_legs(db, self.route)['generations'][0]['findings'], ['open'])
+            third = authority.route_legs(db, self.route)['generations'][1]
+
+        # The portal's read is for administrators; the CLI prints the same join.
+        with Connection(self.settings) as db:
+            admin = {'role': 'admin'}
+            self.assertEqual(authority.read_route_legs(db, admin, str(self.route), {})['generations'][1], third)
+            self.assertEqual(len(authority.read_route_legs(db, admin, str(self.route), {'limit': '2'})['generations']),
+                             2)
+            for user, route, query, status in (({'role': 'operator'}, str(self.route), {}, 403),
+                                               (admin, 'x', {}, 404), (admin, '999999', {}, 404),
+                                               (admin, str(self.route), {'limit': '0'}, 422),
+                                               (admin, str(self.route), {'limit': '101'}, 422)):
+                with self.subTest(user=user, route=route, query=query):
+                    with self.assertRaises(Exception) as caught:
+                        authority.read_route_legs(db, user, route, query)
+                    self.assertEqual(caught.exception.status, status)
+        printed = subprocess.run([sys.executable, '-m', 'goipcontrol', 'node-route-legs', str(self.route),
+                                  '--limit', '2'], capture_output=True, text=True,
+                                 env={**os.environ, 'GOIP_DATABASE_URL': self.settings.database_url.get_secret_value()})
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        self.assertEqual(json.loads(printed.stdout)['generations'][1:], [third])
+
+    def test_leg_reports_that_the_authority_refuses(self):
+        self.register()
+        self.register(SIM, epoch=3)
+        self.open()
+        good = self.leg(1)
+        self.assertEqual(self.report([good], epoch=4)[0], 409)
+        self.assertEqual(self.call('POST', f'/nodes/{SIM}/legs', {'epoch': 5, 'legs': [good]})[0], 403)
+        self.assertEqual(self.report([])[0], 400)
+        self.assertEqual(self.report([good] * (authority.LEG_REPORTS + 1))[0], 400)
+        self.assertEqual(self.call('POST', f'/nodes/{GATEWAY}/legs', {'epoch': 5, 'legs': {}})[0], 400)
+        # Records of the wrong form are refused one by one.
+        bad = [dict(good, extra=1), {'role': 'owner'}, dict(good, route_id=True), dict(good, route_id=0),
+               dict(good, epoch=0), dict(good, generation=2 ** 32), dict(good, peer_node=7),
+               dict(good, peer_node='not a node'), dict(good, opened_at='now'), dict(good, opened_at=None),
+               dict(good, live_at=self.now + 500 * 86400), dict(good, delivery='maybe'),
+               dict(good, closed_at=self.now), dict(good, closed_by='local', close_reason='normal'),
+               dict(good, closed_at=self.now, closed_by='local', close_reason='no spaces'),
+               dict(good, closed_at=self.now, closed_by='later', close_reason='normal'),
+               dict(good, closed_at=self.now, closed_by='local', close_reason='x' * 65),
+               dict(good, observed='x' * 257), dict(good, observed='line\nbreak'), dict(good, bank_lost='yes'),
+               dict(good, exchange_open=1),
+               dict(good, path={'rtt_us': 1}),
+               dict(good, path={'rtt_us': -1, 'rttvar_us': 0, 'samples': 1, 'lost': 0}),
+               dict(good, path={'rtt_us': 1, 'rttvar_us': 0, 'samples': 2 ** 31, 'lost': 0}), 'leg']
+        for start in range(0, len(bad), authority.LEG_REPORTS):
+            batch = bad[start:start + authority.LEG_REPORTS]
+            status, reply = self.report(batch)
+            self.assertEqual(status, 200, reply)
+            self.assertEqual((reply['accepted'], [item['index'] for item in reply['refused']]),
+                             (0, list(range(len(batch)))), [item['error'] for item in reply['refused']])
+        # Only the owner end reports a bank loss or a path, from the node that is the card end too.
+        card = self.leg(1, role='card', epoch=3)
+        status, reply = self.report([dict(card, bank_lost=False),
+                                     dict(card, path={'rtt_us': 1, 'rttvar_us': 0, 'samples': 1, 'lost': 0})],
+                                    node=SIM, epoch=3)
+        self.assertEqual((status, [(item['index'], item['error']) for item in reply['refused']]),
+                         (200, [(0, 'Only the owner end reports `bank_lost`'),
+                                (1, 'Only the owner end reports a path, with at most 2^31 samples')]))
+        with Connection(self.settings) as db:
+            count = db.execute('SELECT count(*) AS n FROM node_link_leg_reports').fetchone()['n']
+        self.assertEqual(count, 0)
+        self.assertEqual(self.report([good]), (200, {'accepted': 1, 'refused': []}))
+
     def test_release_raises_the_generation_and_stops_opens(self):
         self.register()
         self.open()
