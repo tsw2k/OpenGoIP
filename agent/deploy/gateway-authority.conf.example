@@ -1,0 +1,76 @@
+# opengoip-agent on a gateway site that takes its cross-site bindings from a node
+# authority (Node Link NL-27), and its peers with them. The authority runs on 10.70.0.9
+# inside the same WireGuard network; the SIM site of sim-site.conf.example uses the same
+# two lines, `authority` and `authority_interval`, and drops its [peer] and [card] sections.
+#
+# On the authority host, as the operator (the node ids are the `node` lines of the sites):
+#   python -m goipcontrol node-grant-key
+#   python -m goipcontrol node-enroll 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181 10.70.0.1 \
+#     --wg-public-key "$(cat gateway.pub)" --wg-endpoint gw.example.net:51820
+#   python -m goipcontrol node-enroll 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f 10.70.0.2 \
+#     --wg-public-key "$(cat sim-site.pub)"
+#   python -m goipcontrol node-binding-add binding-remote \
+#     --gateway-node 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181 --line-wire 102 \
+#     --sim-node 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f --bank-wire 501 --ghsfvt-long
+#
+# Install as /etc/opengoip-agent/agent.conf (mode 0600) and check it with:
+#   opengoip-agent --config /etc/opengoip-agent/agent.conf --check
+
+node = 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181
+epoch_file = /var/lib/opengoip-agent/epoch
+
+device_networks = 192.168.10.0/24
+transports = tcp:56012, tcp_rc4:56212
+
+# The authority knows the node by this source address, pinned at enrollment. It names the
+# node's peers: the nodes that share a live binding with it, each with its tunnel address
+# and, once it registered, its listen port. So there is no [peer] section here.
+tunnel_address = 10.70.0.1
+listen = 7400
+authority = 10.70.0.9:7401
+authority_interval = 30
+# The WireGuard peers of the authority's peer list: each peer's key, its tunnel address
+# as the only allowed IP and its endpoint. The agent holds no WireGuard key; root applies
+# the file with opengoip-wg (agent/wireguard/deploy/opengoip-wg-peers.path and .service).
+# /etc/wireguard/wg0.conf holds this site's interface, its private key and the authority's
+# peer.
+wireguard_peers = /run/opengoip-agent/wg-peers.conf
+
+[endpoint]
+generation = gw-1-line-1
+device_id = gw-1
+ordinal = 1
+role = line
+wire_id = 101
+transport = tcp_rc4
+password = change-me
+key = change-me-too
+source_ip = 192.168.10.20
+
+[endpoint]
+generation = bank-1-slot-1
+device_id = bank-1
+ordinal = 1
+role = bank
+wire_id = 201
+transport = tcp
+password = change-me
+
+[endpoint]
+generation = gw-1-line-2
+device_id = gw-1
+ordinal = 2
+role = line
+wire_id = 102
+transport = tcp_rc4
+password = change-me
+key = change-me-too
+source_ip = 192.168.10.20
+
+# A binding with a local bank slot stays in the file. Line 2 (wire 102) gets its bank slot
+# on the SIM site from the authority's binding-remote.
+[binding]
+id = binding-local
+line_wire = 101
+bank_wire = 201
+ghsfvt_long = true

@@ -1,0 +1,74 @@
+# opengoip-agent on a gateway site: a GoIP connects here as the line device, and the
+# route owner of its bindings runs here. The bank slot of binding-remote is on the SIM
+# site below, reached through the WireGuard tunnel.
+#
+# Install as /etc/opengoip-agent/agent.conf (mode 0600) and check it with:
+#   opengoip-agent --config /etc/opengoip-agent/agent.conf --check
+
+node = 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181
+epoch_file = /var/lib/opengoip-agent/epoch
+
+# Devices may connect from the site LAN only.
+device_networks = 192.168.10.0/24
+transports = tcp:56012, tcp_rc4:56212
+
+# This node's WireGuard address. With a listen port the node is public: the SIM site,
+# which is behind NAT, dials it.
+tunnel_address = 10.70.0.1
+listen = 7400
+
+[peer]
+node = 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f
+address = 10.70.0.2
+
+[endpoint]
+generation = gw-1-line-1
+device_id = gw-1
+ordinal = 1
+role = line
+wire_id = 101
+transport = tcp_rc4
+password = change-me
+key = change-me-too
+source_ip = 192.168.10.20
+
+# The local bank slot of binding-local.
+[endpoint]
+generation = bank-1-slot-1
+device_id = bank-1
+ordinal = 1
+role = bank
+wire_id = 201
+transport = tcp
+password = change-me
+
+[endpoint]
+generation = gw-1-line-2
+device_id = gw-1
+ordinal = 2
+role = line
+wire_id = 102
+transport = tcp_rc4
+password = change-me
+key = change-me-too
+source_ip = 192.168.10.20
+
+[binding]
+id = binding-local
+line_wire = 101
+bank_wire = 201
+ghsfvt_long = true
+
+# Line 2 uses bank wire 501 on the SIM site. The grant must match the SIM site's
+# [card] section until the authority signs grants.
+[binding]
+id = binding-remote
+line_wire = 102
+bank_wire = 501
+ghsfvt_long = true
+sim_node = 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f
+route_id = 1
+grant = shared-grant-for-binding-remote
+# The highest path RTT the line's modem and card tolerate, in ms (NL-23). Without it
+# the route may take up to 2000 ms, the relay's GET RESPONSE repeat gap.
+# rtt_limit_ms = 2000

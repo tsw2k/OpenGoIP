@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     softsim_wrapping_key: SecretStr | None = None
     integration_wrapping_key: SecretStr | None = None
     gateway_wrapping_key: SecretStr | None = None
+    node_authority_wrapping_key: SecretStr | None = None
     server_ipv4: str | None = None
 
     @field_validator('server_ipv4')
@@ -27,6 +28,13 @@ class Settings(BaseSettings):
     def validate_gateway_key(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and not re.fullmatch('[0-9a-fA-F]{64}', value.get_secret_value()):
             raise ValueError('Gateway registration requires a 256-bit wrapping key in hexadecimal')
+        return value
+
+    @field_validator('node_authority_wrapping_key')
+    @classmethod
+    def validate_node_authority_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not re.fullmatch('[0-9a-fA-F]{64}', value.get_secret_value()):
+            raise ValueError('The Node Link authority requires a separate 256-bit wrapping key in hexadecimal')
         return value
 
     @field_validator('integration_wrapping_key')

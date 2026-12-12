@@ -3,8 +3,10 @@
 Implements NODE_LINK_PROTOCOL_SPEC_EN.md revision 0.2 for envelopes and route
 endpoints. Inner device frames travel verbatim: they are validated with the
 existing SignedFrame and ControlFrame decoders and no inner byte is changed.
-The channel (mutual TLS or WireGuard), the HELLO exchange policy and grant
-signatures belong to later phases; a grant is carried here as opaque bytes.
+A grant is carried here as opaque bytes; `node_grant` signs and checks it.
+`TransitTable` holds a transit node's forwarding entries (NL-10). The channel,
+plain TCP inside WireGuard with the HELLO exchange of NL-38, is
+`goipcontrol.node_link_channel`.
 """
 
 from collections import deque
@@ -631,6 +633,143 @@ class RouteTable:
             return Outcome('drop', reply=self.refusal(envelope, ErrorCode.UNKNOWN_ROUTE),
                            reason=ErrorCode.UNKNOWN_ROUTE)
         return endpoint.receive(envelope)
+
+
+@dataclass
+class TransitEntry:
+    """Transit node: the forwarding entry of one route (NL-10)."""
+
+    generation: int
+    gateway: UUID
+    sim: UUID
+    gateway_epoch: int
+    sim_epoch: int | None = None
+
+
+@dataclass(frozen=True)
+class TransitEvent:
+    """What happened to a forwarding entry: `opened`, `refused` or `closed`, and why."""
+
+    kind: str
+    route_id: int
+    generation: int
+    reason: str | None = None
+
+
+class TransitTable:
+    """The forwarding entries of a transit node (NL-10).
+
+    The transit node runs no route state machine and makes no fencing decision for the
+    ends. It takes an `OPEN` with `hops` 0 whose descriptor names it, only from the
+    descriptor's gateway node and only with a grant that `check` accepts, installs or
+    replaces the route's entry and passes the `OPEN` on to the SIM node. Every other
+    envelope of the route goes from one end to the other with `hops` raised by one.
+
+    `send(node, envelope)` hands an envelope to the channel of `node` and returns False when
+    it cannot; `check(route_id, generation, descriptor, grant)` returns None for a grant
+    that names this node as transit node, or the reason it does not.
+    """
+
+    def __init__(self, node, epoch):
+        self.node = node_uuid(node)
+        self.table = RouteTable(epoch)
+        self.entries = {}
+
+    def receive(self, peer, envelope, check, send):
+        """An envelope from node `peer`; the events it caused.
+
+        This node has no card device end: an `OPEN` that is not for it as transit node is
+        refused with `ERROR(unknown_route)`, or `ERROR(malformed)` when its descriptor does
+        not decode, and installs nothing."""
+        if envelope.type == Type.OPEN:
+            try:
+                descriptor, grant = read_open(envelope)
+            except NodeLinkError:
+                return self.refuse(peer, envelope, ErrorCode.MALFORMED, send)
+            if descriptor.transit_node is not None and envelope.hops == 0:
+                return [self.accept(peer, envelope, descriptor, grant, check, send)]
+            return self.refuse(peer, envelope, ErrorCode.UNKNOWN_ROUTE, send)
+        if envelope.route_id in self.entries:
+            return self.forward(peer, envelope, send)
+        # A route this node does not carry; CLOSE and ERROR get no reply.
+        if envelope.route_id:
+            reply = self.table.dispatch(envelope).reply
+            if reply is not None:
+                send(peer, reply)
+        return []
+
+    def refuse(self, peer, envelope, code, send):
+        reply = self.table.refusal(envelope, code)
+        if reply is not None:
+            send(peer, reply)
+        return []
+
+    def accept(self, peer, envelope, descriptor, grant, check, send):
+        route_id, generation = envelope.route_id, envelope.generation
+
+        def refuse(code, reason):
+            self.entries.pop(route_id, None)
+            self.refuse(peer, envelope, code, send)
+            return TransitEvent('refused', route_id, generation, reason)
+
+        if peer != descriptor.gateway_node:
+            return refuse(ErrorCode.GRANT_INVALID, 'path')
+        if descriptor.transit_node != self.node:
+            return refuse(ErrorCode.GRANT_INVALID, 'not_transit')
+        reason = check(route_id, generation, descriptor, grant)
+        if reason is not None:
+            return refuse(ErrorCode.GRANT_INVALID, reason)
+        if not send(descriptor.sim_node, envelope.forwarded()):
+            return refuse(ErrorCode.UNKNOWN_ROUTE, 'unreachable')
+        self.entries[route_id] = TransitEntry(generation, descriptor.gateway_node, descriptor.sim_node,
+                                              envelope.epoch)
+        return TransitEvent('opened', route_id, generation)
+
+    def forward(self, peer, envelope, send):
+        route_id = envelope.route_id
+        entry = self.entries[route_id]
+        if peer == entry.gateway:
+            onward = entry.sim
+        elif peer == entry.sim:
+            onward = entry.gateway
+        else:
+            return self.refuse(peer, envelope, ErrorCode.UNKNOWN_ROUTE, send)
+        current = envelope.generation == entry.generation
+        if current and peer == entry.sim and envelope.type == Type.OPEN_ACK:
+            entry.sim_epoch = envelope.epoch
+        try:
+            forwarded = envelope.forwarded()
+        except NodeLinkError:
+            # It has crossed a transit node already (NL-10, NL-12).
+            return self.refuse(peer, envelope, ErrorCode.MALFORMED, send)
+        if not send(onward, forwarded):
+            return self.close(route_id, 'unreachable', send)
+        if current and envelope.type in (Type.CLOSE, Type.ERROR):
+            del self.entries[route_id]
+            return [TransitEvent('closed', route_id, entry.generation, 'closed')]
+        return []
+
+    def close(self, route_id, reason, send):
+        """Close the route at both ends and remove its entry: `CLOSE(card_lost)` toward the
+        gateway node and `CLOSE(line_lost)` toward the SIM node, each with the entry's
+        generation and the epoch the other end last sent, so that the end's fencing takes it."""
+        entry = self.entries.pop(route_id, None)
+        if entry is None:
+            return []
+        sim_epoch = entry.sim_epoch if entry.sim_epoch is not None else self.table.epoch
+        for node, direction, epoch, code in (
+                (entry.gateway, Direction.LINE, sim_epoch, CloseReason.CARD_LOST),
+                (entry.sim, Direction.CARD, entry.gateway_epoch, CloseReason.LINE_LOST)):
+            send(node, Envelope(Type.CLOSE, route_id, entry.generation, epoch, 0, direction, 1,
+                                reason_payload(code)))
+        return [TransitEvent('closed', route_id, entry.generation, reason)]
+
+    def channel_lost(self, peer, send):
+        """The channel to node `peer` is gone: close every route that runs through it."""
+        events = []
+        for route_id in [route for route, entry in self.entries.items() if peer in (entry.gateway, entry.sim)]:
+            events.extend(self.close(route_id, 'channel_lost', send))
+        return events
 
 
 class DeliveryTracker:

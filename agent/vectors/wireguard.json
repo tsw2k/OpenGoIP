@@ -1,0 +1,368 @@
+{
+ "endpoints": [
+  {
+   "text": "203.0.113.5:51820",
+   "valid": true
+  },
+  {
+   "text": "wg.example.net:1",
+   "valid": true
+  },
+  {
+   "text": "a-b.c:65535",
+   "valid": true
+  },
+  {
+   "text": "[2001:db8::1]:51820",
+   "valid": true
+  },
+  {
+   "text": "localhost:51820",
+   "valid": true
+  },
+  {
+   "text": "A.EXAMPLE.NET:51820",
+   "valid": true
+  },
+  {
+   "text": "[::ffff:192.0.2.1]:51820",
+   "valid": true
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.example:1",
+   "valid": true
+  },
+  {
+   "text": "1a.example:2",
+   "valid": true
+  },
+  {
+   "text": "203.0.113.5",
+   "valid": false
+  },
+  {
+   "text": "203.0.113.5:0",
+   "valid": false
+  },
+  {
+   "text": "203.0.113.5:65536",
+   "valid": false
+  },
+  {
+   "text": "203.0.113.5:051820",
+   "valid": false
+  },
+  {
+   "text": ":51820",
+   "valid": false
+  },
+  {
+   "text": "2001:db8::1:51820",
+   "valid": false
+  },
+  {
+   "text": "[203.0.113.5]:51820",
+   "valid": false
+  },
+  {
+   "text": "-wg.example.net:51820",
+   "valid": false
+  },
+  {
+   "text": "wg-.example.net:51820",
+   "valid": false
+  },
+  {
+   "text": "wg..example:51820",
+   "valid": false
+  },
+  {
+   "text": "wg example:51820",
+   "valid": false
+  },
+  {
+   "text": "wg.example:51820\nAllowedIPs = 0.0.0.0/0",
+   "valid": false
+  },
+  {
+   "text": "wg.example:51820 # x",
+   "valid": false
+  },
+  {
+   "text": "999.1.1.1:51820",
+   "valid": false
+  },
+  {
+   "text": "01.2.3.4:51820",
+   "valid": false
+  },
+  {
+   "text": "1.2.3:51820",
+   "valid": false
+  },
+  {
+   "text": "wg.example.:51820",
+   "valid": false
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.example:1",
+   "valid": false
+  },
+  {
+   "text": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.ab:1",
+   "valid": false
+  },
+  {
+   "text": "[fe80::1%eth0]:51820",
+   "valid": false
+  },
+  {
+   "text": "[]:51820",
+   "valid": false
+  },
+  {
+   "text": "wg.example:",
+   "valid": false
+  },
+  {
+   "text": "wg.example:+1",
+   "valid": false
+  },
+  {
+   "text": "wg.example:99999",
+   "valid": false
+  },
+  {
+   "text": "wg_x.example:1",
+   "valid": false
+  },
+  {
+   "text": "b\u00fccher.example:1",
+   "valid": false
+  },
+  {
+   "text": "[2001:db8::1]",
+   "valid": false
+  },
+  {
+   "text": "1.2.3.4:5:6",
+   "valid": false
+  }
+ ],
+ "files": [
+  {
+   "name": "empty",
+   "nat": false,
+   "own": null,
+   "peers": [],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n"
+  },
+  {
+   "name": "own_key_only",
+   "nat": true,
+   "own": "0707070707070707070707070707070707070707070707070707070707070707",
+   "peers": [],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n\n[Interface]\n# the public key this node's interface holds now\nPublicKey = BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n"
+  },
+  {
+   "name": "direct_public",
+   "nat": false,
+   "own": "0707070707070707070707070707070707070707070707070707070707070707",
+   "peers": [
+    {
+     "address": "10.70.0.3",
+     "endpoint": null,
+     "node": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
+     "public_key": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+   ],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n\n[Interface]\n# the public key this node's interface holds now\nPublicKey = BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n\n[Peer]\n# node 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f\nPublicKey = MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=\nAllowedIPs = 10.70.0.3/32\n"
+  },
+  {
+   "name": "nat_keeps_endpoints_alive",
+   "nat": true,
+   "own": "0707070707070707070707070707070707070707070707070707070707070707",
+   "peers": [
+    {
+     "address": "10.70.0.9",
+     "endpoint": "transit.example.net:51820",
+     "node": "5a5a5a5a-1111-4222-8333-444455556666",
+     "public_key": "9999999999999999999999999999999999999999999999999999999999999999"
+    },
+    {
+     "address": "10.70.0.2",
+     "endpoint": "203.0.113.2:51820",
+     "node": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+     "public_key": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+     "address": "10.70.0.3",
+     "endpoint": null,
+     "node": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
+     "public_key": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+   ],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n\n[Interface]\n# the public key this node's interface holds now\nPublicKey = BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n\n[Peer]\n# node 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181\nPublicKey = IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=\nAllowedIPs = 10.70.0.2/32\nEndpoint = 203.0.113.2:51820\nPersistentKeepalive = 25\n\n[Peer]\n# node 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f\nPublicKey = MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=\nAllowedIPs = 10.70.0.3/32\n\n[Peer]\n# node 5a5a5a5a-1111-4222-8333-444455556666\nPublicKey = mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk=\nAllowedIPs = 10.70.0.9/32\nEndpoint = transit.example.net:51820\nPersistentKeepalive = 25\n"
+  },
+  {
+   "name": "public_keeps_none_alive",
+   "nat": false,
+   "own": null,
+   "peers": [
+    {
+     "address": "10.70.0.9",
+     "endpoint": "[2001:db8::9]:51820",
+     "node": "5a5a5a5a-1111-4222-8333-444455556666",
+     "public_key": "9999999999999999999999999999999999999999999999999999999999999999"
+    },
+    {
+     "address": "10.70.0.2",
+     "endpoint": "203.0.113.2:51820",
+     "node": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+     "public_key": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+   ],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n\n[Peer]\n# node 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181\nPublicKey = IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=\nAllowedIPs = 10.70.0.2/32\nEndpoint = 203.0.113.2:51820\n\n[Peer]\n# node 5a5a5a5a-1111-4222-8333-444455556666\nPublicKey = mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk=\nAllowedIPs = 10.70.0.9/32\nEndpoint = [2001:db8::9]:51820\n"
+  },
+  {
+   "name": "address_order",
+   "nat": true,
+   "own": null,
+   "peers": [
+    {
+     "address": "10.70.1.0",
+     "endpoint": null,
+     "node": "a1a1a1a1-0000-4000-8000-000000000001",
+     "public_key": "1010101010101010101010101010101010101010101010101010101010101010"
+    },
+    {
+     "address": "10.70.0.255",
+     "endpoint": null,
+     "node": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
+     "public_key": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+     "address": "10.70.0.20",
+     "endpoint": null,
+     "node": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+     "public_key": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+     "address": "10.70.0.3",
+     "endpoint": null,
+     "node": "5a5a5a5a-1111-4222-8333-444455556666",
+     "public_key": "9999999999999999999999999999999999999999999999999999999999999999"
+    }
+   ],
+   "text": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n\n[Peer]\n# node 5a5a5a5a-1111-4222-8333-444455556666\nPublicKey = mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk=\nAllowedIPs = 10.70.0.3/32\n\n[Peer]\n# node 6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181\nPublicKey = IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=\nAllowedIPs = 10.70.0.20/32\n\n[Peer]\n# node 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f\nPublicKey = MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=\nAllowedIPs = 10.70.0.255/32\n\n[Peer]\n# node a1a1a1a1-0000-4000-8000-000000000001\nPublicKey = EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA=\nAllowedIPs = 10.70.1.0/32\n"
+  }
+ ],
+ "format": 1,
+ "header": "# WireGuard peers from the OpenGoIP node authority (Node Link NL-12).\n",
+ "keepalive_seconds": 25,
+ "keys": [
+  {
+   "key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "text": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  },
+  {
+   "key": "2222222222222222222222222222222222222222222222222222222222222222",
+   "text": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI="
+  },
+  {
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "text": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+  },
+  {
+   "key": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+   "text": "4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8="
+  },
+  {
+   "key": null,
+   "text": "AAAA"
+  },
+  {
+   "key": null,
+   "text": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+  },
+  {
+   "key": null,
+   "text": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+  },
+  {
+   "key": null,
+   "text": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+  },
+  {
+   "key": null,
+   "text": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQB="
+  },
+  {
+   "key": null,
+   "text": " AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+  },
+  {
+   "key": null,
+   "text": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n"
+  },
+  {
+   "key": null,
+   "text": "-QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+  },
+  {
+   "key": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+   "text": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+  },
+  {
+   "key": null,
+   "text": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  {
+   "key": null,
+   "text": ""
+  },
+  {
+   "key": null,
+   "text": "============================================"
+  },
+  {
+   "key": null,
+   "text": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH*A="
+  }
+ ],
+ "switches": [
+  {
+   "in_force": "0101010101010101010101010101010101010101010101010101010101010101",
+   "next": null,
+   "now": 1800000000,
+   "public_key": "0101010101010101010101010101010101010101010101010101010101010101"
+  },
+  {
+   "in_force": "0101010101010101010101010101010101010101010101010101010101010101",
+   "next": {
+    "at": 1800000600,
+    "key": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "now": 1800000599,
+   "public_key": "0101010101010101010101010101010101010101010101010101010101010101"
+  },
+  {
+   "in_force": "0202020202020202020202020202020202020202020202020202020202020202",
+   "next": {
+    "at": 1800000600,
+    "key": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "now": 1800000600,
+   "public_key": "0101010101010101010101010101010101010101010101010101010101010101"
+  },
+  {
+   "in_force": "0202020202020202020202020202020202020202020202020202020202020202",
+   "next": {
+    "at": 1800000600,
+    "key": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "now": 1800086400,
+   "public_key": "0101010101010101010101010101010101010101010101010101010101010101"
+  }
+ ]
+}

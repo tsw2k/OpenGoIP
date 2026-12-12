@@ -336,5 +336,187 @@ class DeliveryTests(unittest.TestCase):
         self.assertIsNone(unknown.advance(lambda end: None))
 
 
+class TransitTests(unittest.TestCase):
+    """A transit node's forwarding entries (NL-10)."""
+
+    def setUp(self):
+        self.transit_node = uuid4()
+        self.descriptor = descriptor(transit_node=self.transit_node)
+        self.gateway, self.sim = self.descriptor.gateway_node, self.descriptor.sim_node
+        self.table = nl.TransitTable(self.transit_node, epoch=40)
+        self.sent = []
+        self.unreachable = set()
+        self.checked = []
+        self.verdict = None
+
+    def send(self, node, envelope):
+        if node in self.unreachable:
+            return False
+        self.sent.append((node, wire_trip(envelope)))
+        return True
+
+    def check(self, route_id, generation, descriptor, grant):
+        self.checked.append((route_id, generation, descriptor, grant))
+        return self.verdict
+
+    def receive(self, peer, envelope):
+        return self.table.receive(peer, wire_trip(envelope), self.check, self.send)
+
+    def open(self, generation=3, *, hops=0, route_id=9, payload=None):
+        payload = self.descriptor.encode() + b'grant' if payload is None else payload
+        return nl.Envelope(nl.Type.OPEN, route_id, generation, 11, 0, nl.Direction.CARD, hops, payload)
+
+    def frame(self, kind, *, generation=3, epoch=11, seq=0, direction=nl.Direction.CARD, hops=0, payload=b''):
+        return nl.Envelope(kind, 9, generation, epoch, seq, direction, hops, payload)
+
+    def opened(self, generation=3):
+        self.assertEqual(self.receive(self.gateway, self.open(generation)),
+                         [nl.TransitEvent('opened', 9, generation)])
+        self.sent.clear()
+
+    def reason(self, envelope):
+        return nl.read_reason(envelope)[0]
+
+    def test_an_open_from_the_gateway_node_with_a_valid_grant_goes_on_to_the_sim_node(self):
+        events = self.receive(self.gateway, self.open())
+        self.assertEqual(events, [nl.TransitEvent('opened', 9, 3)])
+        self.assertEqual(self.checked, [(9, 3, self.descriptor, b'grant')])
+        [(node, onward)] = self.sent
+        self.assertEqual(node, self.sim)
+        self.assertEqual(onward, nl.replace(self.open(), hops=1))
+        self.assertEqual(self.table.entries[9], nl.TransitEntry(3, self.gateway, self.sim, 11))
+
+    def test_an_open_is_refused_from_another_node_with_another_grant_or_without_a_way_on(self):
+        cases = (
+            (lambda: self.receive(self.sim, self.open()), 'path', nl.ErrorCode.GRANT_INVALID, self.sim),
+            (lambda: self.receive(uuid4(), self.open()), 'path', nl.ErrorCode.GRANT_INVALID, None),
+        )
+        for action, reason, code, peer in cases:
+            self.sent.clear()
+            self.assertEqual(action(), [nl.TransitEvent('refused', 9, 3, reason)])
+            [(to, error)] = self.sent
+            self.assertEqual((error.type, self.reason(error), error.route_id, error.generation, error.epoch),
+                             (nl.Type.ERROR, code, 9, 3, 40))
+            self.assertEqual(error.direction, nl.Direction.LINE)
+            if peer is not None:
+                self.assertEqual(to, peer)
+        other = descriptor(gateway_node=self.gateway, transit_node=uuid4())
+        self.sent.clear()
+        self.assertEqual(self.receive(self.gateway, self.open(payload=other.encode() + b'grant')),
+                         [nl.TransitEvent('refused', 9, 3, 'not_transit')])
+        self.verdict = 'expired'
+        self.assertEqual(self.receive(self.gateway, self.open()), [nl.TransitEvent('refused', 9, 3, 'expired')])
+        self.verdict = None
+        self.unreachable.add(self.sim)
+        self.sent.clear()
+        self.assertEqual(self.receive(self.gateway, self.open()), [nl.TransitEvent('refused', 9, 3, 'unreachable')])
+        [(to, error)] = self.sent
+        self.assertEqual((to, self.reason(error)), (self.gateway, nl.ErrorCode.UNKNOWN_ROUTE))
+        self.assertEqual(self.table.entries, {})
+        self.assertEqual(len(self.checked), 2)
+
+    def test_a_refused_open_removes_the_routes_entry(self):
+        self.opened()
+        self.verdict = 'signature'
+        self.assertEqual(self.receive(self.gateway, self.open(4)), [nl.TransitEvent('refused', 9, 4, 'signature')])
+        self.assertNotIn(9, self.table.entries)
+
+    def test_an_open_that_is_not_for_the_transit_node_is_refused(self):
+        for envelope, code in ((self.open(hops=1), nl.ErrorCode.UNKNOWN_ROUTE),
+                               (nl.Envelope(nl.Type.OPEN, 9, 3, 11, 0, nl.Direction.CARD, 0,
+                                            descriptor().encode() + b'grant'), nl.ErrorCode.UNKNOWN_ROUTE),
+                               (self.open(payload=bytes(nl.DESCRIPTOR.size) + b'grant'), nl.ErrorCode.MALFORMED)):
+            self.sent.clear()
+            self.assertEqual(self.receive(self.gateway, envelope), [])
+            [(to, error)] = self.sent
+            self.assertEqual((to, self.reason(error)), (self.gateway, code))
+        self.assertEqual((self.checked, self.table.entries), ([], {}))
+
+    def test_a_routes_envelopes_go_to_the_other_end_one_hop_on(self):
+        self.opened()
+        frame = self.frame(nl.Type.FRAME, seq=1, payload=module_frame())
+        self.assertEqual(self.receive(self.gateway, frame), [])
+        ack = self.frame(nl.Type.OPEN_ACK, epoch=23, direction=nl.Direction.LINE, payload=nl.OPEN_ACK.pack(1))
+        self.assertEqual(self.receive(self.sim, ack), [])
+        self.assertEqual(self.sent, [(self.sim, nl.replace(frame, hops=1)), (self.gateway, nl.replace(ack, hops=1))])
+        self.assertEqual(self.table.entries[9].sim_epoch, 23)
+        # The ends fence; the transit node forwards an older generation without a look.
+        self.sent.clear()
+        stale = self.frame(nl.Type.OPEN_ACK, generation=2, epoch=5, direction=nl.Direction.LINE,
+                           payload=nl.OPEN_ACK.pack(1))
+        self.receive(self.sim, stale)
+        self.assertEqual(self.sent, [(self.gateway, nl.replace(stale, hops=1))])
+        self.assertEqual(self.table.entries[9].sim_epoch, 23)
+        # A gateway OPEN_ACK does not set the SIM node's epoch.
+        self.receive(self.gateway, nl.replace(ack, epoch=99))
+        self.assertEqual(self.table.entries[9].sim_epoch, 23)
+
+    def test_an_envelope_from_another_node_or_one_that_crossed_a_transit_node_is_not_forwarded(self):
+        self.opened()
+        outsider = uuid4()
+        frame = self.frame(nl.Type.FRAME, seq=1, payload=module_frame())
+        self.assertEqual(self.receive(outsider, frame), [])
+        self.assertEqual(self.receive(self.gateway, nl.replace(frame, hops=1)), [])
+        [(first, unknown), (second, malformed)] = self.sent
+        self.assertEqual((first, self.reason(unknown)), (outsider, nl.ErrorCode.UNKNOWN_ROUTE))
+        self.assertEqual((second, self.reason(malformed)), (self.gateway, nl.ErrorCode.MALFORMED))
+        self.assertIn(9, self.table.entries)
+
+    def test_a_close_or_error_of_the_entrys_generation_removes_it_after_it_passed(self):
+        for kind, payload in ((nl.Type.CLOSE, nl.reason_payload(nl.CloseReason.NORMAL)),
+                              (nl.Type.ERROR, nl.reason_payload(nl.ErrorCode.STALE_EPOCH))):
+            self.opened()
+            old = self.frame(kind, generation=2, payload=payload)
+            self.assertEqual(self.receive(self.gateway, old), [])
+            self.assertIn(9, self.table.entries)
+            current = self.frame(kind, payload=payload, direction=nl.Direction.LINE)
+            self.assertEqual(self.receive(self.sim, current), [nl.TransitEvent('closed', 9, 3, 'closed')])
+            self.assertEqual(self.sent[-1], (self.gateway, nl.replace(current, hops=1)))
+            self.assertNotIn(9, self.table.entries)
+            self.sent.clear()
+        # Without an entry, a late CLOSE gets no reply and a FRAME gets ERROR(unknown_route).
+        self.assertEqual(self.receive(self.gateway, self.frame(nl.Type.CLOSE, payload=nl.reason_payload(1))), [])
+        self.assertEqual(self.sent, [])
+        self.receive(self.gateway, self.frame(nl.Type.FRAME, seq=2, payload=module_frame()))
+        [(to, error)] = self.sent
+        self.assertEqual((to, self.reason(error)), (self.gateway, nl.ErrorCode.UNKNOWN_ROUTE))
+
+    def check_closes(self, sim_epoch, reason, events):
+        self.assertEqual(events, [nl.TransitEvent('closed', 9, 3, reason)])
+        closes = {node: envelope for node, envelope in self.sent if envelope.type == nl.Type.CLOSE}
+        to_gateway, to_sim = closes.get(self.gateway), closes.get(self.sim)
+        if to_gateway is not None:
+            self.assertEqual((to_gateway.direction, to_gateway.epoch, to_gateway.generation, to_gateway.hops,
+                              self.reason(to_gateway)), (nl.Direction.LINE, sim_epoch, 3, 1, nl.CloseReason.CARD_LOST))
+        if to_sim is not None:
+            self.assertEqual((to_sim.direction, to_sim.epoch, to_sim.generation, to_sim.hops, self.reason(to_sim)),
+                             (nl.Direction.CARD, 11, 3, 1, nl.CloseReason.LINE_LOST))
+        self.assertEqual(self.table.entries, {})
+        return to_gateway, to_sim
+
+    def test_losing_either_end_closes_the_route_at_both_ends(self):
+        self.opened()
+        ack = self.frame(nl.Type.OPEN_ACK, epoch=23, direction=nl.Direction.LINE, payload=nl.OPEN_ACK.pack(1))
+        self.receive(self.sim, ack)
+        self.sent.clear()
+        self.assertEqual(self.table.channel_lost(uuid4(), self.send), [])
+        self.unreachable.add(self.sim)
+        to_gateway, to_sim = self.check_closes(23, 'channel_lost', self.table.channel_lost(self.sim, self.send))
+        self.assertIsNotNone(to_gateway)
+        # Before the SIM node's OPEN_ACK passed, the close toward the gateway carries the
+        # transit node's own epoch.
+        self.unreachable.clear()
+        self.opened()
+        self.check_closes(40, 'channel_lost', self.table.channel_lost(self.gateway, self.send))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_an_envelope_that_cannot_go_on_closes_the_route(self):
+        self.opened()
+        self.unreachable.add(self.gateway)
+        ack = self.frame(nl.Type.OPEN_ACK, epoch=23, direction=nl.Direction.LINE, payload=nl.OPEN_ACK.pack(1))
+        _, to_sim = self.check_closes(23, 'unreachable', self.receive(self.sim, ack))
+        self.assertIsNotNone(to_sim)
+
+
 if __name__ == '__main__':
     unittest.main()

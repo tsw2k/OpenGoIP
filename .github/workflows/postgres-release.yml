@@ -39,7 +39,17 @@ jobs:
           uv run --locked python tools/repository_checks.py --verify-manifest
           npm run check:portal
           npm run test:ui
+      - name: Check site agent conformance
+        working-directory: agent
+        # The process tests run opengoip-wg beside opengoip-agent, so build the workspace first.
+        run: |
+          cargo build --workspace --locked
+          cargo test --workspace --locked
       - name: Check PostgreSQL and portal workflows
+        # The agent binaries from the step above let the tests run the sites, the transit node
+        # and opengoip-wg apply against the authority; without them those tests skip.
+        env:
+          GOIP_AGENT_BINARY: ${{ github.workspace }}/agent/target/debug/opengoip-agent
         run: bash tools/test_postgres.sh --ui
 
   publish:

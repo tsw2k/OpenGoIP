@@ -63,6 +63,14 @@ MIGRATIONS = (
     Migration(42, '042_softsim_smsc.sql'),
     Migration(43, '043_softsim_startup_recovery.sql'),
     Migration(44, '044_node_link.sql'),
+    Migration(45, '045_node_authority.sql'),
+    Migration(46, '046_node_link_transit.sql'),
+    Migration(47, '047_node_link_rtt_limit.sql'),
+    Migration(48, '048_node_link_wireguard.sql'),
+    Migration(49, '049_node_link_transit_selection.sql'),
+    Migration(50, '050_node_link_wireguard_rotation.sql'),
+    Migration(51, '051_node_link_legs.sql'),
+    Migration(52, '052_node_link_leg_join.sql'),
 )
 CURRENT_VERSION = MIGRATIONS[-1].version
 WRITE_LOCK = 572019571

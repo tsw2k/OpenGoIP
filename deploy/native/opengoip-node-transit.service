@@ -1,0 +1,42 @@
+# Node Link transit node on this server (NL-10). Not enabled by install-native.sh.
+# It accepts the channels of the site agents on the server's WireGuard address and
+# forwards the routes whose grant names this node. Enroll this node at the authority with
+# its tunnel address first: `python -m goipcontrol node-transit` uses this database's node
+# UUID. Set OPENGOIP_NODE_TRANSIT_ADDRESS (the server's tunnel address) and
+# OPENGOIP_NODE_AUTHORITY (the authority's tunnel address and port, ADDRESS:PORT) in
+# /etc/opengoip/platform.env.
+# To keep this server's WireGuard peers from the peer list, add
+# `--wireguard-peers /run/opengoip-node-transit/wg-peers.conf` to ExecStart and
+# `RuntimeDirectory=opengoip-node-transit` with `RuntimeDirectoryPreserve=yes` below; root
+# applies the file with `opengoip-wg apply --peers /run/opengoip-node-transit/wg-peers.conf`
+# (agent/wireguard/deploy/opengoip-wg-peers.path and .service with that path).
+# A node runs one Node Link process. When this server's bank slots serve the card legs of
+# routes that other nodes own (NL-37), run the node inside the Remote SIM listener instead and
+# leave this unit off: a drop-in for opengoip@remote-sim-listen.service that clears ExecStart
+# and sets `ExecStart=/opt/opengoip/current/bin/python -m goipcontrol remote-sim-listen
+# --node-address ${OPENGOIP_NODE_TRANSIT_ADDRESS} --node-authority ${OPENGOIP_NODE_AUTHORITY}`.
+# That node also forwards the routes it is transit node for.
+[Unit]
+Description=OpenGoIP Node Link transit node
+After=network-online.target postgresql.service opengoip-migrate.service
+Wants=network-online.target
+Requires=postgresql.service opengoip-migrate.service
+PartOf=opengoip.target
+
+[Service]
+Type=exec
+User=opengoip
+Group=opengoip
+EnvironmentFile=/etc/opengoip/platform.env
+ExecStart=/opt/opengoip/current/bin/python -m goipcontrol node-transit --address ${OPENGOIP_NODE_TRANSIT_ADDRESS} --authority ${OPENGOIP_NODE_AUTHORITY}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+UMask=0077

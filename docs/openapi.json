@@ -28942,6 +28942,1298 @@
         ]
       }
     },
+    "/api/v1/node-link-legs": {
+      "get": {
+        "summary": "Read recent Node Link leg records",
+        "description": "Administrator access. One record for each leg that this node held as owner end or as card device end, newest first. Both ends of a leg share route_id and generation. exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. A leg left open by an earlier epoch is closed by the restart.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "role": {
+                            "enum": [
+                              "owner",
+                              "card"
+                            ]
+                          },
+                          "epoch": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "route_id": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "generation": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "binding": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "peer_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "gateway_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "sim_node": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "",
+                            "format": "uuid"
+                          },
+                          "transit_node": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "gateway_wire_id": {
+                            "type": "integer"
+                          },
+                          "sim_wire_id": {
+                            "type": "integer"
+                          },
+                          "device_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "device_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "endpoint": {
+                            "type": "integer"
+                          },
+                          "delivery": {
+                            "enum": [
+                              "reported",
+                              "unknown",
+                              null
+                            ]
+                          },
+                          "opened_at": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "live_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_by": {
+                            "enum": [
+                              "local",
+                              "remote",
+                              "channel",
+                              "restart",
+                              null
+                            ]
+                          },
+                          "close_reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "bank_lost": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "exchange_open": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "observed": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "path_rtt_us": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_rttvar_us": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_samples": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "path_lost": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or missing Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions, CSRF, or Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Uniqueness, state, or idempotency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request size limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Field validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "owner",
+                "card"
+              ]
+            }
+          },
+          {
+            "name": "closed_by",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "local",
+                "remote",
+                "channel",
+                "restart"
+              ]
+            }
+          },
+          {
+            "name": "route_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,19}$"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "1",
+                "true"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/node-link-routes/{id}": {
+      "get": {
+        "summary": "Join a Node Link route's generations with both ends' leg records",
+        "description": "Administrator access, at the Node Link authority. The binding with route id `id` and, newest first, each generation that the authority issued or that an end reported: the issue record, the owner end's and the card device end's reported leg record, and the findings: owner_not_reported, card_not_reported (the owner had the OPEN_ACK), open, and outcome_unknown (a card exchange was open when the leg ended, or a restart closed it).",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "route_id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 256,
+                      "description": ""
+                    },
+                    "gateway_node": {
+                      "type": "string",
+                      "maxLength": 256,
+                      "description": "",
+                      "format": "uuid"
+                    },
+                    "sim_node": {
+                      "type": "string",
+                      "maxLength": 256,
+                      "description": "",
+                      "format": "uuid"
+                    },
+                    "generation": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "released_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "generations": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "generation": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "issued": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "gateway_epoch": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "transit_node": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "uuid"
+                              },
+                              "issued_at": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "not_after": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "renewals": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          },
+                          "owner": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "epoch": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "peer_node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "delivery": {
+                                "enum": [
+                                  "reported",
+                                  "unknown",
+                                  null
+                                ]
+                              },
+                              "opened_at": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "live_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "closed_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "closed_by": {
+                                "enum": [
+                                  "local",
+                                  "remote",
+                                  "channel",
+                                  "restart",
+                                  null
+                                ]
+                              },
+                              "close_reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "bank_lost": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "exchange_open": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "observed": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "reported_at": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "path": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "rtt_us": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "rttvar_us": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "samples": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "lost": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "card": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "epoch": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "peer_node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "delivery": {
+                                "enum": [
+                                  "reported",
+                                  "unknown",
+                                  null
+                                ]
+                              },
+                              "opened_at": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "live_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "closed_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "closed_by": {
+                                "enum": [
+                                  "local",
+                                  "remote",
+                                  "channel",
+                                  "restart",
+                                  null
+                                ]
+                              },
+                              "close_reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "bank_lost": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "exchange_open": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "observed": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "reported_at": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": ""
+                              },
+                              "path": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "rtt_us": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "rttvar_us": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "samples": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "lost": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "findings": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "owner_not_reported",
+                                "card_not_reported",
+                                "open",
+                                "outcome_unknown"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or missing Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions, CSRF, or Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Uniqueness, state, or idempotency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request size limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Field validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/node-link-routes": {
+      "get": {
+        "summary": "List Node Link routes with their newest generation",
+        "description": "Administrator access, at the Node Link authority. The bindings, unreleased first and then newest first, each with both ends' node epoch and last heartbeat, and the join of its newest generation as in `GET /api/v1/node-link-routes/{id}`; latest is null before the first.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "route_id": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "gateway": {
+                            "type": "object",
+                            "properties": {
+                              "node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "wire_id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "epoch": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 1
+                              },
+                              "heartbeat_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "sim": {
+                            "type": "object",
+                            "properties": {
+                              "node": {
+                                "type": "string",
+                                "maxLength": 256,
+                                "description": "",
+                                "format": "uuid"
+                              },
+                              "wire_id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "epoch": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 1
+                              },
+                              "heartbeat_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "transit_node": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "generation": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "released_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": ""
+                          },
+                          "latest": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "generation": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "issued": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "gateway_epoch": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  },
+                                  "transit_node": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "uuid"
+                                  },
+                                  "issued_at": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "not_after": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "renewals": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  }
+                                }
+                              },
+                              "owner": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "node": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": "",
+                                    "format": "uuid"
+                                  },
+                                  "epoch": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  },
+                                  "peer_node": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": "",
+                                    "format": "uuid"
+                                  },
+                                  "delivery": {
+                                    "enum": [
+                                      "reported",
+                                      "unknown",
+                                      null
+                                    ]
+                                  },
+                                  "opened_at": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "live_at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "closed_at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "closed_by": {
+                                    "enum": [
+                                      "local",
+                                      "remote",
+                                      "channel",
+                                      "restart",
+                                      null
+                                    ]
+                                  },
+                                  "close_reason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bank_lost": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "exchange_open": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "observed": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "reported_at": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "path": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "rtt_us": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "rttvar_us": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "samples": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "lost": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "card": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "node": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": "",
+                                    "format": "uuid"
+                                  },
+                                  "epoch": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  },
+                                  "peer_node": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": "",
+                                    "format": "uuid"
+                                  },
+                                  "delivery": {
+                                    "enum": [
+                                      "reported",
+                                      "unknown",
+                                      null
+                                    ]
+                                  },
+                                  "opened_at": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "live_at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "closed_at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "closed_by": {
+                                    "enum": [
+                                      "local",
+                                      "remote",
+                                      "channel",
+                                      "restart",
+                                      null
+                                    ]
+                                  },
+                                  "close_reason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bank_lost": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "exchange_open": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "observed": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "reported_at": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "description": ""
+                                  },
+                                  "path": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "rtt_us": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "rttvar_us": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "samples": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "lost": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "findings": {
+                                "type": "array",
+                                "items": {
+                                  "enum": [
+                                    "owner_not_reported",
+                                    "card_not_reported",
+                                    "open",
+                                    "outcome_unknown"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or missing Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions, CSRF, or Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Uniqueness, state, or idempotency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request size limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Field validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "active",
+                "released"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/radmin-devices": {
       "get": {
         "summary": "List devices with enrolled RADMIN credentials",

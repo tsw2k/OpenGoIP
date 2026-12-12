@@ -12,6 +12,7 @@ const specs={
  gateways:{title:'GoIP gateways',desc:'Gateway inventory, physical lines, and connection status.',table:'devices',filter:'kind=gateway',create:'Add gateway',icon:'device',cols:['name','serial','firmware','model','capacity','transport_state','peer_ip']},
  banks:{title:'SIM Bank',desc:'Remote SIM banks and physical slots.',table:'devices',filter:'kind=simbank',create:'Add SIM Bank',icon:'device',cols:['name','serial','firmware','model','capacity','transport_state','peer_ip']},
  connections:{title:'Device connections',desc:'Registration results and source IP addresses observed by the listeners.',icon:'lines'},
+ 'node-routes':{title:'Node Link routes',desc:'Cross-site routes at the Node Link authority, each generation joined with the leg records of both ends.',icon:'link'},
  lines:{title:'GoIP lines',desc:'GSM status, SIM assignments, and Remote SIM registration for each gateway line.',table:'lines',icon:'lines',cols:['device_id','ordinal','wire_id','gsm_state','signal']},
  slots:{title:'SIM Bank slots',desc:'Cards marked available for assignment appear in the Assign SIM list.',table:'slots',icon:'grid',cols:['device_id','ordinal','presence']},
  sims:{title:'SIM cards',desc:'SIM identifiers, operators, phone numbers, and history.',table:'sims',create:'Add SIM',icon:'sim',cols:['label','iccid','imsi','home_country','home_operator','phone','slot_id','line_id','binding_state','registration_state','enabled']},
@@ -86,7 +87,7 @@ function loadSummaryAssets(){
   });
   return summaryAssets;
 }
-function navigation(){const groups=[['',['dashboard']],['DEVICES',['gateways','banks','lines','slots','sims','sim-summary','softsim','bindings','groups','connections']],['OPERATIONS',['messages','ussd','calls','remotes','configs','schedules','contacts','templates','jobs']],['PLATFORM',['server','pptp','webhooks','users','audit']]];$('#nav').innerHTML=groups.map(([label,items])=>(label?`<div class="nav-section">${label}</div>`:'')+items.filter(k=>(!['users','pptp'].includes(k)||me.role==='admin')&&(k!=='pptp'||summaryEnabled)&&(k!=='connections'||(summaryEnabled&&me.role==='admin'))&&(k!=='calls'||summaryEnabled)&&(!['softsim','sim-summary'].includes(k)||softsimTemplates.length)).map(k=>`<a href="#${k}" class="${route()===k?'active':''}">${icon(specs[k].icon)}${specs[k].title}</a>`).join('')).join('');$('#current-user').textContent=me.username+' · '+({admin:'Administrator',operator:'Operator',viewer:'Viewer'}[me.role]);}
+function navigation(){const groups=[['',['dashboard']],['DEVICES',['gateways','banks','lines','slots','sims','sim-summary','softsim','bindings','groups','connections']],['OPERATIONS',['messages','ussd','calls','remotes','configs','schedules','contacts','templates','jobs']],['PLATFORM',['server','pptp','node-routes','webhooks','users','audit']]];$('#nav').innerHTML=groups.map(([label,items])=>(label?`<div class="nav-section">${label}</div>`:'')+items.filter(k=>(!['users','pptp'].includes(k)||me.role==='admin')&&(k!=='pptp'||summaryEnabled)&&(!['connections','node-routes'].includes(k)||(summaryEnabled&&me.role==='admin'))&&(k!=='calls'||summaryEnabled)&&(!['softsim','sim-summary'].includes(k)||softsimTemplates.length)).map(k=>`<a href="#${k}" class="${route()===k?'active':''}">${icon(specs[k].icon)}${specs[k].title}</a>`).join('')).join('');$('#current-user').textContent=me.username+' · '+({admin:'Administrator',operator:'Operator',viewer:'Viewer'}[me.role]);}
 async function loadFeatures(){
   try { softsimTemplates=(await api('virtual-card-templates')).items;summaryEnabled=true;specs.dashboard.title='Summary'; }
   catch(error){ if(error.status===401)throw error; softsimTemplates=[];summaryEnabled=false; }
@@ -169,6 +170,7 @@ async function load(){
     if(key==='dashboard')await dashboard(s);
     else if(key==='server')await serverPage(s);
     else if(key==='connections')await connectionPage(s,ticket);
+    else if(key==='node-routes')await nodeRoutesPage(s,ticket);
     else if(key==='calls')await callsPage(s,ticket);
     else if(key==='softsim')await softsimPage(s,ticket);
     else if(key==='sim-summary')await subscriptionPage(s,ticket);
@@ -496,6 +498,70 @@ async function connectionPage(spec,ticket){
           `<small>Reported ${reportedRoles[item.native_role]||'endpoint'} ${item.wire_id}${Number.isInteger(item.native_command)?' · Message '+item.native_command:''}${item.native_payload_bytes>0?' · '+item.native_payload_bytes+' bytes':''}</small>`:''}</td>
         <td><code>${esc(item.peer_ip)}</code></td><td>${esc(item.peer_port??'—')}</td><td>${item.count}</td>
       </tr>`).join('')}</tbody></table></div>`:'<div class="empty"><h3>No connection events</h3><p>Events appear after a listener receives a registration.</p></div>'}
+  </section>`;
+}
+const legFindings={owner_not_reported:['Owner end not reported','warn'],card_not_reported:['Card device end not reported','warn'],
+  open:['Open',''],outcome_unknown:['Outcome unknown','bad']};
+const legClosers={local:'This end',remote:'The other end',channel:'Channel lost',restart:'Node restarted'};
+const legReasons={normal:'Normal close',card_lost:'Card lost',line_lost:'Line lost',path_degraded:'Path degraded',
+  grant_expired:'Grant expired',grant_revoked:'Grant revoked',superseded:'Newer generation',unsent:'OPEN not sent',
+  open_ack_invalid:'Invalid OPEN_ACK',channel_lost:'Channel lost',node_restarted:'Node restarted',
+  bank_slot_reset_timeout:'SIM Bank reset response timed out',bank_slot_response_timeout:'SIM Bank slot stopped responding'};
+function when(value){return esc(date(value));}
+function nodeId(value){return value?`<code title="${esc(value)}">${esc(value.slice(0,8))}</code>`:'—';}
+function legFindingBadges(found){return found.length?found.map(name=>{const [label,cls]=legFindings[name]||[name,''];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;}).join(' '):'<span class="badge good">Ended</span>';}
+function legEnd(end){
+  if(!end)return '<span class="muted">Not reported</span>';
+  const path=end.path?`RTT ${Math.round(end.path.rtt_us/1000)} ms · ${end.path.samples} samples · ${end.path.lost} lost`:'';
+  const facts=['Epoch '+end.epoch,end.delivery&&('Delivery mode '+end.delivery),end.bank_lost===true&&'Bank lost',
+    end.exchange_open===true&&'Card exchange open',path].filter(Boolean).join(' · ');
+  const state=end.closed_at?`${esc(legClosers[end.closed_by]||end.closed_by)} · ${esc(legReasons[end.close_reason]||end.close_reason)}`:
+    end.live_at?'Live':'Opening';
+  return `${state}<small>${end.closed_at?'Closed '+when(end.closed_at):end.live_at?'Live since '+when(end.live_at):'Opened '+when(end.opened_at)} · node ${nodeId(end.node)}</small><small>${esc(facts)}</small>`;
+}
+async function nodeRoutesPage(spec,ticket){
+  const query=new URLSearchParams(location.hash.split('?')[1]||'');
+  const route=query.get('route');
+  if(route){
+    const data=await api('node-link-routes/'+encodeURIComponent(route)+'?limit=100');
+    if(ticket!==requestSerial)return;
+    $('#content').innerHTML=pageHead({...spec,title:'Node Link route '+esc(data.name),desc:'Route '+esc(data.route_id)+'. Newest generations first.'})+`<section class="panel">
+      <div class="panel-title"><h2>Binding</h2><a href="#node-routes">All routes</a></div>
+      <div class="detail-grid node-route-binding"><div><small>Gateway node</small><p>${nodeId(data.gateway_node)}</p></div>
+        <div><small>SIM node</small><p>${nodeId(data.sim_node)}</p></div><div><small>Current generation</small><p>${esc(data.generation)}</p></div>
+        <div><small>State</small><p>${data.released_at?'Released '+when(data.released_at):'Active'}</p></div></div></section>
+      <section class="panel"><div class="panel-title"><h2>Generations</h2><small>Owner end at the gateway node, card device end at the SIM node</small></div>
+      ${data.generations.length?`<div class="table-wrap"><table class="connection-log" id="route-generations">
+        <thead><tr>${['Generation','Issued','Owner end','Card device end','Findings'].map(name=>`<th scope="col">${name}</th>`).join('')}</tr></thead>
+        <tbody>${data.generations.map(item=>`<tr><td>${esc(item.generation)}</td>
+          <td>${item.issued?`${when(item.issued.issued_at)}<small>Gateway epoch ${esc(item.issued.gateway_epoch)} · ${esc(item.issued.renewals)} renewals</small><small>${item.issued.transit_node?'Transit '+nodeId(item.issued.transit_node):'Direct'}</small>`:'<span class="muted">Not issued here</span>'}</td>
+          <td>${legEnd(item.owner)}</td><td>${legEnd(item.card)}</td><td>${legFindingBadges(item.findings)}</td></tr>`).join('')}</tbody></table></div>`:
+        '<div class="empty"><h3>No generations</h3><p>The gateway node has not opened this route yet.</p></div>'}</section>`;
+    return;
+  }
+  query.set('offset',offset);
+  const data=await api('node-link-routes?'+query);
+  if(ticket!==requestSerial)return;
+  const states={active:'Active',released:'Released'};
+  const end=item=>`${nodeId(item.node)} · ${esc(item.wire_id)}<small>${item.heartbeat_at?'Heartbeat '+when(item.heartbeat_at):'No heartbeat'}${item.epoch?' · epoch '+esc(item.epoch):''}</small>`;
+  $('#content').innerHTML=pageHead(spec)+`<section class="panel">
+    <form class="toolbar" id="node-route-filters">
+      <label>State<select name="state" aria-label="State"><option value="">All routes</option>${Object.entries(states).map(([value,label])=>
+        `<option value="${value}" ${query.get('state')===value?'selected':''}>${label}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Apply filters</button><span class="count">${esc(data.total)} ${data.total===1?'route':'routes'}</span>
+    </form>
+    ${data.items.length?`<div class="table-wrap"><table class="connection-log" id="node-routes">
+      <thead><tr>${['Route','Gateway node · line','SIM node · slot','Transit','Generation','Newest generation','State'].map(name=>`<th scope="col">${name}</th>`).join('')}</tr></thead>
+      <tbody>${data.items.map(item=>`<tr>
+        <td><a href="#node-routes?route=${encodeURIComponent(item.route_id)}">${esc(item.name)}</a><small>Route ${esc(item.route_id)}</small></td>
+        <td>${end(item.gateway)}</td><td>${end(item.sim)}</td><td>${item.transit_node?nodeId(item.transit_node):'Direct'}</td>
+        <td>${esc(item.generation)}</td>
+        <td>${item.latest?`${legFindingBadges(item.latest.findings)}<small>Generation ${esc(item.latest.generation)}${item.latest.owner?.closed_at?' · '+esc(legReasons[item.latest.owner.close_reason]||item.latest.owner.close_reason):''}</small>`:'<span class="muted">No generation yet</span>'}</td>
+        <td>${item.released_at?`<span class="badge">Released</span><small>${when(item.released_at)}</small>`:'<span class="badge good">Active</span>'}</td>
+      </tr>`).join('')}</tbody></table></div>
+    <div class="pager"><button data-page="prev" ${offset===0?'disabled':''}>Previous</button><button data-page="next" ${offset+50>=data.total?'disabled':''}>Next</button></div>`:
+    '<div class="empty"><h3>No Node Link routes</h3><p>Routes are bindings at the Node Link authority. Add one with <code>opengoip-admin node-binding-add</code> on the authority host.</p></div>'}
   </section>`;
 }
 let networkRequest=0;
@@ -2008,6 +2074,11 @@ if(form.id==='traffic-filters'){
 }if(form.id==='connection-filters'){
   const query=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
   const hash='#connections'+(query.size?'?'+query:'');
+  if(location.hash===hash)await load();else location.hash=hash;
+  return;
+}if(form.id==='node-route-filters'){
+  const query=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
+  const hash='#node-routes'+(query.size?'?'+query:'');
   if(location.hash===hash)await load();else location.hash=hash;
   return;
 }if(form.id==='network-filters'){Object.assign(networkFilters,Object.fromEntries(new FormData(form)));await networkPanel(requestSerial);return;}const submit=form.querySelector('[type=submit],button.primary');if(submit)submit.disabled=true;try{const data=Object.fromEntries(new FormData(form));if(form.id==='login-form'){const result=await api('login',{method:'POST',body:JSON.stringify(data)});csrf=result.csrf;me=await api('me');await loadFeatures();$('#login').hidden=true;$('#workspace').hidden=false;await load();return;}if(form.hasAttribute('data-dial-form')){

@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repository_version": "0.18-en",
-  "generated_on": "2026-12-06",
+  "generated_on": "2026-12-12",
   "files": [
     {
       "path": ".github/workflows/postgres-release.yml",
-      "bytes": 5112,
-      "sha256": "5118e620bd035027feb8b6d78eb475f4c8e34802724a3fdece60cd2c1d75ae11"
+      "bytes": 5666,
+      "sha256": "f8bef66c84e7c430a404637661fe9b4947d62fc0f0f870b5ec2fb3e351cc1b3b"
     },
     {
       "path": ".gitignore",
@@ -62,6 +62,376 @@
       "path": "THIRD_PARTY_NOTICES.md",
       "bytes": 2258,
       "sha256": "a2e2885cefede111640e74c0863c906bfd7f8c696bb643cf1fc01cef2c72b5bf"
+    },
+    {
+      "path": "agent/.gitignore",
+      "bytes": 8,
+      "sha256": "b53ee26e6ff1da219b0563333a76d2c9ec19eec713d6ee54e11a1edacb0e9f3d"
+    },
+    {
+      "path": "agent/Cargo.lock",
+      "bytes": 7352,
+      "sha256": "ce981f2d98440ff11b165160569f27f9f419694912a93e42c8c6c998f5a5fbf3"
+    },
+    {
+      "path": "agent/Cargo.toml",
+      "bytes": 726,
+      "sha256": "078bab17e62e7aeabccc37b7a67113a459b5c83a6a27927ebb5a35a133fc6202"
+    },
+    {
+      "path": "agent/README.md",
+      "bytes": 35761,
+      "sha256": "e160027f31dfaab8642be3ffaac3dc28f0f4f6cda80431e49df5aad6d6cabb20"
+    },
+    {
+      "path": "agent/deploy/gateway-authority.conf.example",
+      "bytes": 2797,
+      "sha256": "c9124f7b41ac552315bec876747e2adf8560a6ee029d6d0b083e8d507ebfa3b3"
+    },
+    {
+      "path": "agent/deploy/gateway.conf.example",
+      "bytes": 1915,
+      "sha256": "de5f5ec8789e6079ba1d17d98ccc556702db54c5f69f0c46c07748ab84293d0d"
+    },
+    {
+      "path": "agent/deploy/opengoip-agent.service",
+      "bytes": 1230,
+      "sha256": "713b3d42052e0ea770bc27b607331d219edf8f8ae43dd097b5f6689c1d80a0cf"
+    },
+    {
+      "path": "agent/deploy/sim-site.conf.example",
+      "bytes": 738,
+      "sha256": "aed8480d3f11f23bc4caca2f456d7e0618b12e887cb4eb140ed624a7238c31bf"
+    },
+    {
+      "path": "agent/deploy/transit-node.conf.example",
+      "bytes": 2072,
+      "sha256": "91db22822e08425c5f096a1f000266e1413274053240b6a931ef4221efabbed7"
+    },
+    {
+      "path": "agent/rustfmt.toml",
+      "bytes": 45,
+      "sha256": "93ed1668bb2ca659e88711456b72320bf2f53369ecf278c4a61af0cb63cc3a1e"
+    },
+    {
+      "path": "agent/src/admission.rs",
+      "bytes": 19488,
+      "sha256": "1dc2ccef6afdec0bd63c4cf09b7b07b71ce1d2246501a68b6e9204e64bd8a4fa"
+    },
+    {
+      "path": "agent/src/atr.rs",
+      "bytes": 1998,
+      "sha256": "9f5c44d1bacb31f2e3af30ee1b390ddbdc5efa216152be5305735e6e9946926e"
+    },
+    {
+      "path": "agent/src/authority.rs",
+      "bytes": 19834,
+      "sha256": "cb6fcc7b468538b2673d612a4ab396b411978194372ad58c31724eb2e124ae0a"
+    },
+    {
+      "path": "agent/src/card_trace.rs",
+      "bytes": 6377,
+      "sha256": "89a5f28188c30f32de800530320eb99c3d96f9a0e122b46eb4c81e26f1d19a55"
+    },
+    {
+      "path": "agent/src/channel.rs",
+      "bytes": 34161,
+      "sha256": "cd3d869d1218c7222f6d914e3b8210e990a3ffcd7c74abe4a71540d001782e2c"
+    },
+    {
+      "path": "agent/src/config.rs",
+      "bytes": 20458,
+      "sha256": "a52adb20edae0715f03c2b801bb8b4e536ef0f10776ddced1f0b29846ec0cbbf"
+    },
+    {
+      "path": "agent/src/datagrams.rs",
+      "bytes": 2673,
+      "sha256": "67db8151aa6c4832b2cfa27c18cdee87e73980f046908912778e40b290165c1c"
+    },
+    {
+      "path": "agent/src/epoch.rs",
+      "bytes": 1687,
+      "sha256": "9c1d66e704f73941fb53b9f554139b8a4812913d3dbd215d60a2fcef66c2a27b"
+    },
+    {
+      "path": "agent/src/grant.rs",
+      "bytes": 5014,
+      "sha256": "8b24338f80dc3036cf25bbed2da8718407aaa0ef455f2ed3307ceb07519313d2"
+    },
+    {
+      "path": "agent/src/legs.rs",
+      "bytes": 21705,
+      "sha256": "bd1e780864b60e298ab71ffaf146d9208cbb2cb0a4035c32bc42161ef12c54e8"
+    },
+    {
+      "path": "agent/src/lib.rs",
+      "bytes": 1900,
+      "sha256": "4a197152a48c1079986717eb19ecf459805f7050159e2089f38736f1eaf9bfdd"
+    },
+    {
+      "path": "agent/src/link.rs",
+      "bytes": 9269,
+      "sha256": "df9dfcdf297c43683814570479a4507691374310401a20f9804fcaefbf5e4da1"
+    },
+    {
+      "path": "agent/src/listener.rs",
+      "bytes": 23186,
+      "sha256": "74882b55576a8b176038fd882a466ba054ca79b4aa3f27b16883e0f9cbd43cb3"
+    },
+    {
+      "path": "agent/src/local.rs",
+      "bytes": 44940,
+      "sha256": "a506c7ce2138fbe3099f40630092369d522cf72e098c2f7bcf4a781714428b1e"
+    },
+    {
+      "path": "agent/src/main.rs",
+      "bytes": 9223,
+      "sha256": "e5c1a228f35e686866bd9b73a0b91ece4bf921df70c8bf8bd98eb45468c9a013"
+    },
+    {
+      "path": "agent/src/node_link.rs",
+      "bytes": 34919,
+      "sha256": "3a9f362d834fc84fa91d1a40fa4047a592c70f5532281ba4e732740303ca5862"
+    },
+    {
+      "path": "agent/src/owner.rs",
+      "bytes": 34738,
+      "sha256": "6a178b3b43e05d2bf82f53ee7a7a75383c35faaa8f4f0a58741ea88f368971ea"
+    },
+    {
+      "path": "agent/src/plain_tcp.rs",
+      "bytes": 15563,
+      "sha256": "64fcc7ec6500be3e643a5aa333bcbb2f1a27647e3accc50b62a9f36ec716f855"
+    },
+    {
+      "path": "agent/src/relay.rs",
+      "bytes": 80024,
+      "sha256": "a1ce9decd1b4737804568c1967ad4552ea505b7cef12c884c726dc8f4c7c3d62"
+    },
+    {
+      "path": "agent/src/server.rs",
+      "bytes": 17886,
+      "sha256": "b4c56ea633c7d4d3f00087c5d2314f51db3a6878f662a652132f128258f4f25a"
+    },
+    {
+      "path": "agent/src/sockets.rs",
+      "bytes": 15905,
+      "sha256": "e5d2046bc42a5a29d25e84c1e6885676231ffb60a407397dde016ddccd93eb97"
+    },
+    {
+      "path": "agent/src/transport.rs",
+      "bytes": 9427,
+      "sha256": "65541519d1e6d8131ab31bdd6020e0e8a4b7dc00dbd4ae6638050730b85ad3c5"
+    },
+    {
+      "path": "agent/src/wire.rs",
+      "bytes": 5363,
+      "sha256": "dc2d7bff1268f26bdddbc1e0197d0d90571bb2a8734705250074cc5be7d58b06"
+    },
+    {
+      "path": "agent/src/wireguard.rs",
+      "bytes": 4035,
+      "sha256": "2918fe2923e7c05204a8348a77f57a10cba05dc23a1fcbb7d25649f1f5877e0e"
+    },
+    {
+      "path": "agent/tests/agent_authority.rs",
+      "bytes": 24713,
+      "sha256": "f75817b0282f358cf80635227848b28c26a99d707d593d8f3813432b3c895406"
+    },
+    {
+      "path": "agent/tests/agent_config.rs",
+      "bytes": 13475,
+      "sha256": "9cf0b86c021da3305493dd7a57763a748edc31e83addb3681e421d3538bcaea6"
+    },
+    {
+      "path": "agent/tests/agent_grant.rs",
+      "bytes": 4501,
+      "sha256": "d4ba181285408909e1f76479b036abc9ca2ff042cc07644ab95d2daaf74a464f"
+    },
+    {
+      "path": "agent/tests/agent_local.rs",
+      "bytes": 10520,
+      "sha256": "32fea3f885a59cbe8a4ac870cb2185c6e2c007b48b0127a694cf82f5e07cdf8b"
+    },
+    {
+      "path": "agent/tests/agent_process.rs",
+      "bytes": 84972,
+      "sha256": "7c594ed0a89adb2cc8b77bbf0891b5d5650917e433c4ccdf80338b8f85f05701"
+    },
+    {
+      "path": "agent/tests/epoch.rs",
+      "bytes": 1527,
+      "sha256": "caa00d1c5486291ae806b6cba4bef7703ac15f2c414b15453629035debc02123"
+    },
+    {
+      "path": "agent/tests/link.rs",
+      "bytes": 5395,
+      "sha256": "10dc301269f83a17fd2a102d1add9c6842accec7ba214e5f5eb5fb708e5c9231"
+    },
+    {
+      "path": "agent/tests/listener_sessions.rs",
+      "bytes": 13061,
+      "sha256": "0917c39616c981fc6081d17a1dd1f682869956c0d163a706dfad6133bdb13097"
+    },
+    {
+      "path": "agent/tests/listener_vectors.rs",
+      "bytes": 19685,
+      "sha256": "6b86f899831fdfdcbf919c10be100c4a3ce65d5a8f8f81b5b8aa5801dc171846"
+    },
+    {
+      "path": "agent/tests/node_link_channels.rs",
+      "bytes": 28526,
+      "sha256": "0b31279876b2e5b5411008dbb0021d567d25a0983176ce744620aa2ec596dc8e"
+    },
+    {
+      "path": "agent/tests/node_link_vectors.rs",
+      "bytes": 13953,
+      "sha256": "8bd51dd464022f6003dac0bdfbf0d0380497bbae26b9bf6c6ce3fbd36da273ad"
+    },
+    {
+      "path": "agent/tests/relay_grants.rs",
+      "bytes": 17455,
+      "sha256": "53ac3805fc12870290f076b73a6324937452e7cfe89d7c4afc4005bd8124a3dc"
+    },
+    {
+      "path": "agent/tests/relay_legs.rs",
+      "bytes": 6916,
+      "sha256": "da39e9ae3e005537cdf55b6107abb42d8f291493bf84a311a09e3ed91860b238"
+    },
+    {
+      "path": "agent/tests/relay_over_link.rs",
+      "bytes": 11948,
+      "sha256": "f52f4880edfc05512138ea76cd6e4cc98c96d9b2bdab102cf9bab604010c0ed3"
+    },
+    {
+      "path": "agent/tests/relay_paths.rs",
+      "bytes": 30797,
+      "sha256": "9dee7d0fea588435fddb0a3f47556309ba70b6596b44a832d58b9b893077e7ea"
+    },
+    {
+      "path": "agent/tests/relay_stack.rs",
+      "bytes": 38750,
+      "sha256": "37ca060deb3f6fc7e9afe0e2db582d88f2070742fc9359534fac459a3e2421b7"
+    },
+    {
+      "path": "agent/tests/relay_transit.rs",
+      "bytes": 18708,
+      "sha256": "2d273d63813d24e5d1ca437236a1236287f149ebc640537289045bb8ae8e31a7"
+    },
+    {
+      "path": "agent/tests/relay_vectors.rs",
+      "bytes": 7207,
+      "sha256": "ad84f255c63af70c15506a8fe2744b28f126e752c6eab9924e97af682b93afe7"
+    },
+    {
+      "path": "agent/tests/server_channels.rs",
+      "bytes": 21728,
+      "sha256": "4197527455234b743165946a472bc706df8e03f7d20b82ec5c59ac0f0eb71431"
+    },
+    {
+      "path": "agent/tests/server_datagrams.rs",
+      "bytes": 11919,
+      "sha256": "85c8d30d7a73fc97bd80c02ae90ef0dd006d44ca2cf484735d5fa77e2abb006d"
+    },
+    {
+      "path": "agent/tests/server_sockets.rs",
+      "bytes": 33436,
+      "sha256": "564b9e7fc5e31132ed23c4b45cd65bc65ed5266eb32a455648f6346f193a1baa"
+    },
+    {
+      "path": "agent/tests/wire_vectors.rs",
+      "bytes": 3031,
+      "sha256": "08b869e86ed104fb2f94ca64f418db2c7169feeee80f27916106d858d39f43e5"
+    },
+    {
+      "path": "agent/tests/wireguard_peers.rs",
+      "bytes": 2549,
+      "sha256": "3b7d4b74231f832e07f94da3ad1b430336fe2e5832fad59b4ba77fb348a66407"
+    },
+    {
+      "path": "agent/vectors/grants.json",
+      "bytes": 18794,
+      "sha256": "3bf602ed22bc71225fab594aa008ca8f9c1d9a6f779182534717e9b5cf953240"
+    },
+    {
+      "path": "agent/vectors/listener.json",
+      "bytes": 2828173,
+      "sha256": "a36232043b8bb835740f3dc1cf34df390c736db2bca2eb7180ec1b8d1b230768"
+    },
+    {
+      "path": "agent/vectors/node_link.json",
+      "bytes": 1686225,
+      "sha256": "44cd8e2322a9c03fd5a694b9f7637bac3ad5852300f76b61609f9d71d3fc7368"
+    },
+    {
+      "path": "agent/vectors/relay/fuzz.json",
+      "bytes": 614920,
+      "sha256": "00a56efce0f26a5dff5e290c4bd60f459ff559277f31b4ab088dc48556858b3b"
+    },
+    {
+      "path": "agent/vectors/relay/handwritten.json",
+      "bytes": 79639,
+      "sha256": "a8fc6c3283a3be476ef9349fc6f0f56d845a53122a035cb09b1ecdf802659d43"
+    },
+    {
+      "path": "agent/vectors/stack.json",
+      "bytes": 1489808,
+      "sha256": "4f3682099d7eb89ceff72cdbfb3f7113982e5487570fa100c04d8cdb7174863b"
+    },
+    {
+      "path": "agent/vectors/wire.json",
+      "bytes": 140488,
+      "sha256": "c4f84dcfeeb3943fddc72d223b675faa131aac36b02b0900676f9ec230046a94"
+    },
+    {
+      "path": "agent/vectors/wireguard.json",
+      "bytes": 10802,
+      "sha256": "f3635f756818c895340344d411bada51fe49ef38d9091c74f171ade1dab1ccc2"
+    },
+    {
+      "path": "agent/wireguard/Cargo.toml",
+      "bytes": 561,
+      "sha256": "d140f4a8a7554236341babc58b9e8105a9ac5d2499fedc58ca4a4f5826d84156"
+    },
+    {
+      "path": "agent/wireguard/README.md",
+      "bytes": 9352,
+      "sha256": "4e035d75a09d567afef79f253ef6fb2ae86745f1cb6de7db2bab6a1c0debfc59"
+    },
+    {
+      "path": "agent/wireguard/deploy/opengoip-wg-peers.path",
+      "bytes": 285,
+      "sha256": "0cf159992ff182f18de49f297fb536cef16e657824ed3673ce920308e936bc0d"
+    },
+    {
+      "path": "agent/wireguard/deploy/opengoip-wg-peers.service",
+      "bytes": 1149,
+      "sha256": "cc82ea0370faae7acfe3801e02efde7c6f8f9890c98f2ff4ecbefb670f252e51"
+    },
+    {
+      "path": "agent/wireguard/src/apply.rs",
+      "bytes": 7655,
+      "sha256": "00a7839d59e42f0331419a620d17ebb04cc8a0f193e5bb851a87fe3949ce0776"
+    },
+    {
+      "path": "agent/wireguard/src/lib.rs",
+      "bytes": 19963,
+      "sha256": "3eae3014cf34a0af5f1efdab8b90d781c05d2f65b55fdfcc1562e8606c5c4649"
+    },
+    {
+      "path": "agent/wireguard/src/main.rs",
+      "bytes": 2522,
+      "sha256": "222087d395cd831fd0c1400e143a6858b021e0b26a5c264f217f632a351a8ebc"
+    },
+    {
+      "path": "agent/wireguard/tests/peers_file.rs",
+      "bytes": 22380,
+      "sha256": "ad34ae779910fcd81493dd0bd30f9e89977faa5ca6b0a8f463b3df4e2735164d"
+    },
+    {
+      "path": "agent/wireguard/tests/vectors.rs",
+      "bytes": 3757,
+      "sha256": "b3371b0d3a3596e2accc2c655fc291d24abac3a04d0d73726326beef40a4596e"
     },
     {
       "path": "catalogs/modem_reference/AT_COMMAND_INDEX_EN.md",
@@ -147,6 +517,26 @@
       "path": "deploy/native/opengoip-migrate.service",
       "bytes": 363,
       "sha256": "a34dfd5e45c4e41b18233d962671f554aa617116f0a9c0ec450f71c8074d4bbf"
+    },
+    {
+      "path": "deploy/native/opengoip-node-authority.service",
+      "bytes": 924,
+      "sha256": "abcbda521eeb99906e9a84379acb1f62acd1a0fae5d2a88d6418f66d669a2fd6"
+    },
+    {
+      "path": "deploy/native/opengoip-node-transit.service",
+      "bytes": 2154,
+      "sha256": "0842ec222696dda52abcb53b84ccf25e1ad92aca088605f0b345a4c3116c8230"
+    },
+    {
+      "path": "deploy/native/opengoip-node-wg-peers.service",
+      "bytes": 1217,
+      "sha256": "13d288e24815e4c5fe044f5daf0972be48a9e3c9d4fd78775f8301a3a10cb9a2"
+    },
+    {
+      "path": "deploy/native/opengoip-node-wg-peers.timer",
+      "bytes": 251,
+      "sha256": "aeaed1d0ff1f42c6d9076b72186fbaad9eed0744faf9011c01889ac7cce08408"
     },
     {
       "path": "deploy/native/opengoip-ports",
@@ -280,8 +670,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 21010,
-      "sha256": "43ba404c179b25fd58d9f58c56da0d8462bf18eba6d168c2e540a4fd007c7976"
+      "bytes": 30757,
+      "sha256": "ea2d585a8555f5c7b97a8b396c9331509cb1fbf09e598fa6b4bf11a98216a154"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -290,8 +680,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 28619,
-      "sha256": "52b61dfc07286acb042753f4a0d4982d41c537b3a8ae66704bf475f98c7ff88e"
+      "bytes": 52309,
+      "sha256": "2dc78602e44255b1931f9296421e365230bdf24ab77482aec51be3b93234d3b1"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -370,8 +760,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 26283,
-      "sha256": "ee2e507a1ba74d7c77e00d7d5aca13c1c52a44f2ea2cd451264d6aec4461c62f"
+      "bytes": 45984,
+      "sha256": "57bc2cae604d58caa21e03f52b86497d0b2dc27dd54f8d1e089e07c360490a8a"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -420,8 +810,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 25251,
-      "sha256": "5fbb779c9c53146d2dc48832fd584cd9c66a13b9fee7e8a7be1209ef5b118b19"
+      "bytes": 67739,
+      "sha256": "e2695a98d9394f7399dd829f6292788ad8c327a9efdf71b83cd53e9074640ed2"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -605,8 +995,8 @@
     },
     {
       "path": "docs/openapi.json",
-      "bytes": 905312,
-      "sha256": "e2677ab87a4536bc10deaae0bef4c6e4c27904af74b17810f3695d1001fe730d"
+      "bytes": 953370,
+      "sha256": "8d82aeb082641110b93f5d779c3577063311b04631aa34f9ce09a668f9b6d308"
     },
     {
       "path": "docs/php_inventory.json",
@@ -735,8 +1125,138 @@
     },
     {
       "path": "docs/stage_reports/16_RESULT_EN.md",
-      "bytes": 7033,
-      "sha256": "b58b9d9b493dfa9d5b909478434166b392f855d92ca1203cc1b9965ab769e291"
+      "bytes": 7458,
+      "sha256": "c760eb4efeb46689b77659374106bbec8914f0c241f1f76673e0a7178f3f12cf"
+    },
+    {
+      "path": "docs/stage_reports/17_RESULT_EN.md",
+      "bytes": 6520,
+      "sha256": "b2989c1b711b57a1b68a4fbdd8b552839030e58db204420b05bb147bf7cf955c"
+    },
+    {
+      "path": "docs/stage_reports/18_RESULT_EN.md",
+      "bytes": 5819,
+      "sha256": "336225afd3011381fba9562dda2729dc0657c78b23d5f443367310718654f643"
+    },
+    {
+      "path": "docs/stage_reports/19_RESULT_EN.md",
+      "bytes": 5583,
+      "sha256": "7acfe358d4f7e88612daa6a15d5a2d77692375b76f685c078619916f1bf3af99"
+    },
+    {
+      "path": "docs/stage_reports/20_RESULT_EN.md",
+      "bytes": 4467,
+      "sha256": "eac55ff0e77e0d7f23b0f7107306fb42448317291969b61f06b7f642611b36d1"
+    },
+    {
+      "path": "docs/stage_reports/21_RESULT_EN.md",
+      "bytes": 6803,
+      "sha256": "4083f518288262ea8fca9f1ddef199c4f197190daf34ebdc8ebfd5e31a1ad8f1"
+    },
+    {
+      "path": "docs/stage_reports/22_RESULT_EN.md",
+      "bytes": 8222,
+      "sha256": "3266203ac63263690727f20f8a3328bb6651c344b70e62d781bb28373477cd1a"
+    },
+    {
+      "path": "docs/stage_reports/23_RESULT_EN.md",
+      "bytes": 10517,
+      "sha256": "e2e12c9d278c08345e4e9c3832722614e17d01103bff56a60e54d991411a4fb3"
+    },
+    {
+      "path": "docs/stage_reports/24_RESULT_EN.md",
+      "bytes": 6128,
+      "sha256": "570ae0106a39c2a159f8b14b0699adc601c39d2f97e4dcb9f61f15f8b7ba849c"
+    },
+    {
+      "path": "docs/stage_reports/25_RESULT_EN.md",
+      "bytes": 10208,
+      "sha256": "b9c27ab97388075425f0e8c9f67d8fb9c0e5e060929603b03c624baab4c02728"
+    },
+    {
+      "path": "docs/stage_reports/26_RESULT_EN.md",
+      "bytes": 9905,
+      "sha256": "4b587570b1b94733266c4faf2a45a6d30628f17abd2e48bac1e243a65002cc8e"
+    },
+    {
+      "path": "docs/stage_reports/27_RESULT_EN.md",
+      "bytes": 14894,
+      "sha256": "4b3d67645b20610f2a226612504b7580332c61993f382a2bb53378a08355fc12"
+    },
+    {
+      "path": "docs/stage_reports/28_RESULT_EN.md",
+      "bytes": 12338,
+      "sha256": "0dc3ea0c75a6754ed17b95b65fe059ca0a3e2310b84f57b36c1ae9696a4d55b6"
+    },
+    {
+      "path": "docs/stage_reports/29_RESULT_EN.md",
+      "bytes": 10569,
+      "sha256": "6830580ff12e660e55500b7b9d7b579cda00d8775f9f1441e213a10c104dc636"
+    },
+    {
+      "path": "docs/stage_reports/30_RESULT_EN.md",
+      "bytes": 14321,
+      "sha256": "4898d0e89748b5e70a4b3de8d28ce12bb479b5ffab1b37ef49d15737a64adb60"
+    },
+    {
+      "path": "docs/stage_reports/31_RESULT_EN.md",
+      "bytes": 13673,
+      "sha256": "15ef07fd420286a4c1a11308f7f066687d02562a020de3e7b628d68877d877b9"
+    },
+    {
+      "path": "docs/stage_reports/32_RESULT_EN.md",
+      "bytes": 15470,
+      "sha256": "54d848554860fc4530ecef44fcdebb5d24cbf4f356bade1aa042723a3ee45106"
+    },
+    {
+      "path": "docs/stage_reports/33_RESULT_EN.md",
+      "bytes": 17610,
+      "sha256": "2b9da9c7986307fbe75d5fb63a2f1d50edda20df28d95022fe536a4076af3260"
+    },
+    {
+      "path": "docs/stage_reports/34_RESULT_EN.md",
+      "bytes": 16839,
+      "sha256": "9bb9cdd9f0370dc80f934b2e2e79608c801891adc173938dfc2d81d287002f30"
+    },
+    {
+      "path": "docs/stage_reports/35_RESULT_EN.md",
+      "bytes": 20404,
+      "sha256": "94bdb0559bc07051dd714482ec9a9b7171a202a040623cfebaf7a6aa56c46127"
+    },
+    {
+      "path": "docs/stage_reports/36_RESULT_EN.md",
+      "bytes": 17630,
+      "sha256": "1a1a42675cbd5f7d6b0ea6d6c2a0e7049dee1d0a32cedb7cab90ec00c8cbb9ef"
+    },
+    {
+      "path": "docs/stage_reports/37_RESULT_EN.md",
+      "bytes": 17470,
+      "sha256": "056565c25b62320b1cacec0e4689fee3bc76d26fe13c0785ad825926d9237a84"
+    },
+    {
+      "path": "docs/stage_reports/38_RESULT_EN.md",
+      "bytes": 17292,
+      "sha256": "19c1e9c4995840ce320677ff5f9e165724bf5fda6dc74ea82cfbaa0b6dccc70d"
+    },
+    {
+      "path": "docs/stage_reports/39_RESULT_EN.md",
+      "bytes": 15857,
+      "sha256": "aacaf79408f5406eb956bc289256ce16b5e6a5c42d909cff576f94bb134c81e6"
+    },
+    {
+      "path": "docs/stage_reports/40_RESULT_EN.md",
+      "bytes": 13735,
+      "sha256": "f4a1b7c238dd025735cad86825785e221c84af53ca407ee2a5bb368fba65f952"
+    },
+    {
+      "path": "docs/stage_reports/41_RESULT_EN.md",
+      "bytes": 16677,
+      "sha256": "c6ea2ab956e8393e98fe8d1854140cbfd829f6755b1868909ede342eab6f8370"
+    },
+    {
+      "path": "docs/stage_reports/42_RESULT_EN.md",
+      "bytes": 9604,
+      "sha256": "12aadb7ef70ff4ea89e2ecb4be7f313411e3e44882f213dde2be28dcde91ac70"
     },
     {
       "path": "docs/summary_dashboard_references.json",
@@ -760,8 +1280,8 @@
     },
     {
       "path": "goipcontrol/__main__.py",
-      "bytes": 8127,
-      "sha256": "a39c779ca56f5a13bf8cac423b00f64adb9054dbaf26a8030838d8664e3e70c1"
+      "bytes": 21369,
+      "sha256": "a7ce06b923cc6f12dc09a83e1f541be4ddb642f044eb4824ee5647a919578ea8"
     },
     {
       "path": "goipcontrol/activity.py",
@@ -775,8 +1295,8 @@
     },
     {
       "path": "goipcontrol/app.py",
-      "bytes": 22516,
-      "sha256": "e8e4e7c08d23e5f6d9d3ecc7f7256c2b09faec179bad6bfd104cec045782e098"
+      "bytes": 23146,
+      "sha256": "21589dc0f82376125d2d8015f20f0a53ba55ab72267f40cf114c8d5ef26a9fc8"
     },
     {
       "path": "goipcontrol/balance.py",
@@ -810,8 +1330,8 @@
     },
     {
       "path": "goipcontrol/database.py",
-      "bytes": 5453,
-      "sha256": "ee4ccf93d514751545b40041db1554c36bfe6ce4d3a658b47fb152709eedfdc3"
+      "bytes": 5857,
+      "sha256": "3613078a0e8ea2d0dd33c02e92c8efe1d6237b597db7ff7b8622fbbf1c45e294"
     },
     {
       "path": "goipcontrol/device_connections.py",
@@ -1114,6 +1634,46 @@
       "sha256": "4f26b5d17d3b98a2cabd7701ef5370d5273fea142b2d72310525fc68b75b3381"
     },
     {
+      "path": "goipcontrol/migrations/045_node_authority.sql",
+      "bytes": 2725,
+      "sha256": "1c549792f913bd46172d44e8c0ecbb83347438d41c189c571cd3772e1f3a0072"
+    },
+    {
+      "path": "goipcontrol/migrations/046_node_link_transit.sql",
+      "bytes": 431,
+      "sha256": "fc5ec0ad230c5f6c543375992651385482afda44d391a169fb6436c7aa73d17f"
+    },
+    {
+      "path": "goipcontrol/migrations/047_node_link_rtt_limit.sql",
+      "bytes": 463,
+      "sha256": "498d9905eda92fecef154f985fe6d9c0102cd225ba0274efff1fca72b8d54285"
+    },
+    {
+      "path": "goipcontrol/migrations/048_node_link_wireguard.sql",
+      "bytes": 899,
+      "sha256": "2fadc78616a51bf8c145926b71ae4c5f7ea67bac703d5ef77338a78b85cb470b"
+    },
+    {
+      "path": "goipcontrol/migrations/049_node_link_transit_selection.sql",
+      "bytes": 1498,
+      "sha256": "80c9be380a6bffea786752bc3b2fc1335b1b7b1b67e842d80382189b27214324"
+    },
+    {
+      "path": "goipcontrol/migrations/050_node_link_wireguard_rotation.sql",
+      "bytes": 905,
+      "sha256": "5b7ac36400259e48a0622397be236ee7fb5b49993a08c2e1c1bff0646062f26a"
+    },
+    {
+      "path": "goipcontrol/migrations/051_node_link_legs.sql",
+      "bytes": 2872,
+      "sha256": "6611bd547cff7750a126bc48b9fc9625a8b6ce64cc1de48db094de40ec1e6775"
+    },
+    {
+      "path": "goipcontrol/migrations/052_node_link_leg_join.sql",
+      "bytes": 2948,
+      "sha256": "3857fd46293631ddf5ba27980ea5372774313f1b79ea1d853bb9de132488a16a"
+    },
+    {
       "path": "goipcontrol/native_call.py",
       "bytes": 8708,
       "sha256": "2ed5ad48c792c830139ca2b8d72d9b796000bca477b905d47a16bb08b2f0b156"
@@ -1125,8 +1685,8 @@
     },
     {
       "path": "goipcontrol/native_sim_relay.py",
-      "bytes": 81159,
-      "sha256": "2031939d39316f52529e727116c07e032ad68ec9c1d869959c2e37edb6daba0f"
+      "bytes": 85378,
+      "sha256": "43f23f50acbf42440becf2b904b64c40c7d794ff4fcc3493a1920335b223f967"
     },
     {
       "path": "goipcontrol/native_simbank.py",
@@ -1154,14 +1714,44 @@
       "sha256": "ff9e69209fa36e7b3ba14d4ca474445dc84f4948f6703857270d5539cee77992"
     },
     {
+      "path": "goipcontrol/node_authority.py",
+      "bytes": 51271,
+      "sha256": "f4cd878de937c9db0b7843f3106120ce1d2fba0528a5811ad30275373640133c"
+    },
+    {
+      "path": "goipcontrol/node_card.py",
+      "bytes": 22885,
+      "sha256": "cff569b78b9563a2a202a42c3fdbe19c002f8568b828ad64c5161918197a83b2"
+    },
+    {
       "path": "goipcontrol/node_identity.py",
       "bytes": 1309,
       "sha256": "c7507ff497ffab83b1dbaa2d66e3f1a008aa70582d90817b7547912190ce5c21"
     },
     {
+      "path": "goipcontrol/node_legs.py",
+      "bytes": 13950,
+      "sha256": "77fc337583edb2f56d77294c12aff012a80391bbe074392cb67c61fab67da10a"
+    },
+    {
+      "path": "goipcontrol/node_link_channel.py",
+      "bytes": 22890,
+      "sha256": "af5a0d1263bb4d56a6431659d4c70b9ac7613adad22775c96fa61ba142cd23ae"
+    },
+    {
       "path": "goipcontrol/node_link_session.py",
-      "bytes": 6040,
-      "sha256": "ddebabc78a2fae8c9d5c4e4dbc1de21966b2188ac96f23454fd2739487aed40f"
+      "bytes": 6074,
+      "sha256": "4b43b6c5d1b52b5be85c3f51be8ce99838f4b12814aadb82867d2cf8dd5b1eb5"
+    },
+    {
+      "path": "goipcontrol/node_owner.py",
+      "bytes": 29006,
+      "sha256": "44218b849fcc09ede49b8b71073ad04122627560fe833b23e6994d2e12d68842"
+    },
+    {
+      "path": "goipcontrol/node_transit.py",
+      "bytes": 20435,
+      "sha256": "91ad282ab55626348cf6b26fb0ae966bfea8ceeb168cb47912465be2f1d6fabf"
     },
     {
       "path": "goipcontrol/operations.py",
@@ -1215,8 +1805,8 @@
     },
     {
       "path": "goipcontrol/remote_sim_listener.py",
-      "bytes": 41228,
-      "sha256": "1399e695afd49e224ada4338129b5822b859b50943f264ba2aefec7a15188943"
+      "bytes": 42658,
+      "sha256": "1d6bd851080724ba30e0231018df6e704c53913a1112a837825a0404912addba"
     },
     {
       "path": "goipcontrol/remote_sim_registration.py",
@@ -1230,8 +1820,8 @@
     },
     {
       "path": "goipcontrol/settings.py",
-      "bytes": 2561,
-      "sha256": "85030c38edb89b56d592b97057d7a58bfaaf4de3bcf32e5354d0deb69454be76"
+      "bytes": 3004,
+      "sha256": "016291b2a973c8d71bf3f0ccffe03a04f928cfb9cc9a20373d29de4a349ab613"
     },
     {
       "path": "goipcontrol/sim_lab.py",
@@ -1334,9 +1924,19 @@
       "sha256": "74acd5f132ea311ef03fc4168b9c77a74a6371734b25a9cbd4b6a4d897d2cc7e"
     },
     {
+      "path": "goipcore/node_grant.py",
+      "bytes": 5017,
+      "sha256": "3bcab5a081832e7d28d86cbad61aa051bd7f40ece50e31c510f9d3a25ce17c99"
+    },
+    {
       "path": "goipcore/node_link.py",
-      "bytes": 27376,
-      "sha256": "5756a029e2cfafda4d2cbeb50d390bf28ddee594deefb41095a43483add3fa75"
+      "bytes": 33586,
+      "sha256": "9b180605be8cf018d69adc6e76b79888bdebed8c53ffcb182ee97e7bd751fe12"
+    },
+    {
+      "path": "goipcore/node_wireguard.py",
+      "bytes": 9334,
+      "sha256": "818aae8924d1504249fd7a1ce133f9e25b62de887e36302ffaec097302809726"
     },
     {
       "path": "goipcore/operators.py",
@@ -1455,8 +2055,8 @@
     },
     {
       "path": "portal/app.js",
-      "bytes": 163132,
-      "sha256": "93ab7356507bcf9c39a0ad904af9f4db935cf417633787b7654da74173dfcadd"
+      "bytes": 170095,
+      "sha256": "286f39fe7be76e5a4b79f9352b84744e495b9eb7c578cbd830dd59d5a7c0b8eb"
     },
     {
       "path": "portal/auth.py",
@@ -1485,8 +2085,8 @@
     },
     {
       "path": "portal/openapi.py",
-      "bytes": 70993,
-      "sha256": "3d9f04a968972eff66b02670b9bb0510907747be1816361fa5512099123774d1"
+      "bytes": 78327,
+      "sha256": "9dc6301bed0f190b86fb288bacd933ccd443f7322dd8d7ca46b81ecbf038bfe2"
     },
     {
       "path": "portal/permissions.py",
@@ -1535,8 +2135,8 @@
     },
     {
       "path": "portal/style.css",
-      "bytes": 16780,
-      "sha256": "faea53f1cfd9c8fa146f724934c444b7bb8625a479e3e8a94d6be1b475d36ce4"
+      "bytes": 16821,
+      "sha256": "2c3c0563780e680aaba1bb4b832c1f18d786c12a1874d6b5368e568d586c292c"
     },
     {
       "path": "portal/summary.css",
@@ -131114,6 +131714,11 @@
       "sha256": "4310b49263b338ba1cb40f36ca562c2cd6f314dd3f9814b12817ca209a9c8251"
     },
     {
+      "path": "tests/test_agent_vectors.py",
+      "bytes": 6522,
+      "sha256": "af2fbaf744e41d1a302927e42fa9d962ceeb81a350428995e1af0cb1ad2f9731"
+    },
+    {
       "path": "tests/test_card_transport.py",
       "bytes": 4580,
       "sha256": "22175d3609bc4811b55123dba6e24d370fa9cad991abfc07a265a0c1ab463246"
@@ -131144,9 +131749,44 @@
       "sha256": "fb395800d8c8e44b80b3ca4532238f326c5c78f7eedb3889c45db6d967291180"
     },
     {
+      "path": "tests/test_node_card.py",
+      "bytes": 26253,
+      "sha256": "5fd7f09d49f811fd3a0d453d2f7ece347e4e0dfbee3e840e92573d0073441b87"
+    },
+    {
+      "path": "tests/test_node_grant.py",
+      "bytes": 3564,
+      "sha256": "23868a4e56024300c39d023c9640a703d3248d9ff650ab44315a94b48589824f"
+    },
+    {
+      "path": "tests/test_node_legs.py",
+      "bytes": 14052,
+      "sha256": "beff263035d8c9b7e0123f8146ec229de468976f5d4dadd02dde7da010622fa6"
+    },
+    {
       "path": "tests/test_node_link.py",
-      "bytes": 18035,
-      "sha256": "fde79e910df6d7d020be8a8e34e3299781848a81b12e8545ca0b4e7695c74c71"
+      "bytes": 28303,
+      "sha256": "bdf796c0b68923d8a55b18543fb40d4449ba4c595dc94e660768a28d152956a1"
+    },
+    {
+      "path": "tests/test_node_link_channel.py",
+      "bytes": 23175,
+      "sha256": "dd41d2f27e9ce05b4c0b9134cc60bb8fd7ae9ea968b33629517deea36034f1e1"
+    },
+    {
+      "path": "tests/test_node_owner.py",
+      "bytes": 59679,
+      "sha256": "1dc57af6df74572386651c1c9aca5ef7ff1b9a80f9eccfed052e154937c6722a"
+    },
+    {
+      "path": "tests/test_node_transit.py",
+      "bytes": 24555,
+      "sha256": "7d1176af3952571d8ac6bf0eab21545cbebe5a9d70ee7ed0bbaba433d2df2625"
+    },
+    {
+      "path": "tests/test_node_wireguard.py",
+      "bytes": 8863,
+      "sha256": "66c94f55bca39146691add897047862893ae94e7fffce0c35d393952a60e3342"
     },
     {
       "path": "tests/test_pcsc_agent.py",
@@ -131229,9 +131869,39 @@
       "sha256": "a3f9ea8b7b4f50f24664a2d4bf98b02247c963399193eb64cf5c78938dde3b66"
     },
     {
+      "path": "tests_postgres/test_node_authority.py",
+      "bytes": 63340,
+      "sha256": "a1b33da55d39d696527982c7b18606f1b72d60cbd1c7822f6694109cdb64468c"
+    },
+    {
+      "path": "tests_postgres/test_node_authority_agents.py",
+      "bytes": 32496,
+      "sha256": "c8d026a20fa62783d30866bf14690013faab7cc8c993831220e185869dd07de3"
+    },
+    {
+      "path": "tests_postgres/test_node_card.py",
+      "bytes": 13858,
+      "sha256": "0ac83c9ceaa282033320219e85d26c516809c85fdcfe5764fa7756e3e59d4707"
+    },
+    {
+      "path": "tests_postgres/test_node_legs.py",
+      "bytes": 18400,
+      "sha256": "bc77616f6ffc7d6e151cebb18b35916e3910683642966192ecde52e1b4e5933e"
+    },
+    {
       "path": "tests_postgres/test_node_link.py",
       "bytes": 12109,
       "sha256": "a2dc162907e15600ed59935b8e7a0864118412d677bcaeb7254d814f4f9d56ec"
+    },
+    {
+      "path": "tests_postgres/test_node_owner.py",
+      "bytes": 14801,
+      "sha256": "ecf046c784c5e0302c954448f55e8d472afd7ec2c0b57cabff3ed28915d90c0f"
+    },
+    {
+      "path": "tests_postgres/test_node_transit.py",
+      "bytes": 24053,
+      "sha256": "1c45737b052ac667395afd0a9635f330ed8ca8f2565e884ab23b2046a6101a08"
     },
     {
       "path": "tests_postgres/test_operations.py",
@@ -131284,6 +131954,11 @@
       "sha256": "82e9fdf48d23a814f5991ae9755dbdb8e9864e63ae09926035e67135203c62df"
     },
     {
+      "path": "tools/agent_vectors.py",
+      "bytes": 24872,
+      "sha256": "5857f875201408a69e3fa0b19809e9a7998ac9055e168b71b3d8b90aa65ac296"
+    },
+    {
       "path": "tools/audit_compatibility.py",
       "bytes": 2238,
       "sha256": "7cc7b77b88619f771c581e157e3f6006431c59b8bd36549afd9cfc1facffc0c6"
@@ -131330,13 +132005,28 @@
     },
     {
       "path": "tools/english_ui_fixture.py",
-      "bytes": 8396,
-      "sha256": "1cf5a628ce127c53f454aeb8123007239d9c8cb296243022b719cf306c21a730"
+      "bytes": 10635,
+      "sha256": "7104ef67df4186b2df8f116078ba745cad9bb3e2e6bf201593c7df2a29afe0a9"
     },
     {
       "path": "tools/fetch_research_assets.py",
       "bytes": 2704,
       "sha256": "619a8f8f3c7c553d059ece783a873b78d75292e9843567585ccfafddf591005b"
+    },
+    {
+      "path": "tools/grant_vectors.py",
+      "bytes": 5578,
+      "sha256": "70e3d2c44b57e839732e80e8d239177ac95086342af3d191f9b6baaba404c233"
+    },
+    {
+      "path": "tools/listener_vectors.py",
+      "bytes": 58345,
+      "sha256": "048e1f3ac2e0641efa04105d38d9da4f0e099c98209f808610b569dc9d7879a1"
+    },
+    {
+      "path": "tools/node_link_vectors.py",
+      "bytes": 29504,
+      "sha256": "166bd18b57709487dd1dad131c50cbbb780dbcfd4a78fee65651c681d862e01a"
     },
     {
       "path": "tools/protocol_reference_v0_12/extract_bank_table.py",
@@ -131420,8 +132110,8 @@
     },
     {
       "path": "tools/repository_manifest.py",
-      "bytes": 1002,
-      "sha256": "a16ffcd8f746689adc2bfd5285df690d2492ff01296abef27827c7e4ae08dfbd"
+      "bytes": 1072,
+      "sha256": "0ccbe2890cf38d300b0fe8f93816b3d545db408ba8bac68c628c6fb3528168a9"
     },
     {
       "path": "tools/sim_startup_capture.py",
@@ -131430,8 +132120,13 @@
     },
     {
       "path": "tools/smoke_english_ui.mjs",
-      "bytes": 17354,
-      "sha256": "333ccaed5c4d38e1a1b9c1c726755a53472628da34d3c14792227ce2041dc56a"
+      "bytes": 19656,
+      "sha256": "47d7262d530fbe0814953e4906f884f96305983c3ac4babd499b65b983db3b47"
+    },
+    {
+      "path": "tools/stack_vectors.py",
+      "bytes": 24480,
+      "sha256": "b90529ddcb4e0e08badba8befe78b15b18dde68c4a4084c1cbd13b106781e25c"
     },
     {
       "path": "tools/test_noc_browser.mjs",
@@ -131447,6 +132142,11 @@
       "path": "tools/test_postgres_restore.sh",
       "bytes": 6065,
       "sha256": "4b5c9367ff0cad0d9505b3fc0a7d44bdee92d76e1504f5193391fb325ccdbba7"
+    },
+    {
+      "path": "tools/wireguard_vectors.py",
+      "bytes": 4444,
+      "sha256": "1326aad0325c4810ce94d5b665bd40b6fcdd621be985a5f6beba1069e398ef98"
     },
     {
       "path": "tsconfig.json",

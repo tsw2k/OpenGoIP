@@ -1,0 +1,30 @@
+# The authority host's WireGuard peers (Node Link NL-12): one peer per enrolled node with a
+# key, with the key in force now. Not enabled by install-native.sh. The timer runs this
+# every 10 seconds, so a scheduled key switch reaches the authority host's interface within
+# that; the file is replaced only when the peers change. Root applies it with
+# `opengoip-wg apply --peers /run/opengoip-authority/wg-peers.conf`, from a path unit that
+# watches the file (agent/wireguard/deploy/opengoip-wg-peers.path with that path).
+[Unit]
+Description=OpenGoIP node authority WireGuard peers
+After=postgresql.service opengoip-migrate.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=opengoip
+Group=opengoip
+EnvironmentFile=/etc/opengoip/platform.env
+ExecStart=/opt/opengoip/current/bin/python -m goipcontrol node-wg-peers --output /run/opengoip-authority/wg-peers.conf
+# Readable by root's helper; it holds public keys and addresses only.
+RuntimeDirectory=opengoip-authority
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
