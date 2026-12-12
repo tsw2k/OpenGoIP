@@ -728,6 +728,32 @@ paths[node_link_route]['get']['responses']['200']['content']['application/json']
                 'enum': ['owner_not_reported', 'card_not_reported', 'open', 'outcome_unknown']}},
         }}},
     }}
+node_link_routes = '/api/v1/node-link-routes'
+operation('get', node_link_routes, 'List Node Link routes with their newest generation',
+          description=('Administrator access, at the Node Link authority. The bindings, unreleased first and then '
+                       "newest first, each with both ends' node epoch and last heartbeat, and the join of its newest "
+                       'generation as in `GET /api/v1/node-link-routes/{id}`; latest is null before the first.'),
+          params=(
+              {'name': 'state', 'in': 'query', 'schema': {'enum': ['active', 'released']}},
+              {'name': 'limit', 'in': 'query', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100,
+                                                          'default': 50}},
+              {'name': 'offset', 'in': 'query', 'schema': {'type': 'integer', 'minimum': 0, 'default': 0}},
+          ))
+route_end = {'type': 'object', 'properties': {
+    'node': string(format='uuid'), 'wire_id': {'type': 'integer', 'minimum': 1},
+    'epoch': {'type': ['integer', 'null'], 'minimum': 1}, 'heartbeat_at': nullable_time}}
+paths[node_link_routes]['get']['responses']['200']['content']['application/json']['schema'] = {
+    'type': 'object', 'properties': {
+        'items': {'type': 'array', 'maxItems': 100, 'items': {'type': 'object', 'properties': {
+            'route_id': {'type': 'integer', 'minimum': 1}, 'name': string(), 'gateway': route_end, 'sim': route_end,
+            'transit_node': nullable_uuid, 'generation': {'type': 'integer', 'minimum': 0},
+            'released_at': nullable_time, 'created_at': string(),
+            'latest': {'type': ['object', 'null'], 'properties': paths[node_link_route]['get']['responses']['200'][
+                'content']['application/json']['schema']['properties']['generations']['items']['properties']},
+        }}},
+        'total': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 1},
+        'offset': {'type': 'integer', 'minimum': 0},
+    }}
 radmin_devices_route = '/api/v1/radmin-devices'
 operation('get', radmin_devices_route, 'List devices with enrolled RADMIN credentials', read='list',
           description='Return one row for each device in the account scope. A current session ID belongs to the signed-in session.',

@@ -103,6 +103,37 @@ def seed_network_fixture(settings, actor):
         gateway_sim.record(db, credential, event, peer)
 
 
+def seed_node_link_fixture(settings):
+    """Two Node Link routes at the authority: a released one, and one with a generation that
+    both ends reported: the owner end closed it on a lost card with an exchange open, so its
+    outcome is unknown."""
+    from uuid import UUID
+    from goipcontrol import node_authority as authority
+    from goipcontrol.database import Connection
+
+    gateway, sim = UUID(int=0xA1), UUID(int=0xB2)
+    now = datetime.now(timezone.utc)
+    with Connection(settings) as db, db.write_transaction():
+        authority.enroll(db, gateway, '127.9.0.1')
+        authority.enroll(db, sim, '127.9.0.2')
+        route = authority.add_binding(db, name='dom-route', gateway_node=gateway, gateway_wire_id=601,
+                                      sim_node=sim, sim_wire_id=701)
+        authority.release_binding(db, authority.add_binding(db, name='dom-old', gateway_node=gateway,
+                                                           gateway_wire_id=602, sim_node=sim, sim_wire_id=702))
+        db.execute('UPDATE node_link_nodes SET epoch = 3, heartbeat_at = ?', (now,))
+        db.execute('UPDATE node_link_bindings SET generation = 1 WHERE route_id = ?', (route,))
+        db.execute('INSERT INTO node_link_generations (route_id, generation, gateway_epoch, issued_at, not_after) '
+                   'VALUES (?, 1, 3, ?, ?)', (route, now, now))
+        for node, role, peer, by, reason in ((gateway, 'owner', sim, 'local', 'card_lost'),
+                                             (sim, 'card', gateway, 'remote', 'card_lost')):
+            db.execute('INSERT INTO node_link_leg_reports (node_id, role, epoch, route_id, generation, peer_node, '
+                       'delivery, opened_at, live_at, closed_at, closed_by, close_reason, bank_lost, exchange_open, '
+                       "path_rtt_us, path_rttvar_us, path_samples, path_lost, reported_at) VALUES "
+                       "(?, ?, 3, ?, 1, ?, 'reported', ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, 0, ?)",
+                       (node, role, route, peer, now, now, now, by, reason, True if role == 'owner' else None,
+                        *((42000, 3000, 12) if role == 'owner' else (None, None, None)), now))
+
+
 def postgres_fixture(password, credentials, tls_dir=None):
     import psycopg
     from psycopg import sql
@@ -124,6 +155,7 @@ def postgres_fixture(password, credentials, tls_dir=None):
         with Connection(settings) as connection:
             owner = add_user(connection, 'englishqa', password, 'admin')
         seed_network_fixture(settings, {'id':owner,'username':'englishqa','role':'admin'})
+        seed_node_link_fixture(settings)
         tls = {}
         if tls_dir is not None:
             cert, key = tls_dir / 'tls.crt', tls_dir / 'tls.key'

@@ -75,6 +75,10 @@ LEG_FIELDS = frozenset({'role', 'epoch', 'route_id', 'generation', 'peer_node', 
 # A reported time this far from the authority's clock is refused as wrong.
 LEG_CLOCK_SKEW_SECONDS = 400 * 86400
 LEG_JOIN_LIMIT = 100
+# Routes in one page of the administrators' list.
+ROUTE_LIST_LIMIT = 50
+ROUTE_LIST_MAX = 100
+ROUTE_STATES = ('active', 'released')
 NIL = UUID(int=0)
 
 
@@ -759,13 +763,9 @@ def findings(issued, owner, card):
     return found
 
 
-def route_legs(db, route_id, *, limit=LEG_JOIN_LIMIT):
-    """The binding of `route_id` and, newest first, its generations joined with the leg
-    records of its owner end and its card device end (NL-40)."""
-    binding = db.execute('SELECT route_id, name, gateway_node, sim_node, generation, released_at '
-                         'FROM node_link_bindings WHERE route_id = ?', (route_id,)).fetchone()
-    if binding is None:
-        raise AuthorityError(404, f'Route {route_id} is not a binding')
+def joined_generations(db, route_id, limit):
+    """Newest first, the generations of `route_id` that the authority issued or that an end
+    reported, each joined with the leg records of its owner end and its card device end (NL-40)."""
     numbers = [row['generation'] for row in db.execute(
         'SELECT generation FROM node_link_generations WHERE route_id = ? UNION '
         'SELECT generation FROM node_link_leg_reports WHERE route_id = ? ORDER BY generation DESC LIMIT ?',
@@ -790,9 +790,68 @@ def route_legs(db, route_id, *, limit=LEG_JOIN_LIMIT):
                 'renewals': row['renewals']},
             'owner': owner, 'card': card, 'findings': findings(row, owner, card),
         })
+    return generations
+
+
+def route_legs(db, route_id, *, limit=LEG_JOIN_LIMIT):
+    """The binding of `route_id` and, newest first, its generations joined with the leg
+    records of its owner end and its card device end (NL-40)."""
+    binding = db.execute('SELECT route_id, name, gateway_node, sim_node, generation, released_at '
+                         'FROM node_link_bindings WHERE route_id = ?', (route_id,)).fetchone()
+    if binding is None:
+        raise AuthorityError(404, f'Route {route_id} is not a binding')
+    generations = joined_generations(db, route_id, limit)
     return {'route_id': binding['route_id'], 'name': binding['name'], 'gateway_node': str(binding['gateway_node']),
             'sim_node': str(binding['sim_node']), 'generation': binding['generation'],
             'released_at': timestamp(binding['released_at']), 'generations': generations}
+
+
+def routes(db, *, state=None, limit=ROUTE_LIST_LIMIT, offset=0):
+    """The authority's bindings, the unreleased first and then the newest, each with both
+    ends' node state and the join of its newest generation (NL-40)."""
+    where = {None: '', 'active': 'WHERE b.released_at IS NULL', 'released': 'WHERE b.released_at IS NOT NULL'}[state]
+    total = db.execute(f'SELECT count(*) AS total FROM node_link_bindings b {where}').fetchone()['total']
+    rows = db.execute(
+        'SELECT b.route_id, b.name, b.gateway_node::text AS gateway_node, b.gateway_wire_id, '
+        'b.sim_node::text AS sim_node, b.sim_wire_id, b.transit_node::text AS transit_node, b.generation, '
+        'b.released_at, b.created_at, g.epoch AS gateway_epoch, g.heartbeat_at AS gateway_heartbeat_at, '
+        's.epoch AS sim_epoch, s.heartbeat_at AS sim_heartbeat_at FROM node_link_bindings b '
+        'JOIN node_link_nodes g ON g.node_id = b.gateway_node JOIN node_link_nodes s ON s.node_id = b.sim_node '
+        f'{where} ORDER BY b.released_at IS NOT NULL, b.route_id DESC LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+    items = []
+    for row in rows:
+        latest = joined_generations(db, row['route_id'], 1)
+        items.append({
+            'route_id': row['route_id'], 'name': row['name'],
+            'gateway': {'node': row['gateway_node'], 'wire_id': row['gateway_wire_id'], 'epoch': row['gateway_epoch'],
+                        'heartbeat_at': timestamp(row['gateway_heartbeat_at'])},
+            'sim': {'node': row['sim_node'], 'wire_id': row['sim_wire_id'], 'epoch': row['sim_epoch'],
+                    'heartbeat_at': timestamp(row['sim_heartbeat_at'])},
+            'transit_node': row['transit_node'], 'generation': row['generation'],
+            'released_at': timestamp(row['released_at']), 'created_at': timestamp(row['created_at']),
+            'latest': latest[0] if latest else None,
+        })
+    return {'items': items, 'total': total, 'limit': limit, 'offset': offset}
+
+
+def read_routes(db, user, query):
+    """`GET /api/v1/node-link-routes` for administrators at the authority's host."""
+    from portal.resources import APIError
+
+    if user['role'] != 'admin':
+        raise APIError(403, 'Administrator permissions are required')
+    state = query.get('state') or None
+    if state not in (None, *ROUTE_STATES):
+        raise APIError(422, 'Select active or released routes')
+
+    def number(name, default, low, high):
+        value = query.get(name, str(default))
+        if not value.isascii() or not value.isdigit() or not low <= int(value) <= high:
+            raise APIError(422, f'`{name}` is {low} to {high}')
+        return int(value)
+
+    return routes(db, state=state, limit=number('limit', ROUTE_LIST_LIMIT, 1, ROUTE_LIST_MAX),
+                  offset=number('offset', 0, 0, 2 ** 31 - 1))
 
 
 def read_route_legs(db, user, route, query):

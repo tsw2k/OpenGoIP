@@ -228,6 +228,9 @@ def serve_api(settings, request, data, remote_lab=None, request_id=None, measure
         if method == 'GET' and path == '/api/v1/node-link-legs':
             from .node_legs import read as node_link_legs
             return response(node_link_legs(db, user, query))
+        if method == 'GET' and path == '/api/v1/node-link-routes':
+            from .node_authority import read_routes
+            return response(read_routes(db, user, query))
         if method == 'GET' and (match := NODE_LINK_ROUTE.fullmatch(path)):
             from .node_authority import read_route_legs
             return response(read_route_legs(db, user, match[1], query))

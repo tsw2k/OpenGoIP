@@ -218,6 +218,66 @@ class NodeLegTests(PostgresCase):
                 with self.subTest(path=path):
                     self.assertEqual(admin.get('/api/v1/node-link-routes/' + path).status_code, status)
 
+    def test_administrators_list_the_authoritys_routes_with_their_newest_generation(self):
+        """The portal's list of the authority's bindings: unreleased first, then newest; each end's
+        node state, the transit node, and the join of the newest generation only."""
+        from goipcontrol import node_authority as authority
+
+        self.seed_user()
+        self.seed_user('viewer', 'viewer')
+        with Connection(self.settings) as db:
+            authority.enroll(db, GATEWAY, '127.7.1.1')
+            authority.enroll(db, SIM, '127.7.1.2')
+            authority.enroll(db, TRANSIT, '127.7.1.3')
+            fresh, measured, released = (
+                authority.add_binding(db, name=f'route-{wire}', gateway_node=GATEWAY, gateway_wire_id=400 + wire,
+                                      sim_node=SIM, sim_wire_id=500 + wire,
+                                      transit_nodes=[TRANSIT] if wire == 2 else [])
+                for wire in (1, 2, 3))
+            authority.release_binding(db, released)
+            db.execute('UPDATE node_link_nodes SET epoch = 7, heartbeat_at = ? WHERE node_id = ?', (START, GATEWAY))
+            for generation, closed in ((1, START), (2, None)):
+                db.execute('INSERT INTO node_link_generations (route_id, generation, gateway_epoch, issued_at, '
+                           'not_after) VALUES (?, ?, 7, ?, ?)', (measured, generation, START, START))
+                db.execute("INSERT INTO node_link_leg_reports (node_id, role, epoch, route_id, generation, peer_node, "
+                           "delivery, opened_at, live_at, closed_at, closed_by, close_reason, bank_lost, "
+                           "exchange_open, reported_at) VALUES (?, 'owner', 7, ?, ?, ?, 'reported', ?, ?, ?, ?, ?, "
+                           "?, ?, ?)",
+                           (GATEWAY, measured, generation, SIM, START, START, closed, closed and 'local',
+                            closed and 'card_lost', closed and True, closed and True, START))
+        with self.client() as admin, self.client() as viewer:
+            self.login(admin)
+            self.login(viewer, 'viewer')
+            self.assertEqual(viewer.get('/api/v1/node-link-routes').status_code, 403)
+            listed = admin.get('/api/v1/node-link-routes').json()
+            self.assertEqual((listed['total'], listed['limit'], listed['offset']), (3, 50, 0))
+            # The released route is the newest; the unreleased come first all the same.
+            self.assertEqual([item['route_id'] for item in listed['items']], [measured, fresh, released])
+            second, first, third = listed['items']
+            self.assertEqual((first['name'], first['latest'], first['transit_node'], first['released_at']),
+                             ('route-1', None, None, None))
+            self.assertEqual(second['gateway'], {'node': str(GATEWAY), 'wire_id': 402, 'epoch': 7,
+                                                 'heartbeat_at': START.isoformat()})
+            self.assertEqual(second['sim'], {'node': str(SIM), 'wire_id': 502, 'epoch': None, 'heartbeat_at': None})
+            self.assertEqual(second['transit_node'], str(TRANSIT))
+            # Only the newest generation: open, its card device end not reported.
+            self.assertEqual((second['latest']['generation'], second['latest']['findings']),
+                             (2, ['card_not_reported', 'open']))
+            self.assertEqual(second['latest']['owner']['closed_at'], None)
+            self.assertIsNotNone(third['released_at'])
+            for query, routes in (('state=active', [measured, fresh]), ('state=released', [released]),
+                                  ('limit=1&offset=1', [fresh]), ('offset=3', [])):
+                with self.subTest(query=query):
+                    found = admin.get('/api/v1/node-link-routes?' + query).json()
+                    self.assertEqual([item['route_id'] for item in found['items']], routes)
+            self.assertEqual(admin.get('/api/v1/node-link-routes?state=released').json()['total'], 1)
+            for query in ('state=open', 'limit=0', 'limit=101', 'offset=-1', 'offset=x', 'limit=1.5', 'limit=1_0',
+                          'offset=+1'):
+                with self.subTest(query=query):
+                    self.assertEqual(admin.get('/api/v1/node-link-routes?' + query).status_code, 422)
+            older = admin.get(f'/api/v1/node-link-routes/{measured}').json()['generations'][1]
+            self.assertEqual(older['findings'], ['card_not_reported', 'outcome_unknown'])
+
     def test_records_of_legs_that_ended_long_ago_are_pruned(self):
         records = self.records()
         for route in (9, 10, 11):

@@ -104,7 +104,7 @@ try {
   assert.equal(document.querySelector('#login-error').textContent, 'Invalid username or password');
   form.elements.password.value = fixture.password;
   form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  await waitFor(() => document.querySelectorAll('#nav a').length === (backend === 'postgres' ? 25 : 20), 'navigation');
+  await waitFor(() => document.querySelectorAll('#nav a').length === (backend === 'postgres' ? 26 : 20), 'navigation');
   const routes = [...document.querySelectorAll('#nav a')].map(a => [a.getAttribute('href'), a.textContent]);
   let dialogs = 0;
   let network = false;
@@ -228,6 +228,35 @@ try {
       document.querySelector('#modal [data-close]').click();
       softsim = true;
       dialogs++;
+    }
+    if (hash === '#node-routes' && backend === 'postgres') {
+      const row = document.querySelector('#node-routes tbody tr');
+      assert.match(row.textContent, /dom-route.*Route \d+/);
+      assert.match(row.textContent, /Outcome unknown.*Generation 1 · Card lost/s);
+      assert.match(row.textContent, /Direct.*Active/s);
+      assert.match(row.textContent, /601Heartbeat \d\d\/\d\d, \d\d:\d\d · epoch 3/);
+      assert.equal(document.querySelector('#node-route-filters .count').textContent, '2 routes');
+      row.querySelector('a').click();
+      await waitFor(() => document.querySelector('#route-generations'), 'route generations');
+      const generation = document.querySelector('#route-generations tbody tr').textContent;
+      const ends = [...document.querySelectorAll('#route-generations tbody td')].slice(2, 4).map(cell => cell.textContent);
+      assert.match(ends[0], /^This end · Card lost/);
+      assert.match(ends[1], /^The other end · Card lost/);
+      assert.match(generation, /Epoch 3 · Delivery mode reported · Bank lost · Card exchange open · RTT 42 ms · 12 samples · 0 lost/);
+      assert.match(generation, /The other end · Card lost.*Epoch 3 · Delivery mode reported · Card exchange openOutcome unknown$/s);
+      assert.match(generation, /Gateway epoch 3 · 0 renewals/);
+      english(document.querySelector('#content').textContent, 'node route');
+      assert.equal(document.querySelector('#content h1').textContent, 'Node Link route dom-route');
+      document.querySelector('#content a[href="#node-routes"]').click();
+      await waitFor(() => document.querySelector('#node-route-filters'), 'route list');
+      const filters = document.querySelector('#node-route-filters');
+      filters.elements.state.value = 'released';
+      filters.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.querySelector('#node-routes tbody tr')?.textContent.includes('dom-old'),
+        'released routes');
+      assert.equal(document.querySelectorAll('#node-routes tbody tr').length, 1);
+      assert.match(document.querySelector('#node-routes tbody tr').textContent, /No generation yet.*Released/s);
+      assert.equal(document.querySelector('#node-route-filters .count').textContent, '1 route');
     }
     if (hash === '#lines' && backend === 'postgres') {
       await waitFor(() => document.querySelectorAll('#network-panel .network-r').length === 2, 'network badges');
