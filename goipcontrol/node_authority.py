@@ -365,6 +365,12 @@ def register(db, node, address, body, now):
                    'heartbeat_at = ? WHERE node_id = ?', (epoch, port, features, moment(now), moment(now), row['node_id']))
         # A new process has no channels yet.
         db.execute('DELETE FROM node_link_channel_rtts WHERE node_id = ?', (row['node_id'],))
+        # The earlier processes' legs ended with them, their outcome unknown (NL-40); a
+        # close the node reports later replaces this one.
+        db.execute("UPDATE node_link_leg_reports SET closed_at = ?, closed_by = 'restart', "
+                   "close_reason = 'node_restarted', exchange_open = NULL, reported_at = ? "
+                   'WHERE node_id = ? AND epoch < ? AND closed_at IS NULL',
+                   (moment(now), moment(now), row['node_id'], epoch))
     return {'epoch': epoch}
 
 
@@ -667,10 +673,20 @@ def leg_refusal(db, node_row, record):
     return None
 
 
+# A reported record keeps its first close (NL-40). A close by `restart` only presumes the
+# leg's end: a close of another kind that the node reports later replaces it.
+LEG_CLOSE_TAKEN = ("(r.closed_at IS NULL OR (r.closed_by = 'restart' AND EXCLUDED.closed_by IS NOT NULL "
+                   "AND EXCLUDED.closed_by <> 'restart'))")
+LEG_CLOSE_FIELDS = ('closed_at', 'closed_by', 'close_reason', 'bank_lost', 'exchange_open', 'observed', 'path_rtt_us',
+                    'path_rttvar_us', 'path_samples', 'path_lost')
+LEG_CLOSE_MERGE = ', '.join(f'{name} = CASE WHEN {LEG_CLOSE_TAKEN} THEN EXCLUDED.{name} ELSE r.{name} END'
+                            for name in LEG_CLOSE_FIELDS)
+
+
 def report_legs(db, node, address, body, now):
     """A node's leg records (NL-27): each one taken, or refused with its reason, so that one
-    bad record does not hold back the others. A record keeps the first close it reports; a
-    later report only fills what it lacked."""
+    bad record does not hold back the others. A record keeps the first close it reports,
+    unless that was a presumed `restart`; a later report only fills what it lacked."""
     items = body.get('legs')
     if not isinstance(items, list) or not items or len(items) > LEG_REPORTS:
         raise AuthorityError(400, f'`legs` is a list of 1 to {LEG_REPORTS} leg records')
@@ -696,16 +712,7 @@ def report_legs(db, node, address, body, now):
                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
                 'ON CONFLICT (node_id, role, epoch, route_id, generation) DO UPDATE SET '
                 'delivery = COALESCE(r.delivery, EXCLUDED.delivery), live_at = COALESCE(r.live_at, EXCLUDED.live_at), '
-                'closed_at = COALESCE(r.closed_at, EXCLUDED.closed_at), '
-                'closed_by = COALESCE(r.closed_by, EXCLUDED.closed_by), '
-                'close_reason = COALESCE(r.close_reason, EXCLUDED.close_reason), '
-                'bank_lost = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.bank_lost ELSE r.bank_lost END, '
-                'exchange_open = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.exchange_open ELSE r.exchange_open END, '
-                'observed = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.observed ELSE r.observed END, '
-                'path_rtt_us = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_rtt_us ELSE r.path_rtt_us END, '
-                'path_rttvar_us = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_rttvar_us ELSE r.path_rttvar_us END, '
-                'path_samples = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_samples ELSE r.path_samples END, '
-                'path_lost = CASE WHEN r.closed_at IS NULL THEN EXCLUDED.path_lost ELSE r.path_lost END, '
+                f'{LEG_CLOSE_MERGE}, '
                 'reported_at = EXCLUDED.reported_at',
                 (node_row['node_id'], record['role'], record['epoch'], record['route_id'], record['generation'],
                  record['peer_node'], record['delivery'], record['opened_at'], record['live_at'], record['closed_at'],

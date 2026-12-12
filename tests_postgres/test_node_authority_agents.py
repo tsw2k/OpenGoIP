@@ -153,6 +153,15 @@ class AuthorityCase(PostgresCase):
         self.addCleanup(agent.kill)
         return agent
 
+    def joined(self):
+        """The authority's join of the route's generations with both ends' leg records (NL-40),
+        oldest first."""
+        with Connection(self.settings) as db:
+            return authority.route_legs(db, self.route)['generations'][::-1]
+
+    def ends(self, item):
+        return tuple((end['closed_by'], end['close_reason']) for end in (item['owner'], item['card']))
+
     def generation(self):
         with Connection(self.settings) as db:
             return db.execute('SELECT generation FROM node_link_bindings WHERE route_id = ?',
@@ -215,6 +224,21 @@ class AuthorityWithAgentsTests(AuthorityCase):
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)
         line.close()
+
+        # Each agent reported its end of each leg, the last records as it stopped (NL-40).
+        # The first gateway process stopped with its leg open: its next registration closed
+        # that record, the outcome unknown; the SIM site saw the channel go.
+        first, second = self.joined()
+        self.assertEqual((first['owner']['epoch'], first['card']['epoch'], second['owner']['epoch']), (1, 1, 2))
+        self.assertEqual(self.ends(first), (('restart', 'node_restarted'), ('channel', 'channel_lost')))
+        self.assertEqual(first['findings'], ['outcome_unknown'])
+        # The release ends the second leg by the gateway's own check or by the channel the SIM
+        # site drops, whichever comes first.
+        self.assertIn(second['owner']['closed_by'], ('local', 'channel'))
+        self.assertNotIn('open', second['findings'])
+        self.assertNotIn('card_not_reported', second['findings'])
+        for agent in (gateway, sim):
+            self.assertEqual(agent.with_prefix('leg_report_'), [])
 
     def test_each_site_and_the_authority_host_write_their_wireguard_peers(self):
         keys = {GATEWAY: base64.b64encode(bytes([0x61]) * 32).decode(), SIM: public_key(bytes([9]) * 32)}
@@ -439,6 +463,12 @@ class AuthorityWithAgentsTests(AuthorityCase):
         self.assertEqual(self.generation(), 2, 'a refused OPEN did not raise the generation')
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(sim.stop(), 0, sim.lines)
+
+        # The SIM site's check ended the first leg; the second was live when both stopped.
+        first, second = self.joined()
+        self.assertEqual(self.ends(first), (('remote', 'grant_revoked'), ('local', 'grant_revoked')))
+        self.assertEqual((first['owner']['bank_lost'], first['findings']), (True, []))
+        self.assertEqual(second['findings'], ['open'])
 
     def test_two_nat_sites_open_the_binding_through_the_transit_node(self):
         document, registrations = stack()

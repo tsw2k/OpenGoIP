@@ -748,6 +748,50 @@ class NodeAuthorityTests(PostgresCase):
         self.assertEqual(printed.returncode, 0, printed.stderr)
         self.assertEqual(json.loads(printed.stdout)['generations'][1:], [third])
 
+    def test_a_new_registration_closes_the_earlier_processs_open_records(self):
+        """NL-40: a node's process ends with its legs. Its next registration closes the records
+        it left open, the outcome unknown, until the node reports how they really ended."""
+        self.register()
+        self.register(SIM, epoch=3)
+        self.open()
+        self.open()
+        self.report([self.leg(1), self.leg(2, closed_at=self.now - 3, closed_by='local', close_reason='normal',
+                                          bank_lost=False, exchange_open=False)])
+        self.report([self.leg(1, role='card', epoch=3)], node=SIM, epoch=3)
+
+        def records():
+            with Connection(self.settings) as db:
+                return {(row['role'], row['generation']): row for row in db.execute(
+                    'SELECT role, generation, closed_at, closed_by, close_reason, exchange_open, bank_lost '
+                    'FROM node_link_leg_reports WHERE route_id = ?', (self.route,)).fetchall()}
+
+        def ended(key):
+            row = records()[key]
+            return (row['closed_by'], row['close_reason'], row['exchange_open'], row['bank_lost'])
+
+        # The same epoch again closes nothing.
+        self.assertEqual(self.register()[0], 200)
+        self.assertIsNone(records()[('owner', 1)]['closed_at'])
+        self.assertEqual(self.register(epoch=6)[0], 200)
+        self.assertEqual(ended(('owner', 1)), ('restart', 'node_restarted', None, None))
+        presumed = records()[('owner', 1)]['closed_at']
+        self.assertIsNotNone(presumed)
+        self.assertEqual(ended(('owner', 2)), ('local', 'normal', False, False), 'a closed record keeps its close')
+        self.assertIsNone(records()[('card', 1)]['closed_at'], "another node's record stays open")
+        with Connection(self.settings) as db:
+            self.assertEqual(authority.route_legs(db, self.route)['generations'][1]['findings'],
+                             ['open', 'outcome_unknown'])
+
+        # The earlier process's own report of the close replaces the presumed one, once.
+        self.report([self.leg(1, closed_at=self.now - 1, closed_by='restart', close_reason='node_restarted')], epoch=6)
+        self.assertEqual(records()[('owner', 1)]['closed_at'], presumed, 'one presumed close does not replace another')
+        self.report([self.leg(1, closed_at=self.now - 2, closed_by='channel', close_reason='channel_lost',
+                              bank_lost=True, exchange_open=True)], epoch=6)
+        self.assertEqual(ended(('owner', 1)), ('channel', 'channel_lost', True, True))
+        self.report([self.leg(1, closed_at=self.now, closed_by='local', close_reason='normal', bank_lost=False,
+                              exchange_open=False)], epoch=6)
+        self.assertEqual(ended(('owner', 1)), ('channel', 'channel_lost', True, True))
+
     def test_leg_reports_that_the_authority_refuses(self):
         self.register()
         self.register(SIM, epoch=3)

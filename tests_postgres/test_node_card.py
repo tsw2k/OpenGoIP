@@ -108,17 +108,19 @@ class PythonCardEndTests(AuthorityCase):
             return db.execute("SELECT * FROM node_link_legs WHERE role = 'card' ORDER BY generation").fetchall()
 
     def reported(self, count, total, seconds=30):
-        """The authority's join of the route once the node reported `total` card records,
-        `count` of them closed (NL-40); this database is both the node's and the authority's."""
+        """The authority's join of the route once each end reported `total` records, `count`
+        of them closed: this node the card device end's, the gateway agents the owner's
+        (NL-40); this database is both the node's and the authority's."""
         deadline = time.monotonic() + seconds
         while True:
             with Connection(self.settings) as db:
-                row = db.execute("SELECT count(*) FILTER (WHERE closed_at IS NOT NULL) AS closed, count(*) AS total "
-                                 "FROM node_link_leg_reports WHERE role = 'card' AND route_id = ?",
-                                 (self.route,)).fetchone()
-                if row['closed'] >= count and row['total'] >= total:
+                rows = {row['role']: (row['closed'], row['total']) for row in db.execute(
+                    'SELECT role, count(*) FILTER (WHERE closed_at IS NOT NULL) AS closed, count(*) AS total '
+                    'FROM node_link_leg_reports WHERE route_id = ? GROUP BY role', (self.route,)).fetchall()}
+                if all(rows.get(role, (0, 0))[0] >= count and rows.get(role, (0, 0))[1] >= total
+                       for role in ('owner', 'card')):
                     return authority.route_legs(db, self.route)
-            self.assertLess(time.monotonic(), deadline, f'{dict(row)} card records reported')
+            self.assertLess(time.monotonic(), deadline, f'{rows} records reported')
             time.sleep(0.5)
 
     def wait_for_event(self, reason, seconds=10.0):
@@ -197,20 +199,32 @@ class PythonCardEndTests(AuthorityCase):
                                    ).fetchone()['n']
         self.assertEqual(connected, 1, 'the bank slot outlived the owner channel')
 
-        # The node reports its card records; the authority joins them with the generations it
-        # issued to the gateway agent, which does not report yet (NL-40).
+        # Both ends report: this node its card records, each gateway agent process its owner
+        # records. The authority joins them with the generations it issued (NL-40).
         joined = self.reported(5, 6)
         newest = {item['generation']: item for item in joined['generations']}
-        for number in generations(listener):
+        numbers = generations(listener)
+        for number in numbers:
             item = newest[number]
             self.assertIsNotNone(item['issued'], item)
-            self.assertEqual((item['card']['node'], item['card']['peer_node'], item['owner']),
-                             (str(self.node), str(GATEWAY), None))
-            self.assertIn('owner_not_reported', item['findings'])
-        self.assertEqual([newest[number]['card']['close_reason'] for number in generations(listener)[:5]],
+            self.assertEqual((item['card']['node'], item['card']['peer_node']), (str(self.node), str(GATEWAY)))
+            self.assertEqual((item['owner']['node'], item['owner']['peer_node']), (str(GATEWAY), str(self.node)))
+            self.assertNotIn('owner_not_reported', item['findings'])
+            self.assertNotIn('card_not_reported', item['findings'])
+        self.assertEqual([newest[number]['card']['close_reason'] for number in numbers[:5]],
                          ['normal', 'card_lost', 'normal', 'grant_revoked', 'channel_lost'])
-        self.assertIn('open', newest[generations(listener)[5]]['findings'])
+        self.assertEqual([(newest[number]['owner']['closed_by'], newest[number]['owner']['close_reason'],
+                           newest[number]['owner']['bank_lost']) for number in numbers[:4]],
+                         [('local', 'normal', False), ('remote', 'card_lost', True), ('remote', 'normal', False),
+                          ('remote', 'grant_revoked', True)])
+        # The first gateway process stopped with the fifth leg open; its next registration
+        # closed that record at the authority, the outcome unknown.
+        fifth = newest[numbers[4]]
+        self.assertEqual((fifth['owner']['closed_by'], fifth['owner']['close_reason']), ('restart', 'node_restarted'))
+        self.assertEqual(fifth['findings'], ['outcome_unknown'])
+        self.assertEqual(newest[numbers[5]]['findings'], ['open'])
         self.assertEqual(listener.with_prefix('leg_report_refused'), [])
+        self.assertEqual(gateway.with_prefix('leg_report_'), [])
 
         self.assertEqual(gateway.stop(), 0, gateway.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)

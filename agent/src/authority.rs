@@ -389,12 +389,43 @@ impl Client {
         granted(&reply, route_id, None)
     }
 
+    /// Report leg records (NL-27, NL-40): the records the authority took, and the indexes
+    /// of those it refused, each with its reason.
+    pub fn report_legs(&self, epoch: u32, legs: &[Value]) -> Result<Reported, Error> {
+        let body = json!({"epoch": epoch, "legs": legs});
+        let reply = self.call("POST", &self.node_path("legs"), Some(&body))?;
+        let accepted = field(&reply, "accepted")?.as_u64().ok_or_else(|| invalid("accepted"))?;
+        let items = field(&reply, "refused")?.as_array().ok_or_else(|| invalid("refused"))?;
+        let refused = (items.iter())
+            .map(|item| {
+                let index = item.get("index").and_then(Value::as_u64).filter(|index| *index < legs.len() as u64);
+                let error = item.get("error").and_then(Value::as_str);
+                match (index, error) {
+                    (Some(index), Some(error)) => Ok((index as usize, error.to_string())),
+                    _ => Err(invalid("refused leg record")),
+                }
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        if accepted + refused.len() as u64 != legs.len() as u64 {
+            return Err(invalid("leg report counts"));
+        }
+        Ok(Reported { accepted, refused })
+    }
+
     /// Ask for a renewed grant of `route_id` at its current `generation` (NL-22).
     pub fn renew(&self, route_id: u64, generation: u32, epoch: u32) -> Result<Opened, Error> {
         let body = json!({"epoch": epoch, "generation": generation});
         let reply = self.call("POST", &format!("/bindings/{route_id}/grant"), Some(&body))?;
         granted(&reply, route_id, Some(generation))
     }
+}
+
+/// The authority's answer to a leg report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    pub accepted: u64,
+    /// The refused records, by their index in the report, with the reason.
+    pub refused: Vec<(usize, String)>,
 }
 
 /// A grant reply for `route_id`, and for `generation` when it is known.

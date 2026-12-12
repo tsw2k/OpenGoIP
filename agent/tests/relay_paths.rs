@@ -2,19 +2,23 @@
 //! closes a leg whose RTT and variation reach the binding's limit. Three relays exchange
 //! envelopes over an in-memory network whose channels each have their own latency; a clock
 //! steps the relays as the server's maintenance thread does.
+//!
+//! The same fleet checks the records that both ends keep of the leg (NL-39): who ended it
+//! and why, for each way a leg ends.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use opengoip_agent::legs::{End, Event, Role};
 use opengoip_agent::listener::{Relay as _, Session, Sink};
-use opengoip_agent::node_link::{close_reason, Direction, Envelope, RouteDescriptor, Type};
+use opengoip_agent::node_link::{close_reason, delivery_mode, Direction, Envelope, RouteDescriptor, Type};
 use opengoip_agent::owner::Check;
 use opengoip_agent::relay::{
     path_limit, Binding, Control, Link, PathEstimate, PathEvent, Port, Profile, Record, Remote, Routes,
     PATH_HOLD_SECONDS, PATH_RTT_CEILING_SECONDS,
 };
 use opengoip_agent::transport::Transport;
-use opengoip_agent::wire::{BANK, MODULE};
+use opengoip_agent::wire::{SignedFrame, BANK, MODULE};
 
 const GATEWAY: [u8; 16] = [0x11; 16];
 const SIM: [u8; 16] = [0x22; 16];
@@ -76,6 +80,40 @@ impl Scripted {
     fn closed(&self) -> Vec<bool> {
         self.0.lock().unwrap().closed.clone()
     }
+
+    /// The leg records of route `ROUTE`: role, generation and event.
+    fn legs(&self) -> Vec<(Role, u32, Event)> {
+        (self.0.lock().unwrap().records.iter())
+            .filter_map(|record| match record {
+                Record::Leg { role, route_id: ROUTE, generation, event } => Some((*role, *generation, event.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The owner end's own record of the bank's delivery when it gave up on the bank.
+    fn leg_closed(&self) -> Vec<Vec<&'static str>> {
+        (self.0.lock().unwrap().records.iter())
+            .filter_map(|record| match record {
+                Record::LegClosed { route_id: ROUTE, observed, .. } => {
+                    Some(observed.iter().map(|(name, _)| *name).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How the leg of `generation` ended at this end; it ended once.
+    fn end(&self, generation: u32) -> End {
+        let ends: Vec<End> = (self.legs().into_iter())
+            .filter_map(|(_, number, event)| match event {
+                Event::Closed(end) if number == generation => Some(end),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 1, "{:?}", self.legs());
+        ends.into_iter().next().unwrap()
+    }
 }
 
 impl Control for Scripted {
@@ -132,6 +170,8 @@ struct Network {
     clock: Arc<Mutex<f64>>,
     latency: Arc<Mutex<HashMap<Pair, f64>>>,
     flights: Arc<Mutex<Vec<Flight>>>,
+    /// Every channel refuses what it is given, as a channel that just went down.
+    refuse: Arc<Mutex<bool>>,
 }
 
 impl Network {
@@ -149,6 +189,9 @@ struct Wire {
 
 impl Link for Wire {
     fn submit(&mut self, peer: &[u8; 16], envelope: Envelope) -> bool {
+        if *self.network.refuse.lock().unwrap() {
+            return false;
+        }
         let now = *self.network.clock.lock().unwrap();
         let latency = self.network.latency.lock().unwrap().get(&(self.node, *peer)).copied().unwrap_or(0.0);
         let mut flights = self.network.flights.lock().unwrap();
@@ -226,8 +269,54 @@ impl Fleet {
         Fleet { gateway, transit, sim, controls, network, log: Vec::new(), bank, bank_socket, now: 1.0 }
     }
 
+    fn line(&self) -> Session {
+        session("line-conn", MODULE, LINE_WIRE)
+    }
+
+    /// The line sends a frame to the card, at once. Its sequence is the line's wire id, so
+    /// that a reset is tracked to the bank's acknowledgement.
+    fn line_frame(&mut self, command: u16, payload: &[u8]) {
+        let mut line = self.line();
+        let frame = SignedFrame {
+            wire_id: LINE_WIRE,
+            command,
+            source_role: MODULE,
+            sequence: LINE_WIRE as i32,
+            digest: [7; 16],
+            payload: payload.to_vec(),
+        };
+        self.gateway.handle(&mut line, &frame, &mut Socket::default(), self.now);
+    }
+
+    /// The bank slot sends a frame to the card's owner, at once.
+    fn bank_frame(&mut self, payload: &[u8]) {
+        let frame = SignedFrame {
+            wire_id: BANK_WIRE,
+            command: 0,
+            source_role: BANK,
+            sequence: 1,
+            digest: [7; 16],
+            payload: payload.to_vec(),
+        };
+        let (mut bank, mut socket) = (self.bank.clone(), self.bank_socket.clone());
+        self.sim.handle(&mut bank, &frame, &mut socket, self.now);
+    }
+
+    /// An envelope of `kind` that crossed the network, oldest first.
+    fn first(&self, from: [u8; 16], to: [u8; 16], kind: Type) -> Envelope {
+        self.sent(from, to, kind).first().copied().cloned().expect("no such envelope")
+    }
+
     /// Open the route with this RTT limit and let `OPEN` and `OPEN_ACK` cross.
     fn open(&mut self, transit: bool, rtt_limit_ms: Option<u32>) {
+        self.send_open(transit, rtt_limit_ms, 1);
+        while !self.gateway.leg_live(ROUTE) {
+            self.step();
+        }
+    }
+
+    /// Send the `OPEN` of `generation` without waiting for its answer.
+    fn send_open(&mut self, transit: bool, rtt_limit_ms: Option<u32>, generation: u32) {
         let binding = Binding {
             id: "binding-path".into(),
             line_wire: LINE_WIRE,
@@ -238,7 +327,7 @@ impl Fleet {
             authorized: true,
             remote: Some(Remote {
                 route_id: ROUTE,
-                generation: 1,
+                generation,
                 descriptor: descriptor_of(transit),
                 grant: b"grant".to_vec(),
             }),
@@ -249,9 +338,6 @@ impl Fleet {
         // No PING before the card device end accepted the leg.
         self.gateway.probe(self.now);
         assert!(self.network.flights.lock().unwrap().iter().all(|flight| flight.3.kind == Type::Open));
-        while !self.gateway.leg_live(ROUTE) {
-            self.step();
-        }
     }
 
     /// Deliver what has arrived by now, then run the owner end's probe.
@@ -459,4 +545,272 @@ fn a_pong_for_a_ping_this_end_did_not_send_gives_no_sample() {
     fleet.run(3.5);
     assert_eq!(fleet.measured().samples, 3);
     assert!((39_000..=42_000).contains(&fleet.measured().rtt_us));
+}
+
+fn opened(peer: [u8; 16]) -> Event {
+    Event::Opened { peer }
+}
+
+fn live() -> Event {
+    Event::Live { delivery: delivery_mode::REPORTED }
+}
+
+#[test]
+fn both_ends_record_a_degraded_leg_from_open_to_close() {
+    let mut fleet = Fleet::new();
+    fleet.network.set(GATEWAY, SIM, 0.080);
+    fleet.open(false, Some(100));
+    while fleet.gateway.routes() > 0 {
+        fleet.step();
+    }
+    fleet.run(0.2);
+    let owner = fleet.controls[0].legs();
+    assert_eq!(owner[..2], [(Role::Owner, 1, opened(SIM)), (Role::Owner, 1, live())]);
+    let end = fleet.controls[0].end(1);
+    assert_eq!(
+        (end.by, end.reason.as_str(), end.bank_lost, end.exchange_open),
+        ("local", "path_degraded", Some(true), Some(false))
+    );
+    let path = end.path.expect("the path's estimate");
+    assert_eq!((path.samples, path.lost, path.limit_us), (3, 3, 100_000));
+    assert!(end.observed.is_empty());
+    let card = fleet.controls[2].legs();
+    assert_eq!(card[..2], [(Role::Card, 1, opened(GATEWAY)), (Role::Card, 1, live())]);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.exchange_open), ("remote", "path_degraded", Some(false)));
+    assert_eq!((end.bank_lost, end.path), (None, None));
+}
+
+#[test]
+fn a_leg_through_a_transit_node_names_it_as_peer_at_both_ends() {
+    let mut fleet = Fleet::new();
+    fleet.open(true, None);
+    fleet.run(0.1);
+    assert_eq!(fleet.controls[0].legs()[0], (Role::Owner, 1, opened(TRANSIT)));
+    assert_eq!(fleet.controls[2].legs()[0], (Role::Card, 1, opened(TRANSIT)));
+    // The transit node holds no leg of its own.
+    assert!(fleet.controls[1].legs().is_empty());
+}
+
+#[test]
+fn the_line_leaving_ends_the_leg_normally_at_both_ends() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.run(3.5);
+    let line = fleet.line();
+    fleet.gateway.disconnect(&line, "tcp_peer_reset", fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[0].end(1);
+    assert_eq!(
+        (end.by, end.reason.as_str(), end.bank_lost, end.exchange_open),
+        ("local", "normal", Some(false), Some(false))
+    );
+    assert!(end.path.is_some_and(|path| path.samples >= 3), "{end:?}");
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("remote", "normal"));
+}
+
+#[test]
+fn the_bank_slot_leaving_ends_the_leg_as_card_lost() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.run(0.1);
+    let bank = fleet.bank.clone();
+    fleet.sim.disconnect(&bank, "tcp_peer_reset", fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.exchange_open), ("local", "card_lost", Some(false)));
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("remote", "card_lost", Some(true)));
+    assert_eq!(fleet.controls[0].closed(), vec![true]);
+}
+
+#[test]
+fn a_new_registration_of_the_bank_slot_ends_the_leg_normally() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.run(0.1);
+    fleet.sim.accept("bank-again", Socket::default());
+    let mut again = session("bank-again", BANK, BANK_WIRE);
+    fleet.sim.register(&mut again, fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("local", "normal"));
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("remote", "normal", Some(false)));
+}
+
+#[test]
+fn a_lost_channel_ends_the_leg_with_its_exchange_open() {
+    let mut fleet = Fleet::new();
+    fleet.network.set(GATEWAY, SIM, 0.050);
+    fleet.open(false, None);
+    // The line resets the card; the bank has not answered when the channel goes.
+    fleet.line_frame(50, &[]);
+    fleet.run(0.01);
+    fleet.gateway.channel_lost(&SIM, fleet.now);
+    fleet.sim.channel_lost(&GATEWAY, fleet.now);
+    let end = fleet.controls[0].end(1);
+    assert_eq!(
+        (end.by, end.reason.as_str(), end.bank_lost, end.exchange_open),
+        ("channel", "channel_lost", Some(true), Some(true))
+    );
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("channel", "channel_lost"));
+}
+
+#[test]
+fn a_refused_open_ends_the_owners_record_before_it_went_live() {
+    let mut fleet = Fleet::new();
+    let bank = fleet.bank.clone();
+    fleet.sim.disconnect(&bank, "tcp_peer_reset", fleet.now);
+    fleet.send_open(false, None, 1);
+    fleet.run(0.1);
+    assert_eq!(fleet.gateway.routes(), 0);
+    let owner = fleet.controls[0].legs();
+    assert_eq!(owner.len(), 2, "opened and closed, never live: {owner:?}");
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("remote", "error_unknown_route", None));
+    assert!(fleet.controls[2].legs().is_empty());
+}
+
+#[test]
+fn a_close_in_flight_does_not_change_an_ended_leg() {
+    let mut fleet = Fleet::new();
+    fleet.network.set(GATEWAY, SIM, 0.050);
+    fleet.open(false, None);
+    // The bank slot goes; before the card device end's CLOSE arrives, the line leaves.
+    let bank = fleet.bank.clone();
+    fleet.sim.disconnect(&bank, "tcp_peer_reset", fleet.now);
+    let line = fleet.line();
+    fleet.gateway.disconnect(&line, "tcp_peer_reset", fleet.now);
+    fleet.run(0.2);
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("local", "normal", Some(false)));
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("local", "card_lost"));
+}
+
+#[test]
+fn an_open_the_channel_refuses_ends_its_record_as_unsent() {
+    let mut fleet = Fleet::new();
+    *fleet.network.refuse.lock().unwrap() = true;
+    let binding = Binding {
+        id: "binding-path".into(),
+        line_wire: LINE_WIRE,
+        bank_wire: BANK_WIRE,
+        ghsfvt_long: true,
+        require_bank_atr: false,
+        restart_after_peer: false,
+        authorized: true,
+        remote: Some(Remote {
+            route_id: ROUTE,
+            generation: 1,
+            descriptor: descriptor_of(false),
+            grant: b"grant".to_vec(),
+        }),
+        rtt_limit_ms: None,
+    };
+    assert!(!fleet.gateway.open(&binding, fleet.now));
+    assert_eq!(fleet.controls[0].legs()[0], (Role::Owner, 1, opened(SIM)));
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("local", "unsent", None));
+}
+
+#[test]
+fn a_second_open_ack_ends_the_leg_as_invalid() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    let ack = fleet.first(SIM, GATEWAY, Type::OpenAck);
+    fleet.gateway.receive(&SIM, &ack, fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("local", "open_ack_invalid"));
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("remote", "normal"));
+}
+
+#[test]
+fn an_end_that_answers_a_broken_rule_ended_the_leg() {
+    // The owner end gets the bank's ATR again and answers with ERROR(sequence_gap).
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.line_frame(50, &[]);
+    fleet.run(0.1);
+    fleet.bank_frame(&[0x3B, 0x00]);
+    fleet.run(0.1);
+    let atr = fleet.first(SIM, GATEWAY, Type::Frame);
+    fleet.gateway.receive(&SIM, &atr, fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("local", "error_sequence_gap", Some(true)));
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("remote", "error_sequence_gap"));
+
+    // The card device end gets a frame again and answers with ERROR(sequence_gap).
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.line_frame(50, &[]);
+    fleet.run(0.1);
+    let frame = fleet.first(GATEWAY, SIM, Type::Frame);
+    fleet.sim.receive(&GATEWAY, &frame, fleet.now);
+    fleet.run(0.1);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("local", "error_sequence_gap"));
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("remote", "error_sequence_gap", Some(true)));
+}
+
+#[test]
+fn a_silent_bank_ends_the_leg_with_the_owners_timeout() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.line_frame(50, &[]);
+    fleet.run(0.1);
+    let reset_at = fleet.now;
+    while fleet.gateway.routes() > 0 {
+        assert!(fleet.now < reset_at + 40.0, "the owner end waited too long");
+        fleet.gateway.tick(fleet.now);
+        fleet.run(0.5);
+    }
+    fleet.run(0.1);
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("local", "bank_slot_reset_timeout", Some(true)));
+    // The bank's delivery as the owner end recorded it when it gave up.
+    assert_eq!(fleet.controls[0].leg_closed(), vec![end.observed.clone()]);
+    assert!(!end.observed.is_empty());
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.exchange_open), ("remote", "card_lost", Some(true)));
+}
+
+#[test]
+fn a_newer_generation_supersedes_the_card_device_ends_leg() {
+    // The gateway node opens the route's next generation on another bank slot of the SIM
+    // node, before the CLOSE of the first one arrived.
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.sim.accept("bank-two", Socket::default());
+    fleet.sim.register(&mut session("bank-two", BANK, BANK_WIRE + 1), fleet.now);
+    let mut open = fleet.first(GATEWAY, SIM, Type::Open);
+    let mut descriptor = descriptor_of(false);
+    descriptor.sim_wire_id = BANK_WIRE + 1;
+    open.generation = 2;
+    open.payload = [descriptor.encode(), b"grant".to_vec()].concat();
+    fleet.sim.receive(&GATEWAY, &open, fleet.now);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.exchange_open), ("remote", "superseded", Some(false)));
+    assert_eq!(fleet.controls[2].legs().last().unwrap(), &(Role::Card, 2, live()));
+}
+
+#[test]
+fn a_bank_slot_that_takes_no_frame_ends_the_leg_as_card_lost() {
+    let mut fleet = Fleet::new();
+    fleet.open(false, None);
+    fleet.bank_socket.clone().close();
+    fleet.line_frame(50, &[]);
+    fleet.run(0.1);
+    let end = fleet.controls[2].end(1);
+    assert_eq!((end.by, end.reason.as_str()), ("local", "card_lost"));
+    let end = fleet.controls[0].end(1);
+    assert_eq!((end.by, end.reason.as_str(), end.bank_lost), ("remote", "card_lost", Some(true)));
 }

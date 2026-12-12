@@ -73,16 +73,18 @@ class PythonOwnerEndTests(AuthorityCase):
             return db.execute("SELECT * FROM node_link_legs WHERE role = 'owner' ORDER BY generation").fetchall()
 
     def reported(self, count, seconds=30):
-        """The authority's join of the route once the node reported `count` closed owner records
-        (NL-40); this database is both the node's and the authority's."""
+        """The authority's join of the route once this node reported `count` closed owner records
+        and the SIM agent as many card records (NL-40); this database is both the node's and the
+        authority's."""
         deadline = time.monotonic() + seconds
         while True:
             with Connection(self.settings) as db:
-                closed = db.execute("SELECT count(*) AS n FROM node_link_leg_reports WHERE role = 'owner' "
-                                    'AND route_id = ? AND closed_at IS NOT NULL', (self.route,)).fetchone()['n']
-                if closed >= count:
+                closed = {row['role']: row['n'] for row in db.execute(
+                    'SELECT role, count(*) AS n FROM node_link_leg_reports WHERE route_id = ? '
+                    'AND closed_at IS NOT NULL GROUP BY role', (self.route,)).fetchall()}
+                if min(closed.get('owner', 0), closed.get('card', 0)) >= count:
                     return authority.route_legs(db, self.route)
-            self.assertLess(time.monotonic(), deadline, f'{closed} of {count} owner records reported')
+            self.assertLess(time.monotonic(), deadline, f'{closed} of {count} records of each end reported')
             time.sleep(0.5)
 
     def start(self):
@@ -140,20 +142,28 @@ class PythonOwnerEndTests(AuthorityCase):
         self.assertEqual(len(sim.with_prefix('leg_opened')), opened, 'no OPEN after the release')
         line.close()
 
-        # The node reports its records; the authority joins them with the generations it
-        # issued. The SIM agent does not report yet, so no card end is joined (NL-40).
+        # Both ends report their records: this node the owner's, the SIM agent the card
+        # device end's. The authority joins them with the generations it issued (NL-40).
         joined = self.reported(4)
         self.assertEqual([item['generation'] for item in joined['generations']], [4, 3, 2, 1])
         for item in joined['generations']:
             self.assertEqual((item['issued']['transit_node'], item['owner']['node'], item['owner']['peer_node']),
                              (None, str(self.node), str(SIM)), item)
-            self.assertIsNone(item['card'])
-            self.assertIn('card_not_reported', item['findings'])
-            self.assertNotIn('open', item['findings'])
+            self.assertEqual((item['card']['node'], item['card']['peer_node'], item['card']['bank_lost']),
+                             (str(SIM), str(self.node), None), item)
+            self.assertIsNotNone(item['card']['live_at'], item)
+            for finding in ('owner_not_reported', 'card_not_reported', 'open'):
+                self.assertNotIn(finding, item['findings'])
         self.assertEqual([(item['owner']['closed_by'], item['owner']['close_reason'], item['owner']['bank_lost'])
                           for item in joined['generations'][1:]],
                          [('remote', 'normal', False), ('remote', 'card_lost', True), ('local', 'normal', False)])
+        # Each card device end tells its own side: the slot replaced and the slot lost are
+        # local, the line leaving came in the owner's CLOSE.
+        self.assertEqual([(item['card']['closed_by'], item['card']['close_reason'])
+                          for item in joined['generations'][1:]],
+                         [('local', 'normal'), ('local', 'card_lost'), ('remote', 'normal')])
         self.assertEqual(listener.with_prefix('leg_report_refused'), [])
+        self.assertEqual(sim.with_prefix('leg_report_'), [])
 
         self.assertEqual(sim.stop(), 0, sim.lines)
         self.assertEqual(listener.stop(), 0, listener.lines)

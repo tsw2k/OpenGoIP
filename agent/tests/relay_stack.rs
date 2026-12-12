@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use opengoip_agent::admission::{Endpoint, Registry, Store};
+use opengoip_agent::legs::Event as LegEvent;
 use opengoip_agent::listener::{self, Connection, Session, Sink, StartupIdentities};
 use opengoip_agent::node_link::{Envelope, RouteDescriptor};
 use opengoip_agent::owner::Check;
@@ -328,6 +329,14 @@ impl Control for Scripted {
             Record::LegClosed { route_id, generation, observed, reason } => {
                 let bank = world.legs[&leg_name(route_id, generation)].clone();
                 world.pending.insert(bank, (observed, reason));
+            }
+            Record::Leg { role, route_id, generation, event } => {
+                let (kind, by, reason) = match event {
+                    LegEvent::Opened { .. } => ("opened", None, None),
+                    LegEvent::Live { .. } => ("live", None, None),
+                    LegEvent::Closed(end) => ("closed", Some(end.by), Some(end.reason)),
+                };
+                world.log.push(json!(["leg_record", role.name(), route_id, generation, kind, by, reason]));
             }
             Record::LegGrant { .. } | Record::LegRefused { .. } | Record::Transit { .. } | Record::Path { .. } => {
                 panic!("no grant ends, no path is refused or measured and no route is in transit here: {record:?}")
@@ -882,6 +891,42 @@ fn replay(registry: &Arc<Registry>, scenario: &Value, remote: bool) -> (Vec<Valu
 
 const TIMED: [&str; 4] = ["write", "close", "abort", "end"];
 
+/// The leg records of one scenario (NL-39): each leg opens once, goes live at most once and
+/// ends at most once, in that order, with a known cause; a card device end's leg is the
+/// owner end's leg. The closes of each role.
+fn leg_records(entries: &[Value]) -> Result<[usize; 2], String> {
+    let mut legs: BTreeMap<(String, u64, u64), Vec<String>> = BTreeMap::new();
+    let mut closes = [0, 0];
+    for entry in entries.iter().filter(|entry| entry[0] == "leg_record") {
+        let role = entry[1].as_str().unwrap().to_string();
+        let key = (role.clone(), entry[2].as_u64().unwrap(), entry[3].as_u64().unwrap());
+        let kind = entry[4].as_str().unwrap();
+        let seen = legs.entry(key.clone()).or_default();
+        let fits = match kind {
+            "opened" => seen.is_empty(),
+            "live" => seen == &["opened"],
+            _ => seen.first().is_some_and(|first| first == "opened") && !seen.contains(&"closed".to_string()),
+        };
+        if !fits {
+            return Err(format!("{kind} after {seen:?} for {key:?}"));
+        }
+        if kind == "closed" {
+            let (by, reason) = (entry[5].as_str().unwrap(), entry[6].as_str().unwrap());
+            if !["local", "remote", "channel"].contains(&by) || reason.is_empty() || reason == "unknown" {
+                return Err(format!("closed by {by} for {reason:?}: {key:?}"));
+            }
+            closes[usize::from(role == "card")] += 1;
+        }
+        seen.push(kind.to_string());
+    }
+    for (role, route, generation) in legs.keys() {
+        if role == "card" && !legs.contains_key(&("owner".to_string(), *route, *generation)) {
+            return Err(format!("no owner leg for card leg {route}:{generation}"));
+        }
+    }
+    Ok(closes)
+}
+
 fn same(actual: &Value, expected: &Value) -> bool {
     let (Some(actual), Some(expected)) = (actual.as_array(), expected.as_array()) else { return false };
     let timed = TIMED.contains(&expected[0].as_str().unwrap_or(""));
@@ -903,6 +948,7 @@ fn compare(remote: bool) {
     let mut failures = Vec::new();
     let (mut skipped, mut extra, mut scenarios_with_extra) = (0, 0, 0);
     let (mut hint_steps, mut scenarios_with_lag) = (0, 0);
+    let (mut owner_closes, mut card_closes) = (0, 0);
     let only = std::env::var("STACK_SCENARIO").ok();
     for scenario in scenarios {
         if only.as_deref().is_some_and(|name| scenario["name"] != name) {
@@ -914,14 +960,20 @@ fn compare(remote: bool) {
                 println!("{entry}");
             }
         }
+        match leg_records(&actual) {
+            Ok([owner, card]) => (owner_closes, card_closes) = (owner_closes + owner, card_closes + card),
+            Err(error) => failures.push(format!("{} ({}) leg records: {error}", scenario["name"], scenario["mode"])),
+        }
         let count = |kind: &str| actual.iter().filter(|entry| entry[0] == kind).count();
         let (kept, lagging) = (count("leg_observed"), count("hints_differ"));
         extra += kept;
         scenarios_with_extra += usize::from(kept > 0);
         hint_steps += lagging;
         scenarios_with_lag += usize::from(lagging > 0);
-        let actual: Vec<Value> =
-            actual.into_iter().filter(|entry| entry[0] != "leg_observed" && entry[0] != "hints_differ").collect();
+        let actual: Vec<Value> = actual
+            .into_iter()
+            .filter(|entry| !["leg_observed", "hints_differ", "leg_record"].contains(&entry[0].as_str().unwrap_or("")))
+            .collect();
         let expected = scenario["expect"].as_array().unwrap();
         let first = (0..expected.len().max(actual.len())).find(|&i| match (actual.get(i), expected.get(i)) {
             (Some(a), Some(e)) => !same(a, e),
@@ -956,6 +1008,12 @@ fn compare(remote: bool) {
         );
         assert!(scenarios.len() >= 250);
         assert!(skipped * 5 < scenarios.len(), "{skipped} scenarios skipped");
+        if remote {
+            println!("{owner_closes} owner and {card_closes} card leg records closed");
+            assert!(owner_closes >= 300 && card_closes >= 300, "{owner_closes} and {card_closes}");
+        } else {
+            assert_eq!((owner_closes, card_closes), (0, 0), "local routes have no legs");
+        }
     }
 }
 

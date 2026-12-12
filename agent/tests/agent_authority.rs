@@ -425,3 +425,32 @@ fn the_heartbeat_reports_the_channels_and_the_authority_names_the_transit_node()
     let _seen = serve_once(address, reply("200 OK", &body));
     assert_eq!(client(7476).open(9, 1), Err(Error::Invalid("no `transit_node`".into())));
 }
+
+#[test]
+fn leg_records_go_to_the_authority_and_its_answer_is_checked() {
+    let legs = [json!({"role": "owner", "route_id": 9}), json!({"role": "card", "route_id": 10})];
+    let address = SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), 7431);
+    let seen = serve_once(address, reply("200 OK", r#"{"accepted": 1, "refused": [{"index": 1, "error": "no"}]}"#));
+    let reported = client(7431).report_legs(4, &legs).unwrap();
+    assert_eq!((reported.accepted, reported.refused), (1, vec![(1, "no".to_string())]));
+    let (_, request) = seen.recv().unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /node-link/v1/nodes/11111111-1111-1111-1111-111111111111/legs HTTP/1.1\r\n"));
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"epoch": 4, "legs": legs}));
+    for (port, body) in [
+        (7432, r#"{"accepted": 2}"#),
+        (7433, r#"{"refused": []}"#),
+        (7434, r#"{"accepted": 2.0, "refused": []}"#),
+        (7435, r#"{"accepted": true, "refused": []}"#),
+        (7436, r#"{"accepted": 2, "refused": {}}"#),
+        (7437, r#"{"accepted": 1, "refused": []}"#),
+        (7438, r#"{"accepted": 1, "refused": [{"index": 2, "error": "x"}]}"#),
+        (7439, r#"{"accepted": 1, "refused": [{"index": true, "error": "x"}]}"#),
+        (7490, r#"{"accepted": 1, "refused": [{"index": 0}]}"#),
+        (7491, r#"{"accepted": 1, "refused": [7]}"#),
+    ] {
+        let _seen = serve_once(SocketAddrV4::new(Ipv4Addr::new(127, 6, 230, 1), port), reply("200 OK", body));
+        let error = client(port).report_legs(4, &legs).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{body}: {error:?}");
+    }
+}

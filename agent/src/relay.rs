@@ -49,12 +49,18 @@
 //! times the variation reaches the limit, the owner end closes the leg with
 //! `CLOSE(path_degraded)` and ends the route as on a lost bank slot. Its next `OPEN` waits
 //! `PATH_HOLD_SECONDS` (`path_held`). The card device end lets the bank slot go free.
+//!
+//! Each end tells `Control` when a card leg opens, begins to carry frames and ends, with
+//! the first cause of its end (`Record::Leg`, NL-39): who ended it, why, whether a card
+//! exchange was open, and at the owner end the bank loss, the delivery observations and
+//! the path's estimate. `legs::LegBook` keeps these records for the authority (NL-40).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::atr;
 use crate::card_trace::Response;
 use crate::card_trace::{Entry, Phase, Trace};
+use crate::legs::{close_name, reason_name, End, Event as LegEvent, Role};
 use crate::listener::{self, Session, Sink};
 use crate::node_link::{
     close_reason, delivery_mode, error_code, read_open, Action, DeliveryTracker, Direction, Envelope, Reason,
@@ -244,6 +250,13 @@ pub enum Record {
         route_id: u64,
         generation: u32,
         event: TransitEvent,
+    },
+    /// A card leg of this node, in `role`, opened, began to carry frames or ended (NL-39).
+    Leg {
+        role: Role,
+        route_id: u64,
+        generation: u32,
+        event: LegEvent,
     },
     /// Owner end: the path of card leg `route_id` was measured, or degraded (NL-23).
     Path {
@@ -441,6 +454,11 @@ struct Route {
     bank_offsets: VecDeque<(u64, u64)>,
     /// The card leg's measured path.
     path: Option<Path>,
+    /// Owner end, for the leg's record: how the route ended (`Output::Closed`) and the bank
+    /// slot's delivery observations.
+    bank_lost: Option<bool>,
+    exchange_open: Option<bool>,
+    observed: Vec<&'static str>,
 }
 
 impl Route {
@@ -582,6 +600,8 @@ struct Node {
     transit: BTreeMap<u64, Transit>,
     /// Owner end: routes whose path degraded, until their next `OPEN` may go.
     held: HashMap<u64, f64>,
+    /// Owner end: the first known cause of each card leg's end, who and why (NL-39).
+    causes: HashMap<u64, (&'static str, String)>,
 }
 
 struct Adapter<'a, P: Port, C: Control> {
@@ -725,6 +745,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 legs: BTreeMap::new(),
                 transit: BTreeMap::new(),
                 held: HashMap::new(),
+                causes: HashMap::new(),
             },
         }
     }
@@ -824,8 +845,12 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 else {
                     return false;
                 };
+                let (route_id, generation) = (remote.route_id, remote.generation);
+                self.leg_record(Role::Owner, route_id, generation, LegEvent::Opened { peer });
                 if !envelopes.into_iter().all(|envelope| self.link.submit(&peer, envelope)) {
                     self.node.table.routes.remove(&remote.route_id);
+                    let end = LegEvent::Closed(End::new("local", "unsent"));
+                    self.leg_record(Role::Owner, route_id, generation, end);
                     return false;
                 }
                 // The card device end reports startup ATRs itself (NL-35).
@@ -857,6 +882,9 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 bank_written: 0,
                 bank_offsets: VecDeque::new(),
                 path: binding.remote.as_ref().map(|_| Path::new(path_limit(binding.rtt_limit_ms))),
+                bank_lost: None,
+                exchange_open: None,
+                observed: Vec::new(),
             },
         );
         true
@@ -978,8 +1006,8 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let Some(card) = self.node.legs.get(&leg) else { return };
         let (peer, generation) = (card.peer, card.generation);
         self.close_leg_end(leg, &peer, reason);
-        self.detach(leg);
         let name = if reason == close_reason::GRANT_EXPIRED { "grant_expired" } else { "grant_revoked" };
+        self.detach(leg, "local", name);
         self.control.record(Record::LegGrant { route_id: leg, generation, event: GrantEvent::Ended(name) });
     }
 
@@ -1091,6 +1119,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             return;
         }
         if let Some((leg, _)) = route.remote {
+            self.owner_leg_ended(leg, &route);
             self.node.owned.remove(&leg);
             self.node.table.routes.remove(&leg);
         }
@@ -1140,8 +1169,10 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 }
                 Output::Trace(entry) => self.control.record(Record::Trace { binding: route.binding.clone(), entry }),
                 // The authority heard of the close and of an idle bank slot through `route_closed`.
-                Output::Closed { .. } => {
+                Output::Closed { notify_bank_loss, .. } => {
                     if let Some((leg, peer)) = route.remote {
+                        route.bank_lost = Some(notify_bank_loss);
+                        route.exchange_open = Some(route.owner.exchange_open());
                         self.close_leg_end(leg, &peer, close_reason::NORMAL);
                     }
                 }
@@ -1149,6 +1180,8 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                     let delivery = [reset_acknowledged, card_acknowledged, card_repeat_acknowledged];
                     if let Some((leg, peer)) = route.remote {
                         let generation = self.node.table.routes.get(&leg).map_or(0, |card| card.generation);
+                        route.observed = observations(delivery).into_iter().map(|(name, _)| name).collect();
+                        self.ending(leg, "local", reason);
                         self.control.record(Record::LegClosed {
                             route_id: leg,
                             generation,
@@ -1182,6 +1215,8 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         if card.closed.is_some() {
             return;
         }
+        self.ending(leg, "local", close_name(reason));
+        let Some(card) = self.node.table.route_mut(leg) else { return };
         if let Ok(envelope) = card.close(reason) {
             self.link.submit(peer, envelope);
         }
@@ -1193,8 +1228,12 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let card = self.node.table.route_mut(leg).unwrap();
         if envelope.kind == Type::OpenAck {
             if card.opened(envelope).is_err() {
+                self.ending(leg, "local", "open_ack_invalid");
                 self.close_leg_end(leg, &peer, close_reason::NORMAL);
                 self.drop_route(id);
+            } else if card.live() {
+                let (generation, delivery) = (card.generation, card.delivery);
+                self.leg_record(Role::Owner, leg, generation, LegEvent::Live { delivery });
             }
             return;
         }
@@ -1224,8 +1263,14 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                     self.assess(id, "rtt", now);
                 }
             }
-            Action::Close if !accepted => self.drop_route(id),
             Action::Close => {
+                // A CLOSE or ERROR in answer to a broken rule of the other end is this end's.
+                let by = if outcome.reply.is_some() { "local" } else { "remote" };
+                let reason = outcome.reason.map_or_else(|| "normal".to_string(), reason_name);
+                self.ending(leg, by, reason);
+                if !accepted {
+                    return self.drop_route(id);
+                }
                 let notify_bank_loss = outcome.reason != Some(Reason::Close(close_reason::NORMAL));
                 self.end_owned(id, leg, envelope.generation, notify_bank_loss, now);
             }
@@ -1243,6 +1288,9 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 Vec::new()
             });
             let observed = observations(delivery);
+            if let Some(route) = self.routes.get_mut(&id) {
+                route.observed = observed.iter().map(|(name, _)| *name).collect();
+            }
             if !observed.is_empty() {
                 self.control.record(Record::LegClosed { route_id: leg, generation, observed, reason: None });
             }
@@ -1264,7 +1312,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         let legs: Vec<u64> =
             (self.node.legs.iter()).filter(|(_, card)| card.peer == *peer).map(|(&leg, _)| leg).collect();
         for leg in legs {
-            self.detach(leg);
+            self.detach(leg, "channel", "channel_lost");
         }
         let owned: Vec<(u64, u64)> = (self.node.owned.iter())
             .filter(|(_, id)| self.routes.get(id).and_then(|route| route.remote).is_some_and(|(_, to)| to == *peer))
@@ -1275,6 +1323,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             let (accepted, generation) = (card.peer_epoch.is_some(), card.generation);
             // The CLOSE has no channel to travel on.
             let _ = card.close(close_reason::CARD_LOST);
+            self.ending(leg, "channel", "channel_lost");
             if accepted {
                 self.end_owned(id, leg, generation, true, now);
             } else {
@@ -1287,6 +1336,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
     fn drop_route(&mut self, id: u64) {
         let Some(route) = self.routes.remove(&id) else { return };
         if let Some((leg, _)) = route.remote {
+            self.owner_leg_ended(leg, &route);
             self.node.owned.remove(&leg);
             self.node.table.routes.remove(&leg);
         }
@@ -1338,6 +1388,9 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 if let Some(item) = self.connections.get_mut(&old.connection) {
                     item.leg = None;
                 }
+                let mut end = End::new("remote", "superseded");
+                end.exchange_open = Some(old.hints.in_exchange());
+                self.leg_record(Role::Card, envelope.route_id, old.generation, LegEvent::Closed(end));
             }
         }
         for reply in envelopes {
@@ -1362,11 +1415,11 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 draining: None,
             },
         );
-        self.control.record(Record::LegOpened {
-            connection: bank,
-            route_id: envelope.route_id,
-            generation: envelope.generation,
-        });
+        let (route_id, generation) = (envelope.route_id, envelope.generation);
+        self.leg_record(Role::Card, route_id, generation, LegEvent::Opened { peer: *peer });
+        let live = LegEvent::Live { delivery: delivery_mode::REPORTED };
+        self.leg_record(Role::Card, route_id, generation, live);
+        self.control.record(Record::LegOpened { connection: bank, route_id, generation });
     }
 
     /// Transit node: an `OPEN` from the gateway node whose grant names this node. A valid
@@ -1479,7 +1532,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 }
                 if !self.deliver(leg, outcome.action, raw) {
                     self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
-                    self.detach(leg);
+                    self.detach(leg, "local", "card_lost");
                     return;
                 }
                 self.report_leg(leg);
@@ -1489,7 +1542,9 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
                 self.renewed(leg, envelope, raw);
             }
             Action::Close => {
-                let connection = self.detach(leg);
+                let by = if outcome.reply.is_some() { "local" } else { "remote" };
+                let reason = outcome.reason.map_or_else(|| "normal".to_string(), reason_name);
+                let connection = self.detach(leg, by, reason);
                 // The owner gave up on the bank slot's exchange (`Aborted`).
                 if outcome.reason == Some(Reason::Close(close_reason::CARD_LOST)) {
                     if let Some(item) = connection.and_then(|id| self.connections.get_mut(&id)) {
@@ -1525,7 +1580,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         if let Some(reply) = self.node.table.refusal(envelope, code) {
             self.link.submit(&peer, reply);
         }
-        self.detach(leg);
+        self.detach(leg, "local", format!("error_{name}"));
         self.control.record(Record::LegGrant { route_id: leg, generation, event: GrantEvent::Ended(name) });
     }
 
@@ -1566,7 +1621,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         };
         if !delivered {
             self.close_leg_end(leg, &peer, close_reason::CARD_LOST);
-            self.detach(leg);
+            self.detach(leg, "local", "card_lost");
         }
     }
 
@@ -1584,14 +1639,41 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         }
     }
 
-    /// Card device end: forget card leg `leg`; the bank slot's connection id.
-    fn detach(&mut self, leg: u64) -> Option<String> {
+    /// Card device end: forget card leg `leg`, which `by` ended for `reason` (NL-39); the
+    /// bank slot's connection id.
+    fn detach(&mut self, leg: u64, by: &'static str, reason: impl Into<String>) -> Option<String> {
         let card = self.node.legs.remove(&leg)?;
         self.node.table.routes.remove(&leg);
         if let Some(item) = self.connections.get_mut(&card.connection) {
             item.leg = None;
         }
+        let mut end = End::new(by, reason);
+        end.exchange_open = Some(card.hints.in_exchange());
+        self.leg_record(Role::Card, leg, card.generation, LegEvent::Closed(end));
         Some(card.connection)
+    }
+
+    fn leg_record(&mut self, role: Role, route_id: u64, generation: u32, event: LegEvent) {
+        self.control.record(Record::Leg { role, route_id, generation, event });
+    }
+
+    /// Owner end: the first known cause of card leg `leg`'s end; a later one changes nothing.
+    fn ending(&mut self, leg: u64, by: &'static str, reason: impl Into<String>) {
+        if self.node.owned.contains_key(&leg) {
+            self.node.causes.entry(leg).or_insert_with(|| (by, reason.into()));
+        }
+    }
+
+    /// Owner end: record the end of card leg `leg` of `route`, before the leg is forgotten.
+    fn owner_leg_ended(&mut self, leg: u64, route: &Route) {
+        let Some(generation) = self.node.table.routes.get(&leg).map(|card| card.generation) else { return };
+        let (by, reason) = self.node.causes.remove(&leg).unwrap_or(("local", "normal".to_string()));
+        let mut end = End::new(by, reason);
+        end.bank_lost = route.bank_lost;
+        end.exchange_open = route.exchange_open;
+        end.observed = route.observed.clone();
+        end.path = route.path.as_ref().filter(|path| path.samples > 0).map(Path::estimate);
+        self.leg_record(Role::Owner, leg, generation, LegEvent::Closed(end));
     }
 
     fn close_route(&mut self, session: &Session, notify_bank_loss: bool, now: f64) {
@@ -1599,7 +1681,7 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             let peer = self.node.legs[&leg].peer;
             let reason = if notify_bank_loss { close_reason::CARD_LOST } else { close_reason::NORMAL };
             self.close_leg_end(leg, &peer, reason);
-            self.detach(leg);
+            self.detach(leg, "local", close_name(reason));
             return;
         }
         let Some(route) = self.route_of(session) else { return };

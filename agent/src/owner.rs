@@ -258,6 +258,13 @@ impl Owner {
         std::mem::take(&mut self.card_reported)
     }
 
+    /// Does the route wait for the bank's answer to a reset or a card command? A route that
+    /// ends now leaves that exchange's outcome unknown (NL-39). A reset in progress keeps
+    /// the bank's wait open too.
+    pub fn exchange_open(&self) -> bool {
+        self.bank_wait_since.is_some()
+    }
+
     /// Has the bank answered the reset? Until then its card data starts with an ATR.
     pub fn bank_data(&self) -> bool {
         self.bank_data

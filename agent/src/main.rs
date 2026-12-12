@@ -134,7 +134,11 @@ mod agent {
         let mut opener = Opener::new(&config, epoch)?;
         log("starting", &[("node", &format_uuid(&config.node)), ("epoch", &epoch)]);
         let mesh = Mesh::new(config.node);
-        let relay = Shared::new(Routes::with_link(LocalControl::new(&config, opener.granted()), mesh.clone(), epoch));
+        let relay = Shared::new(Routes::with_link(
+            LocalControl::new(&config, opener.granted()).with_legs(opener.legs()),
+            mesh.clone(),
+            epoch,
+        ));
         let devices = Listener::bind(&config.devices).map_err(|error| format!("device sockets: {error}"))?;
         for (mode, _) in &config.devices.ports {
             if let Some(address) = devices.local_addr(*mode) {

@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use opengoip_agent::legs::{Event, Role};
 use opengoip_agent::listener::{Relay as _, Session, Sink};
 use opengoip_agent::node_link::{close_reason, delivery_mode, error_code, Envelope, RouteDescriptor, RouteTable, Type};
 use opengoip_agent::owner::Check;
@@ -76,6 +77,20 @@ impl Scripted {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How the card device end's record of the leg ended: by, reason, exchange open (NL-39).
+    fn end(&self) -> (&'static str, String, Option<bool>) {
+        let ends: Vec<_> = (self.0.lock().unwrap().records.iter())
+            .filter_map(|record| match record {
+                Record::Leg { role: Role::Card, route_id: ROUTE, generation: 1, event: Event::Closed(end) } => {
+                    Some((end.by, end.reason.clone(), end.exchange_open))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        ends[0].clone()
     }
 }
 
@@ -275,6 +290,7 @@ fn a_renewal_that_does_not_verify_ends_the_leg_with_an_error() {
         leg.renew(b"grant-2", 3.0);
         assert_eq!(reason(&leg.channel.last()), (Type::Error, code));
         assert_eq!(leg.control.events(), vec![GrantEvent::Ended(name)]);
+        assert_eq!(leg.control.end(), ("local", format!("error_{name}"), Some(false)));
         assert!(!leg.live(), "the bank slot is free for a new OPEN");
         assert!(!leg.socket.is_closing(), "the bank slot stays connected");
     }
@@ -288,6 +304,7 @@ fn an_expired_grant_closes_an_idle_leg_at_the_next_check() {
     leg.sim.tick(5.0);
     assert_eq!(reason(&leg.channel.last()), (Type::Close, close_reason::GRANT_EXPIRED));
     assert_eq!(leg.control.events(), vec![GrantEvent::Ended("grant_expired")]);
+    assert_eq!(leg.control.end(), ("local", "grant_expired".to_string(), Some(false)));
     assert!(!leg.live());
     assert!(!leg.socket.is_closing());
 }
@@ -387,6 +404,7 @@ fn a_draining_leg_ends_at_the_bound() {
     leg.sim.tick(3.0 + GRANT_DRAIN_SECONDS);
     assert_eq!(reason(&leg.channel.last()), (Type::Close, close_reason::GRANT_EXPIRED));
     assert!(!leg.live(), "an exchange still open at the bound has an unknown outcome");
+    assert_eq!(leg.control.end(), ("local", "grant_expired".to_string(), Some(true)));
     assert!(!leg.socket.is_closing());
 
     // A grant that seems valid again does not end DRAINING (NL-28).
@@ -420,6 +438,7 @@ fn a_revoked_key_closes_the_leg_at_once() {
     leg.sim.tick(3.0);
     assert_eq!(reason(&leg.channel.last()), (Type::Close, close_reason::GRANT_REVOKED));
     assert_eq!(leg.control.events(), vec![GrantEvent::Ended("grant_revoked")]);
+    assert_eq!(leg.control.end(), ("local", "grant_revoked".to_string(), Some(true)));
     assert!(!leg.live(), "even with an exchange in progress");
 }
 

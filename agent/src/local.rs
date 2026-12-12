@@ -17,6 +17,9 @@
 //! `LocalControl` checks each leg's grant again at every route check: past `not_after` it
 //! has expired, and a grant whose key the authority no longer publishes is revoked.
 //!
+//! With an authority, `LocalControl` also keeps the relay's leg records (`legs::LegBook`,
+//! NL-39), and the authority thread reports them every `legs::REPORT_SECONDS` (NL-40).
+//!
 //! Records go to standard error as one line each, `event key=value ...`, for the
 //! service manager's journal. Rejected packets are logged at most `REJECTED_PER_MINUTE`
 //! times a minute; the rest are counted.
@@ -32,6 +35,7 @@ use crate::authority::{Client, Error as AuthorityError, PeerList, RemoteBinding}
 use crate::channel::Mesh;
 use crate::config::{format_uuid, CardRule, Config};
 use crate::grant::{self, PublishedKey};
+use crate::legs::{self, LegBook, SharedLegs, REPORT_SECONDS};
 use crate::listener::StartupIdentities;
 use crate::node_link::RouteDescriptor;
 use crate::owner::Check;
@@ -274,6 +278,13 @@ pub struct LocalControl {
     cards: Vec<CardRule>,
     /// Set when the node has an authority.
     granted: Option<SharedGranted>,
+    /// The leg records for the authority, when the node has one.
+    legs: Option<SharedLegs>,
+}
+
+/// The wall clock in Unix seconds, for leg records.
+pub fn unix_seconds() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
 }
 
 impl LocalControl {
@@ -283,7 +294,14 @@ impl LocalControl {
             bindings: config.bindings.iter().map(|item| item.binding.id.clone()).collect(),
             cards: config.cards.clone(),
             granted,
+            legs: None,
         }
+    }
+
+    /// Keep the relay's leg records in `legs` (`Opener::legs`).
+    pub fn with_legs(mut self, legs: Option<SharedLegs>) -> LocalControl {
+        self.legs = legs;
+        self
     }
 
     fn signed_leg(
@@ -454,6 +472,23 @@ impl Control for LocalControl {
                     ],
                 );
             }
+            Record::Leg { role, route_id, generation, event } => {
+                if let legs::Event::Closed(end) = &event {
+                    log(
+                        "leg_finished",
+                        &[
+                            ("route", &route_id),
+                            ("generation", &generation),
+                            ("role", &role.name()),
+                            ("by", &end.by),
+                            ("reason", &end.reason),
+                        ],
+                    );
+                }
+                if let Some(book) = &self.legs {
+                    legs::lock(book).record(role, route_id, generation, event, unix_seconds());
+                }
+            }
             Record::LegRefused { route_id, generation, gateway, bank_wire, reason } => log(
                 "leg_refused",
                 &[
@@ -577,10 +612,36 @@ struct Refresh {
     latest: Latest,
     peers: LatestPeers,
     channels: ChannelReport,
+    legs: SharedLegs,
     stop: Arc<AtomicBool>,
 }
 
 impl Refresh {
+    /// Report the leg records the authority has not taken (NL-40) and log what it refused
+    /// and what failed. A failed call leaves the records for the next report.
+    fn report_legs(&self) {
+        let pass = legs::report(&self.legs, |items| {
+            self.client.report_legs(self.epoch, items).map(|reported| reported.refused)
+        });
+        if pass.dropped > 0 {
+            log("leg_records_dropped", &[("count", &pass.dropped)]);
+        }
+        for (item, error) in &pass.refused {
+            log(
+                "leg_report_refused",
+                &[
+                    ("route", &item["route_id"]),
+                    ("generation", &item["generation"]),
+                    ("role", &item["role"].as_str().unwrap_or_default()),
+                    ("error", error),
+                ],
+            );
+        }
+        if let Some(error) = pass.failed {
+            log("leg_report_failed", &[("error", &error)]);
+        }
+    }
+
     /// Register or send a heartbeat, then refresh the grant keys, the bindings and the peers.
     fn round(&self, registered: &mut bool) -> Result<(), AuthorityError> {
         if *registered {
@@ -613,6 +674,7 @@ impl Refresh {
 
     fn run(self) {
         let mut registered = false;
+        let mut report_at = 0.0;
         while !self.stop.load(Ordering::SeqCst) {
             let pause = match self.round(&mut registered) {
                 Ok(()) => self.interval,
@@ -623,8 +685,18 @@ impl Refresh {
             };
             let until = sockets::now() + pause;
             while !self.stop.load(Ordering::SeqCst) && sockets::now() < until {
+                // The leg records go between the rounds, once the authority has this epoch.
+                if registered && sockets::now() >= report_at {
+                    report_at = sockets::now() + REPORT_SECONDS;
+                    self.report_legs();
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+        }
+        // What ended since the last report goes before the process does; a leg still open
+        // stays open at the authority until this node registers again (NL-40).
+        if registered {
+            self.report_legs();
         }
     }
 }
@@ -643,6 +715,8 @@ pub struct Opener {
     peers: LatestPeers,
     channels: ChannelReport,
     sync: Option<Refresh>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    legs: Option<SharedLegs>,
     stop: Arc<AtomicBool>,
 }
 
@@ -665,12 +739,14 @@ impl Opener {
             })
             .collect();
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut authority, mut sync, peers) = (None, None, LatestPeers::default());
+        let (mut authority, mut sync, mut legs, peers) = (None, None, None, LatestPeers::default());
         let channels = ChannelReport::default();
         if let Some(settings) = &config.authority {
             let client = Client::new(settings.address, settings.source, config.node);
             let (granted, latest) = (SharedGranted::default(), Arc::default());
             authority = Some((client.clone(), Arc::clone(&granted), Arc::clone(&latest)));
+            let book = LegBook::shared(epoch);
+            legs = Some(Arc::clone(&book));
             sync = Some(Refresh {
                 client,
                 epoch,
@@ -680,24 +756,47 @@ impl Opener {
                 latest,
                 peers: Arc::clone(&peers),
                 channels: Arc::clone(&channels),
+                legs: book,
                 stop: Arc::clone(&stop),
             });
         }
         let connected = HashSet::new();
-        Ok(Opener { node: config.node, epoch, attempts, connected, authority, peers, channels, sync, stop })
+        let thread = None;
+        Ok(Opener {
+            node: config.node,
+            epoch,
+            attempts,
+            connected,
+            authority,
+            peers,
+            channels,
+            sync,
+            thread,
+            legs,
+            stop,
+        })
     }
 
     /// Start the refresh thread of the control plane, if the node has an authority.
     pub fn start(&mut self) -> std::io::Result<()> {
         if let Some(sync) = self.sync.take() {
-            std::thread::Builder::new().name("authority".into()).spawn(move || sync.run())?;
+            self.thread = Some(std::thread::Builder::new().name("authority".into()).spawn(move || sync.run())?);
         }
         Ok(())
     }
 
-    /// End the refresh thread at its next pause.
-    pub fn stop(&self) {
+    /// End the refresh thread at its next pause, after its last leg report.
+    pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    /// The leg records the authority thread reports, for the relay's `LocalControl`; None
+    /// without an authority.
+    pub fn legs(&self) -> Option<SharedLegs> {
+        self.legs.clone()
     }
 
     /// What the authority published, for the relay's `LocalControl`; None without an authority.

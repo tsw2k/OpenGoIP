@@ -8,7 +8,8 @@
 //! (`channel`, with the node epoch in `epoch`). The `opengoip-agent` binary runs them with
 //! a configuration file (`config`). The route authority's part (`local`) comes either from
 //! that file alone or from a node authority (`authority`, Node Link NL-27), whose signed
-//! card-leg grants are checked by `grant` (NL-17). The authority's peer list also gives the
+//! card-leg grants are checked by `grant` (NL-17), and to which `legs` reports the node's
+//! leg records (NL-40). The authority's peer list also gives the
 //! node's WireGuard peers, which `wireguard` writes for root to apply with the separate
 //! `opengoip-wg` crate and binary (`agent/wireguard`), the only place that knows WireGuard;
 //! the agent uses that crate without its root side. Conformance is
@@ -27,6 +28,7 @@ pub mod config;
 pub mod datagrams;
 pub mod epoch;
 pub mod grant;
+pub mod legs;
 pub mod link;
 pub mod listener;
 #[cfg(target_os = "linux")]

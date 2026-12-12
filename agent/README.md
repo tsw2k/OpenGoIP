@@ -31,6 +31,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys, bindings and peers, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
 | `wireguard` (Linux) | `goipcore/node_wireguard.py` `PeerWriter`; NL-12, NL-27 | The WireGuard peers of the authority's peer list as a peers file, written whole and only when it changes, through the `opengoip-wg` crate without its root side (`wireguard/`) |
 | `epoch` | none; NL-19 | The persisted node epoch: the next value is committed (write, `fsync`, rename, directory `fsync`) before the node accepts or dials a channel |
+| `legs` | `goipcontrol/node_legs.py` | Leg records (NL-39): one per leg this node holds as owner end or card device end, from its `OPEN` to its end with the first cause, in memory and bounded; the JSON records the authority takes (NL-40), each kept until the authority has taken its last change and the leg has ended |
 
 `owner::Owner` is a pure state machine. The caller passes each received frame with the
 current monotonic time, calls `tick` every two seconds, and carries out the returned
@@ -201,10 +202,11 @@ renews the grant, and closes the route when the line leaves, the slot disconnect
 replaced, the binding is released or the SIM site stops. The same variable runs it.
 
 Both modules also read the server's leg records (`node_link_legs`, NL-39) after the run: each
-leg the Python node held, with who ended it and why. The agent at the other end keeps no
-database; its log holds the same events. The server is also the authority in these tests,
-so they read its join of the route too (NL-40): the Python node's records arrive while the
-legs run, and the agent's end shows as not reported, since the agent does not report yet.
+leg the Python node held, with who ended it and why. The server is also the authority in
+these tests, so they read its join of the route too (NL-40): both ends' records arrive while
+the legs run, the Python node's from its database and the agent's from memory, and each end
+names its own cause. A gateway agent that stops with a leg open has that record closed as
+`restart` when it registers again.
 
 `tests/wireguard_peers.rs` checks which peers of the authority's list the agent writes:
 a peer without a key or at a reserved address left out, and each peer's key in force by
@@ -226,11 +228,21 @@ under the limit but whose variation is not, each close their leg with
 `CLOSE(path_degraded)`; a steady path under the limit stays live for 30 seconds; and a
 `PONG` with a stamp the owner end did not send gives no sample.
 
+The same fleet checks the leg records of both ends (NL-39): a degraded path, the line
+leaving, the bank slot lost, replaced or taking no frame, a lost channel with a reset in
+progress, a refused `OPEN`, an `OPEN` the channel refuses, a second `OPEN_ACK`, an `ERROR`
+that either end sends for a broken rule, a bank silent after a reset, a newer generation on
+another bank slot and a `CLOSE` that crosses an end already decided; who ended each leg and why, whether
+the bank slot was lost, whether an exchange was open and the path's estimate. `tests/relay_stack.rs`
+checks in every remote scenario that each leg opens once, goes live at most once and ends at
+most once with a known cause, and that every card record has its owner record.
+
 `tests/relay_grants.rs` checks the grants of live card legs at both ends with a scripted
 authority: renewals that replace the grant in force or end the leg with `ERROR`, an
 expired grant on an idle leg, a reset, read, UPDATE or SELECT in progress that finishes
 first, a new exchange refused while draining, the 35-second bound, a revoked key, and the
-owner end's `GRANT` only on the live leg of its generation.
+owner end's `GRANT` only on the live leg of its generation; and the card device end's record
+of each leg ended by its grant, with whether an exchange was open.
 
 `tests/relay_over_link.rs` also replays the relay traces with the bank behind a card device
 end on a second node; the outputs must equal those of the Python relay with a local bank.
@@ -364,6 +376,15 @@ bank; then the leg closes with `CLOSE(grant_expired)`. A grant whose key the aut
 longer publishes closes the leg with `CLOSE(grant_revoked)` at once. The bank slot stays
 connected for the next `OPEN`. Both sites need a synchronized clock.
 
+With an authority, the agent keeps a record of every card leg it holds, as owner end or as
+card device end (NL-39), and reports the records every 5 seconds with
+`POST /node-link/v1/nodes/{node}/legs`, at most 32 a call, again after each change the authority has not taken, and
+once more when it stops (NL-40). The records stay in memory, at most 4096; a record goes once
+the authority has taken its last change and the leg has ended, and when the limit is reached
+the oldest goes first. The authority closes the records a stopped process left open when the
+node registers again. Their times are the wall clock, as the authority's are; the relay's
+own clock is monotonic and never leaves the agent.
+
 `deploy/gateway-authority.conf.example` is the gateway site with an authority. The
 authority itself is `python -m goipcontrol node-authority --host <tunnel address>`
 (`../deploy/native/opengoip-node-authority.service`); the operator enrolls nodes, adds and
@@ -395,7 +416,11 @@ Records go to standard error, one line each (`event key=value ...`), for the jou
 - peers added, removed or changed from the authority's list (`peer_added`,
   `peer_removed`, `peer_changed`), and a list refused (`peers_refused`);
 - channels that come up or go down, with the reason (`peer_removed` and `peer_changed`
-  for a peer that left the list or moved).
+  for a peer that left the list or moved);
+- the end of every card leg this node holds (`leg_finished` with `role`, `by` and
+  `reason`), records the authority refused (`leg_report_refused` with its reason), reports
+  that failed (`leg_report_failed`), and records dropped at the memory limit
+  (`leg_records_dropped`).
 
 Exit status: 0 after a signal or a good `--check`, 1 when the agent cannot start (for
 example an unreadable epoch file), 2 for a bad command line or configuration.
