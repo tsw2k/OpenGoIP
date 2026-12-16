@@ -443,5 +443,45 @@ class TransitRoutesTests(unittest.TestCase):
         self.assertEqual(self.events[-1], ('transit_refused', {'route': 9, 'generation': 3, 'reason': 'unreachable'}))
 
 
+
+class RunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_routes_finish_after_their_maintenance_and_the_channels_end(self):
+        steps = []
+
+        class Channels:
+            def __init__(self, settings, routes, log):
+                pass
+
+            async def start(self):
+                steps.append('started')
+
+            async def stop(self):
+                steps.append('channels closed')
+
+        class Routes:
+            async def maintain(self, stop):
+                await stop.wait()
+                steps.append('maintained')
+
+            async def finish(self):
+                steps.append('finished')
+
+        async def refresh(client, service, routes, epoch, listen, interval, stop, wireguard):
+            stop.set()
+
+        with mock.patch.object(node_transit, 'ChannelService', Channels), \
+                mock.patch.object(node_transit, 'refresh', refresh), \
+                mock.patch.object(node_transit, 'log', lambda event, **fields: steps.append(event)):
+            await node_transit.run(NODE, 5, SOURCE, 7400, (AUTHORITY, 1), Routes(), asyncio.Event())
+        self.assertEqual(steps, ['started', 'ready', 'maintained', 'channels closed', 'finished', 'stopped'])
+
+        # Routes without a finish, as the transit node's, stop as before.
+        steps.clear()
+        with mock.patch.object(node_transit, 'ChannelService', Channels), \
+                mock.patch.object(node_transit, 'refresh', refresh), \
+                mock.patch.object(node_transit, 'log', lambda event, **fields: steps.append(event)):
+            await node_transit.run(NODE, 5, SOURCE, 7400, (AUTHORITY, 1), TransitRoutes(NODE, 5), asyncio.Event())
+        self.assertEqual(steps, ['started', 'ready', 'channels closed', 'stopped'])
+
 if __name__ == '__main__':
     unittest.main()

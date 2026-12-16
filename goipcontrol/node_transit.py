@@ -459,7 +459,8 @@ async def run(node, epoch, address, listen, authority, routes, stop, *, interval
     """Run this node's channels for `routes` until `stop` is set. `authority` is
     `(host, port)`; `wireguard_peers` is the peers file to write, if any; `timers` are the
     channel settings `ping_interval`, `silence_limit`, `hello_timeout` and `redial`. Routes
-    with a `maintain(stop)` coroutine run it beside the channels."""
+    with a `maintain(stop)` coroutine run it beside the channels, and a `finish()` coroutine
+    once the channels are closed."""
     service = ChannelService(Settings(node, address, listen, **timers), routes, log=log)
     routes.service = service
     client = AuthorityClient(authority[0], authority[1], address, node)
@@ -479,6 +480,8 @@ async def run(node, epoch, address, listen, authority, routes, stop, *, interval
         for helper in helpers:
             await helper
         await service.stop()
+        if hasattr(routes, 'finish'):
+            await routes.finish()
     log('stopped')
 
 

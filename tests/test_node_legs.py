@@ -292,5 +292,54 @@ class Reporting(unittest.TestCase):
         self.assertEqual(len(client.reports), 1)
 
 
+    def test_a_stopping_node_writes_and_reports_everything_still_unanswered(self):
+        client = self.records.client = Client(refuse=(0,))
+        self.rows = [row(number) for number in range(1, node_legs.REPORT_ROWS + 3)]
+        flushed = []
+        self.records.flush = lambda: flushed.append(len(self.rows)) or 0
+        asyncio.run(self.records.finish())
+        # Written first, so that the legs that ended with the channels go too; then every batch.
+        self.assertEqual(flushed, [node_legs.REPORT_ROWS + 2])
+        self.assertEqual([len(legs) for _, legs in client.reports], [node_legs.REPORT_ROWS, 2])
+        self.assertEqual(self.rows, [])
+        self.assertEqual([event for event, _ in self.logged], ['leg_report_refused', 'leg_report_refused'])
+
+    def test_a_stopping_node_gives_up_on_an_authority_that_fails_or_does_not_answer(self):
+        self.records.flush = lambda: 0
+        self.rows = [row(1)]
+        self.records.client = Client(failure=node_transit.Unreachable('down'))
+        asyncio.run(self.records.finish())
+        self.assertEqual([(event, str(fields['error'])) for event, fields in self.logged],
+                         [('leg_report_failed', 'unreachable: down')])
+        self.assertEqual(len(self.rows), 1)
+
+        class Silent:
+            async def report_legs(self, epoch, legs):
+                await asyncio.sleep(60)
+
+        self.logged.clear()
+        self.records.client = Silent()
+
+        async def scenario():
+            started = asyncio.get_running_loop().time()
+            await self.records.finish(limit=0.1)
+            return asyncio.get_running_loop().time() - started
+
+        self.assertLess(asyncio.run(scenario()), 1.0)
+        self.assertEqual(self.logged, [('leg_report_unfinished', {'seconds': 0.1})])
+        self.assertEqual((self.marked, len(self.rows)), ([], 1))
+
+    def test_a_stopping_node_does_not_report_what_it_could_not_write(self):
+        client = self.records.client = Client()
+        self.rows = [row(1)]
+
+        def broken():
+            raise RuntimeError('database down')
+
+        self.records.flush = broken
+        with self.assertLogs(node_legs.LOG, 'ERROR'):
+            asyncio.run(self.records.finish())
+        self.assertEqual(client.reports, [])
+
 if __name__ == '__main__':
     unittest.main()

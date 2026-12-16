@@ -247,5 +247,35 @@ class PythonOwnerEndTests(AuthorityCase):
         self.assertEqual((second['closed_by'], second['close_reason'], second['bank_lost']), ('local', 'normal', False))
 
 
+    def test_a_stopping_node_reports_the_legs_its_stop_ended(self):
+        listener, sim = self.start()
+        self.connect('bank')
+        self.connect('line')
+        listener.wait_for(f'leg_live route={self.route} generation=1 ', seconds=20)
+        # The authority has the open record before the stop, from the node's usual report.
+        deadline = time.monotonic() + 15
+        while not (owner := self.owner_report()):
+            self.assertLess(time.monotonic(), deadline, 'the open record was not reported')
+            time.sleep(0.5)
+        self.assertIsNone(owner['closed_at'])
+
+        # The stop closes the channel and with it the leg; the node writes that close and
+        # reports it before it exits (NL-40), so the authority need not wait for a restart.
+        self.assertEqual(listener.stop(), 0, listener.lines)
+        self.assertIn('stopped', listener.lines)
+        self.assertEqual(listener.with_prefix('leg_report_') + listener.with_prefix('legs_unsettled'), [])
+        owner = self.owner_report()
+        self.assertEqual((owner['closed_by'], owner['close_reason'], owner['bank_lost']),
+                         ('channel', 'channel_lost', True))
+        [row] = self.legs()
+        self.assertEqual((row['closed_by'], row['close_reason']), ('channel', 'channel_lost'))
+        self.assertGreaterEqual(row['reported_revision'], row['revision'])
+        self.assertEqual(sim.stop(), 0, sim.lines)
+
+    def owner_report(self):
+        with Connection(self.settings) as db:
+            return db.execute("SELECT * FROM node_link_leg_reports WHERE route_id = ? AND role = 'owner' "
+                              'AND generation = 1', (self.route,)).fetchone()
+
 if __name__ == '__main__':
     unittest.main()

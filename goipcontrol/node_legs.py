@@ -42,6 +42,8 @@ OBSERVED_LIMIT = 256
 REPORT_SECONDS = 5.0
 # Rows in one report; the authority takes at most this many (`node_authority.LEG_REPORTS`).
 REPORT_ROWS = 32
+# At a stop the last report waits this long at most for the authority (NL-40).
+FINAL_REPORT_SECONDS = 10.0
 
 
 def reason_name(reason):
@@ -172,7 +174,8 @@ class LegRecords:
 
     async def run(self, stop):
         """Close an earlier epoch's open rows, then write the queue once a second until `stop`
-        is set, and once more after; report to the authority every `REPORT_SECONDS`."""
+        is set, and once more after; report to the authority every `REPORT_SECONDS`. The last
+        report is `finish`, once the node's channels are closed."""
         from .node_transit import AuthorityError
 
         try:
@@ -204,6 +207,29 @@ class LegRecords:
             except TimeoutError:
                 pass
 
+
+    async def finish(self, limit=FINAL_REPORT_SECONDS):
+        """At a stop, after the node's channels closed and its legs ended: write what their
+        ends queued and report every row the authority has not answered, for `limit` seconds at
+        most (NL-40). What is left the next start reports, after its registration closed the
+        records as `restart`."""
+        from .node_transit import AuthorityError
+
+        try:
+            await asyncio.to_thread(self.flush)
+        except Exception:
+            LOG.exception('Node Link leg records could not be written')
+            return
+        try:
+            async with asyncio.timeout(limit):
+                while await self.report():
+                    pass
+        except TimeoutError:
+            log('leg_report_unfinished', seconds=limit)
+        except AuthorityError as error:
+            log('leg_report_failed', error=error)
+        except Exception:
+            LOG.exception('Node Link leg records could not be reported')
 
 def write(db, epoch, record):
     _, kind, role, route_id, generation, at, fields = record

@@ -900,6 +900,31 @@ class LegTests(OwnerCase):
         self.assertEqual(self.events('route_closed')[0]['bank_lost'], True)
         self.assertEqual(bytes(self.line.writer.data), wire.ControlFrame(LINE_WIRE, 91, 0).encode())
 
+    async def test_a_stop_waits_for_the_routes_of_the_lost_legs_to_close(self):
+        leg, card = await self.opened()
+        self.owner.channel_lost(SIM)
+        # The relay closes the route in the leg's task; its record comes at the end of it.
+        self.assertEqual(self.closes(), [])
+        await self.owner.settle()
+        self.assertEqual(self.closes(), [(9, 1, 'channel', 'channel_lost', True)])
+        self.assertEqual((self.owner.carriers, self.relay.routes), (set(), {}))
+        self.assertEqual(self.events('legs_unsettled'), [])
+
+    async def test_a_stop_gives_up_on_a_route_that_does_not_close(self):
+        leg, card = await self.opened()
+        stuck = asyncio.Event()
+
+        async def close_route(session, notify_bank_loss):
+            await stuck.wait()
+
+        self.relay.close_route = close_route
+        self.owner.channel_lost(SIM)
+        await self.owner.settle(0.05)
+        self.assertEqual(self.events('legs_unsettled'), [{'count': 1, 'seconds': 0.05}])
+        self.assertEqual(self.closes(), [])
+        stuck.set()
+        await self.settle()
+
     async def test_a_released_binding_closes_its_route(self):
         leg, card = await self.opened()
         self.links.take()
@@ -1180,6 +1205,20 @@ class PathTests(OwnerCase):
 
 
 class NodeRoutesTests(unittest.TestCase):
+    def test_a_stopping_node_settles_its_owned_legs_before_the_last_report(self):
+        routes = node_card.NodeRoutes(GATEWAY, 7, Relay())
+        steps = []
+
+        async def settle():
+            steps.append('settled')
+
+        async def finish():
+            steps.append('reported')
+
+        with mock.patch.object(routes.owner, 'settle', settle), mock.patch.object(routes.records, 'finish', finish):
+            asyncio.run(routes.finish())
+        self.assertEqual(steps, ['settled', 'reported'])
+
     def test_the_node_gives_its_owned_legs_envelopes_and_lost_channels_to_the_owner_end(self):
         routes = node_card.NodeRoutes(GATEWAY, 7, Relay())
         routes.service = Links()

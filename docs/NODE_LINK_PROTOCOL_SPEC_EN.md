@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.20 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.21 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -35,6 +35,8 @@ Changes from 0.17: the administrators' view of the join. The authority's host li
 Changes from 0.18: the authority keeps a generation's records for 30 days after its last grant ended and its ends last reported it closed, then removes the generation with both ends' records at once; a generation with an open record stays (NL-40).
 
 Changes from 0.19: a Python node's administrators read its own leg records in pages, with whether the authority answered each record as it is now, and its portal shows them (NL-39).
+
+Changes from 0.20: a stopping Python node reports its leg records once more after its channels closed and the routes of the legs they ended closed, for at most 15 seconds together (NL-40).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -373,7 +375,7 @@ The authority joins, for each generation of a route, its own record and the owne
 - `open`: an end's record is not closed yet;
 - `outcome_unknown`: an end's record shows a card exchange open when the leg ended, or a restart closed it.
 
-The join reports; it changes nothing on the route and counts nothing as delivered. A missing record may still be on its way. On the authority's host `goipcontrol/node_authority.py` implements this rule in the tables `node_link_generations` and `node_link_leg_reports` (schema 52), with the operator command `node-route-legs`, the administrators' API `GET /api/v1/node-link-routes/{route}`, and its list `GET /api/v1/node-link-routes`: the bindings, unreleased first, each with both ends' epoch and last heartbeat and the join of its newest generation. The portal's page *Node Link routes* shows both to administrators. The daily `prune-device-connections` removes a generation 30 days after its last grant ended and both ends' records of it were last reported closed, by the authority's clock: its issue record and both records together, so the join never shows half of a generation. A generation with an open record stays until its node reports the close or registers again. A Python node reports from `goipcontrol/node_legs.py`, the site agent from its authority thread (`agent/src/local.rs`).
+The join reports; it changes nothing on the route and counts nothing as delivered. A missing record may still be on its way. On the authority's host `goipcontrol/node_authority.py` implements this rule in the tables `node_link_generations` and `node_link_leg_reports` (schema 52), with the operator command `node-route-legs`, the administrators' API `GET /api/v1/node-link-routes/{route}`, and its list `GET /api/v1/node-link-routes`: the bindings, unreleased first, each with both ends' epoch and last heartbeat and the join of its newest generation. The portal's page *Node Link routes* shows both to administrators. The daily `prune-device-connections` removes a generation 30 days after its last grant ended and both ends' records of it were last reported closed, by the authority's clock: its issue record and both records together, so the join never shows half of a generation. A generation with an open record stays until its node reports the close or registers again. A Python node reports from `goipcontrol/node_legs.py`, the site agent from its authority thread (`agent/src/local.rs`). At a stop the Python node reports after its channels closed: it waits up to 5 seconds for the relay to close the routes of the legs that ended with them, writes their records and reports what the authority has not answered, for up to 10 seconds more; what is left its next registration closes as `restart`.
 
 ## 14. Boundaries
 

@@ -53,6 +53,8 @@ PATH_RTT_CEILING_SECONDS = relay_module.GET_RESPONSE_REPEAT_GAP_SECONDS
 PATH_MIN_SAMPLES = 3
 # One channel PING interval, so that the channel to the next hop has measured its RTT again.
 PATH_HOLD_SECONDS = 10.0
+# At a stop, how long the relay may take to close the routes of the legs that ended.
+SETTLE_SECONDS = 5.0
 PATH_OUTSTANDING_LIMIT = 16
 PROBE_SECONDS = 0.25
 # Bank reports after which the next card frame checks the route again, as the listener does.
@@ -236,6 +238,8 @@ class OwnerEnd:
         self.table = RouteTable(epoch)
         self.attempts = {}
         self.owned = {}
+        # The legs' carrying tasks; a route's close record is written at the end of its task.
+        self.carriers = set()
         # Routes whose path degraded, until their next OPEN may go.
         self.held = {}
         relay.owner = self
@@ -481,6 +485,8 @@ class OwnerEnd:
         line.notify_unbound = False
         leg.queue = asyncio.Queue()
         leg.task = asyncio.get_running_loop().create_task(self.carry(leg))
+        self.carriers.add(leg.task)
+        leg.task.add_done_callback(self.carriers.discard)
         delivery = leg.endpoint.delivery.name.lower()
         self.records.live('owner', leg.route_id, leg.generation, delivery)
         log('leg_live', route=leg.route_id, generation=leg.generation, delivery=delivery)
@@ -506,6 +512,14 @@ class OwnerEnd:
                 return
             except Exception:
                 LOG.exception('Node Link leg %s failed in the relay', leg.route_id)
+
+    async def settle(self, limit=SETTLE_SECONDS):
+        """At a stop, once the channels closed and their legs ended: wait, `limit` seconds at
+        most, for the relay to close those legs' routes, which writes their close records."""
+        if pending := [task for task in self.carriers if not task.done()]:
+            _, pending = await asyncio.wait(pending, timeout=limit)
+            if pending:
+                log('legs_unsettled', count=len(pending), seconds=limit)
 
     def end_owned(self, leg, notify_bank_loss):
         """The leg ended at its other end, with its channel or for its path: the route ends, as

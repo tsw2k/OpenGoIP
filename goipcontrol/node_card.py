@@ -487,6 +487,12 @@ class NodeRoutes(TransitRoutes):
         self.legs.channel_lost(peer)
         self.owner.channel_lost(peer)
 
+    async def finish(self):
+        """After the node's channels closed at a stop: the routes of the owner's legs close,
+        then the leg records' last report (NL-40)."""
+        await self.owner.settle()
+        await self.records.finish()
+
     async def maintain(self, stop):
         """`DELIVERED` reports, grant checks, route `PING`s, the owner end's `OPEN`s and the
         leg records until `stop` is set."""
