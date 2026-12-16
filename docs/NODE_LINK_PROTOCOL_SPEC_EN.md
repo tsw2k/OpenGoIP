@@ -1,6 +1,6 @@
 # Node Link Protocol Specification (OpenGoIP, inter-node)
 
-Revision 0.19 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
+Revision 0.20 (design draft). Companion to `DECENTRALIZED_NODE_ARCHITECTURE_EN.md`. Defines the wire protocol between OpenGoIP nodes (data plane) and between a node and the authority node (control plane). This is a design requirement document; it does not confirm implementation or hardware compatibility.
 
 Changes from 0.1: connectivity by reachability (public nodes listen, NAT nodes dial out) with transit routing for NAT-to-NAT routes; end-to-end delivery acknowledgement replacing the local TCP acknowledgement; persisted epochs; OPEN-time fencing; route grants validated against endpoints rather than the channel peer; authorization expiry rules for an exchange in progress; RESET and ATR envelope types removed (they are ordinary device frames); corrected header size; explicit trust model; scale-neutral authority role.
 
@@ -33,6 +33,8 @@ Changes from 0.16: the site agent keeps leg records too, in memory, as owner end
 Changes from 0.17: the administrators' view of the join. The authority's host lists its routes with both ends' node state and the join of each route's newest generation, and its portal shows the list and each route's generations (NL-40).
 
 Changes from 0.18: the authority keeps a generation's records for 30 days after its last grant ended and its ends last reported it closed, then removes the generation with both ends' records at once; a generation with an open record stays (NL-40).
+
+Changes from 0.19: a Python node's administrators read its own leg records in pages, with whether the authority answered each record as it is now, and its portal shows them (NL-39).
 
 ## 1. Design principle: two layers, device frames untouched
 
@@ -356,7 +358,7 @@ NL-39. **Leg records.** An end of a leg records it under the node's epoch, the r
 - whether a card exchange was open when the leg ended. Its outcome is then unknown, and nothing may count it as delivered; after a restart this is not known either;
 - at the owner end, whether the route ended as a lost bank slot, the delivery observations of NL-37 and the path's last estimate (NL-23).
 
-A record is written when its leg opens, begins to carry frames and ends, never per frame. A record still open when its node starts again is closed as `restart` with the outcome unknown. The relay's events of a peer session (`RelayPeerSession`) carry the transport `node_link`, no device, and the channel peer's tunnel address and listen port. On a Python node `goipcontrol/node_legs.py` implements this rule in the table `node_link_legs` (schema 51). The site agent (`agent/src/legs.rs`) keeps its records in memory, at most 4096, the oldest dropped first and the drop logged; a record goes once the authority took it and the leg ended. It logs each end as `leg_finished` with who ended the leg and why. The agent leaves no record open across a restart: the authority closes it (NL-40).
+A record is written when its leg opens, begins to carry frames and ends, never per frame. A record still open when its node starts again is closed as `restart` with the outcome unknown. The relay's events of a peer session (`RelayPeerSession`) carry the transport `node_link`, no device, and the channel peer's tunnel address and listen port. On a Python node `goipcontrol/node_legs.py` implements this rule in the table `node_link_legs` (schema 51). Administrators read the records with `GET /api/v1/node-link-legs`, newest first, by role, by who ended the leg, by route or open only, in pages of up to 100, each with whether the authority answered it as it is now (`reported`); the portal's page *Node Link legs* shows them. The site agent (`agent/src/legs.rs`) keeps its records in memory, at most 4096, the oldest dropped first and the drop logged; a record goes once the authority took it and the leg ended. It logs each end as `leg_finished` with who ended the leg and why. The agent leaves no record open across a restart: the authority closes it (NL-40).
 
 NL-40. **The authority's join.** The authority records each generation it issues: the gateway node's epoch that asked for it, the transit node it chose, when it was issued and when the last grant for it ends, with the number of renewals (NL-22). Each node reports its leg records to the authority (NL-27):
 - a record goes again after each change of it that the authority has not taken, oldest first, in batches of at most 32, a few seconds after the change; a record the authority refuses is not sent again until it changes, and its refusal is logged;

@@ -665,12 +665,15 @@ operation('get', node_link_legs_route, 'Read recent Node Link leg records',
           description=('Administrator access. One record for each leg that this node held as owner end or as card '
                        'device end, newest first. Both ends of a leg share route_id and generation. '
                        'exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. '
-                       'A leg left open by an earlier epoch is closed by the restart.'),
+                       'A leg left open by an earlier epoch is closed by the restart. reported means that the '
+                       'Node Link authority answered the record as it is now, taking or refusing it.'),
           params=tuple({'name': name, 'in': 'query', 'schema': schema} for name, schema in (
               ('role', {'enum': ['owner', 'card']}),
               ('closed_by', {'enum': ['local', 'remote', 'channel', 'restart']}),
               ('route_id', {'type': 'string', 'pattern': '^[0-9]{1,19}$'}),
               ('open', {'enum': ['1', 'true']}),
+              ('limit', {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 100}),
+              ('offset', {'type': 'integer', 'minimum': 0, 'default': 0}),
           )))
 nullable_integer = {'type': ['integer', 'null'], 'minimum': 0}
 nullable_uuid = {'type': ['string', 'null'], 'format': 'uuid'}
@@ -690,9 +693,11 @@ paths[node_link_legs_route]['get']['responses']['200']['content']['application/j
             'close_reason': {'type': ['string', 'null']}, 'bank_lost': {'type': ['boolean', 'null']},
             'exchange_open': {'type': ['boolean', 'null']}, 'observed': string(),
             'path_rtt_us': nullable_integer, 'path_rttvar_us': nullable_integer,
-            'path_samples': nullable_integer, 'path_lost': nullable_integer,
+            'path_samples': nullable_integer, 'path_lost': nullable_integer, 'reported': {'type': 'boolean'},
         },
-    }}},
+    }},
+    'total': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 1},
+    'offset': {'type': 'integer', 'minimum': 0}},
 }
 node_link_route = '/api/v1/node-link-routes/{id}'
 operation('get', node_link_route, "Join a Node Link route's generations with both ends' leg records",

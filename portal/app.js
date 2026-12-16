@@ -12,6 +12,7 @@ const specs={
  gateways:{title:'GoIP gateways',desc:'Gateway inventory, physical lines, and connection status.',table:'devices',filter:'kind=gateway',create:'Add gateway',icon:'device',cols:['name','serial','firmware','model','capacity','transport_state','peer_ip']},
  banks:{title:'SIM Bank',desc:'Remote SIM banks and physical slots.',table:'devices',filter:'kind=simbank',create:'Add SIM Bank',icon:'device',cols:['name','serial','firmware','model','capacity','transport_state','peer_ip']},
  connections:{title:'Device connections',desc:'Registration results and source IP addresses observed by the listeners.',icon:'lines'},
+ 'node-legs':{title:'Node Link legs',desc:'Card legs that this node held as owner end or card device end, newest first, and whether the Node Link authority has answered their latest state.',icon:'lines'},
  'node-routes':{title:'Node Link routes',desc:'Cross-site routes at the Node Link authority, each generation joined with the leg records of both ends.',icon:'link'},
  lines:{title:'GoIP lines',desc:'GSM status, SIM assignments, and Remote SIM registration for each gateway line.',table:'lines',icon:'lines',cols:['device_id','ordinal','wire_id','gsm_state','signal']},
  slots:{title:'SIM Bank slots',desc:'Cards marked available for assignment appear in the Assign SIM list.',table:'slots',icon:'grid',cols:['device_id','ordinal','presence']},
@@ -87,7 +88,7 @@ function loadSummaryAssets(){
   });
   return summaryAssets;
 }
-function navigation(){const groups=[['',['dashboard']],['DEVICES',['gateways','banks','lines','slots','sims','sim-summary','softsim','bindings','groups','connections']],['OPERATIONS',['messages','ussd','calls','remotes','configs','schedules','contacts','templates','jobs']],['PLATFORM',['server','pptp','node-routes','webhooks','users','audit']]];$('#nav').innerHTML=groups.map(([label,items])=>(label?`<div class="nav-section">${label}</div>`:'')+items.filter(k=>(!['users','pptp'].includes(k)||me.role==='admin')&&(k!=='pptp'||summaryEnabled)&&(!['connections','node-routes'].includes(k)||(summaryEnabled&&me.role==='admin'))&&(k!=='calls'||summaryEnabled)&&(!['softsim','sim-summary'].includes(k)||softsimTemplates.length)).map(k=>`<a href="#${k}" class="${route()===k?'active':''}">${icon(specs[k].icon)}${specs[k].title}</a>`).join('')).join('');$('#current-user').textContent=me.username+' · '+({admin:'Administrator',operator:'Operator',viewer:'Viewer'}[me.role]);}
+function navigation(){const groups=[['',['dashboard']],['DEVICES',['gateways','banks','lines','slots','sims','sim-summary','softsim','bindings','groups','connections']],['OPERATIONS',['messages','ussd','calls','remotes','configs','schedules','contacts','templates','jobs']],['PLATFORM',['server','pptp','node-routes','node-legs','webhooks','users','audit']]];$('#nav').innerHTML=groups.map(([label,items])=>(label?`<div class="nav-section">${label}</div>`:'')+items.filter(k=>(!['users','pptp'].includes(k)||me.role==='admin')&&(k!=='pptp'||summaryEnabled)&&(!['connections','node-routes','node-legs'].includes(k)||(summaryEnabled&&me.role==='admin'))&&(k!=='calls'||summaryEnabled)&&(!['softsim','sim-summary'].includes(k)||softsimTemplates.length)).map(k=>`<a href="#${k}" class="${route()===k?'active':''}">${icon(specs[k].icon)}${specs[k].title}</a>`).join('')).join('');$('#current-user').textContent=me.username+' · '+({admin:'Administrator',operator:'Operator',viewer:'Viewer'}[me.role]);}
 async function loadFeatures(){
   try { softsimTemplates=(await api('virtual-card-templates')).items;summaryEnabled=true;specs.dashboard.title='Summary'; }
   catch(error){ if(error.status===401)throw error; softsimTemplates=[];summaryEnabled=false; }
@@ -171,6 +172,7 @@ async function load(){
     else if(key==='server')await serverPage(s);
     else if(key==='connections')await connectionPage(s,ticket);
     else if(key==='node-routes')await nodeRoutesPage(s,ticket);
+    else if(key==='node-legs')await nodeLegsPage(s,ticket);
     else if(key==='calls')await callsPage(s,ticket);
     else if(key==='softsim')await softsimPage(s,ticket);
     else if(key==='sim-summary')await subscriptionPage(s,ticket);
@@ -511,14 +513,17 @@ function when(value){return esc(date(value));}
 function nodeId(value){return value?`<code title="${esc(value)}">${esc(value.slice(0,8))}</code>`:'—';}
 function legFindingBadges(found){return found.length?found.map(name=>{const [label,cls]=legFindings[name]||[name,''];
   return `<span class="badge ${cls}">${esc(label)}</span>`;}).join(' '):'<span class="badge good">Ended</span>';}
+function legFacts(end){
+  const path=end.path?`RTT ${Math.round(end.path.rtt_us/1000)} ms · ${end.path.samples} samples · ${end.path.lost} lost`:'';
+  return esc(['Epoch '+end.epoch,end.delivery&&('Delivery mode '+end.delivery),end.bank_lost===true&&'Bank lost',
+    end.exchange_open===true&&'Card exchange open',path].filter(Boolean).join(' · '));
+}
+function legState(end){return end.closed_at?`${esc(legClosers[end.closed_by]||end.closed_by)} · ${esc(legReasons[end.close_reason]||end.close_reason)}`:
+  end.live_at?'Live':'Opening';}
+function legTime(end){return end.closed_at?'Closed '+when(end.closed_at):end.live_at?'Live since '+when(end.live_at):'Opened '+when(end.opened_at);}
 function legEnd(end){
   if(!end)return '<span class="muted">Not reported</span>';
-  const path=end.path?`RTT ${Math.round(end.path.rtt_us/1000)} ms · ${end.path.samples} samples · ${end.path.lost} lost`:'';
-  const facts=['Epoch '+end.epoch,end.delivery&&('Delivery mode '+end.delivery),end.bank_lost===true&&'Bank lost',
-    end.exchange_open===true&&'Card exchange open',path].filter(Boolean).join(' · ');
-  const state=end.closed_at?`${esc(legClosers[end.closed_by]||end.closed_by)} · ${esc(legReasons[end.close_reason]||end.close_reason)}`:
-    end.live_at?'Live':'Opening';
-  return `${state}<small>${end.closed_at?'Closed '+when(end.closed_at):end.live_at?'Live since '+when(end.live_at):'Opened '+when(end.opened_at)} · node ${nodeId(end.node)}</small><small>${esc(facts)}</small>`;
+  return `${legState(end)}<small>${legTime(end)} · node ${nodeId(end.node)}</small><small>${legFacts(end)}</small>`;
 }
 async function nodeRoutesPage(spec,ticket){
   const query=new URLSearchParams(location.hash.split('?')[1]||'');
@@ -562,6 +567,38 @@ async function nodeRoutesPage(spec,ticket){
       </tr>`).join('')}</tbody></table></div>
     <div class="pager"><button data-page="prev" ${offset===0?'disabled':''}>Previous</button><button data-page="next" ${offset+50>=data.total?'disabled':''}>Next</button></div>`:
     '<div class="empty"><h3>No Node Link routes</h3><p>Routes are bindings at the Node Link authority. Add one with <code>opengoip-admin node-binding-add</code> on the authority host.</p></div>'}
+  </section>`;
+}
+async function nodeLegsPage(spec,ticket){
+  const query=new URLSearchParams(location.hash.split('?')[1]||'');
+  query.set('limit',50);query.set('offset',offset);
+  const data=await api('node-link-legs?'+query);
+  if(ticket!==requestSerial)return;
+  const roles={owner:'Owner end',card:'Card device end'};
+  const select=(name,label,all,choices)=>`<label>${label}<select name="${name}" aria-label="${label}"><option value="">${all}</option>${Object.entries(choices).map(([value,text])=>
+    `<option value="${value}" ${query.get(name)===value?'selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
+  const record=item=>({...item,path:item.path_samples?{rtt_us:item.path_rtt_us,samples:item.path_samples,lost:item.path_lost}:null});
+  $('#content').innerHTML=pageHead(spec)+`<section class="panel">
+    <form class="toolbar" id="node-leg-filters">
+      ${select('role','Role','Both ends',roles)}${select('closed_by','Ended by','Any end',legClosers)}
+      <label>Route<input name="route_id" inputmode="numeric" pattern="[0-9]{1,19}" value="${esc(query.get('route_id')||'')}" aria-label="Route"></label>
+      <label><input type="checkbox" name="open" value="1" ${query.get('open')?'checked':''}> Open legs only</label>
+      <button class="primary" type="submit">Apply filters</button><span class="count">${esc(data.total)} ${data.total===1?'record':'records'}</span>
+    </form>
+    ${data.items.length?`<div class="table-wrap"><table class="connection-log" id="node-legs">
+      <thead><tr>${['Opened','Route','End','Local device','Peer node','State','Details','Authority'].map(name=>`<th scope="col">${name}</th>`).join('')}</tr></thead>
+      <tbody>${data.items.map(item=>`<tr>
+        <td>${when(item.opened_at)}</td>
+        <td>${esc(item.binding||'Route '+item.route_id)}<small>${item.binding?'Route '+esc(item.route_id)+' · ':''}Generation ${esc(item.generation)}</small></td>
+        <td>${roles[item.role]}<small>Epoch ${esc(item.epoch)}</small></td>
+        <td>${esc(item.device_name||'Unknown device')}<small>${item.role==='owner'?'Line':'Slot'} ${esc(item.endpoint)} · wire ${esc(item.role==='owner'?item.gateway_wire_id:item.sim_wire_id)}</small></td>
+        <td>${nodeId(item.peer_node)}<small>${item.transit_node?'Through a transit node':'Direct'}</small></td>
+        <td>${legState(item)}<small>${legTime(item)}</small></td>
+        <td><small>${legFacts(record(item))}</small>${item.observed?`<small>Observed ${esc(item.observed)}</small>`:''}</td>
+        <td>${item.reported?'<span class="badge good">Reported</span>':'<span class="badge warn">Not reported yet</span>'}</td>
+      </tr>`).join('')}</tbody></table></div>
+    <div class="pager"><button data-page="prev" ${offset===0?'disabled':''}>Previous</button><button data-page="next" ${offset+50>=data.total?'disabled':''}>Next</button></div>`:
+    '<div class="empty"><h3>No leg records</h3><p>This node records each card leg it holds as owner end or card device end, and keeps a record for 30 days after the leg ends.</p></div>'}
   </section>`;
 }
 let networkRequest=0;
@@ -2074,6 +2111,11 @@ if(form.id==='traffic-filters'){
 }if(form.id==='connection-filters'){
   const query=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
   const hash='#connections'+(query.size?'?'+query:'');
+  if(location.hash===hash)await load();else location.hash=hash;
+  return;
+}if(form.id==='node-leg-filters'){
+  const query=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
+  const hash='#node-legs'+(query.size?'?'+query:'');
   if(location.hash===hash)await load();else location.hash=hash;
   return;
 }if(form.id==='node-route-filters'){

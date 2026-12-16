@@ -180,9 +180,25 @@ class NodeLegTests(PostgresCase):
             self.login(admin)
             self.login(viewer, 'viewer')
             self.assertEqual(viewer.get('/api/v1/node-link-legs').status_code, 403)
-            items = admin.get('/api/v1/node-link-legs').json()['items']
-            self.assertEqual([(item['role'], item['route_id'], item['generation']) for item in items],
-                             [('card', 12, 1), ('owner', 9, 2), ('owner', 9, 1)])
+            # The authority answered the first owner record as it is now, and the card record before
+            # its last change; the others wait.
+            with Connection(self.settings) as db:
+                db.execute("UPDATE node_link_legs SET reported_revision=revision WHERE route_id=9 AND generation=1")
+                db.execute("UPDATE node_link_legs SET reported_revision=revision, revision=revision+1 WHERE route_id=12")
+            listed = admin.get('/api/v1/node-link-legs').json()
+            items = listed['items']
+            self.assertEqual((listed['total'], listed['limit'], listed['offset']), (3, 100, 0))
+            self.assertEqual([(item['role'], item['route_id'], item['generation'], item['reported']) for item in items],
+                             [('card', 12, 1, False), ('owner', 9, 2, False), ('owner', 9, 1, True)])
+            # ISO 8601 times with their offset, as a browser parses them.
+            opened, closed = (datetime.fromisoformat(items[2][key]) for key in ('opened_at', 'closed_at'))
+            self.assertEqual((items[2]['opened_at'][10], opened.utcoffset(), items[2]['live_at']), ('T', timedelta(0), None))
+            self.assertTrue(START < opened < closed)
+            for query, expected, total in (('limit=2', [1, 2], 3), ('limit=2&offset=2', [1], 3),
+                                           ('role=owner&limit=1&offset=1', [1], 2), ('offset=3', [], 3)):
+                with self.subTest(query=query):
+                    page = admin.get('/api/v1/node-link-legs?' + query).json()
+                    self.assertEqual(([item['generation'] for item in page['items']], page['total']), (expected, total))
             first = items[2]
             self.assertEqual((first['device_name'], first['peer_node'], first['transit_node'], first['closed_by'],
                               first['bank_lost']), ('Gateway', str(TRANSIT), str(TRANSIT), 'channel', True))
@@ -192,7 +208,7 @@ class NodeLegTests(PostgresCase):
                     found = admin.get('/api/v1/node-link-legs?' + query).json()['items']
                     self.assertEqual([item['generation'] for item in found], expected)
             for query in ('role=transit', 'closed_by=peer', 'route_id=-1', 'route_id=0', 'route_id=x',
-                          'route_id=99999999999999999999'):
+                          'route_id=99999999999999999999', 'limit=0', 'limit=101', 'offset=-1', 'offset=1_0'):
                 with self.subTest(query=query):
                     self.assertEqual(admin.get('/api/v1/node-link-legs?' + query).status_code, 422)
 

@@ -104,7 +104,7 @@ try {
   assert.equal(document.querySelector('#login-error').textContent, 'Invalid username or password');
   form.elements.password.value = fixture.password;
   form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  await waitFor(() => document.querySelectorAll('#nav a').length === (backend === 'postgres' ? 26 : 20), 'navigation');
+  await waitFor(() => document.querySelectorAll('#nav a').length === (backend === 'postgres' ? 27 : 20), 'navigation');
   const routes = [...document.querySelectorAll('#nav a')].map(a => [a.getAttribute('href'), a.textContent]);
   let dialogs = 0;
   let network = false;
@@ -228,6 +228,30 @@ try {
       document.querySelector('#modal [data-close]').click();
       softsim = true;
       dialogs++;
+    }
+    if (hash === '#node-legs' && backend === 'postgres') {
+      const rows = [...document.querySelectorAll('#node-legs tbody tr')].map(row => row.textContent);
+      assert.equal(rows.length, 2);
+      assert.equal(document.querySelector('#node-leg-filters .count').textContent, '2 records');
+      assert.match(rows[0], /Route 42Generation 1.*Card device endEpoch 3.*Unknown deviceSlot 2 · wire 702/s);
+      assert.match(rows[0], /Through a transit node.*LiveLive since .*Epoch 3 · Delivery mode reported.*Not reported yet/s);
+      assert.match(rows[1], /dom-lineRoute 41 · Generation 2.*Owner endEpoch 3.*Fixture gatewayLine 1 · wire 601/s);
+      assert.match(rows[1], /Direct\s+The other end · Card lostClosed /);
+      assert.match(rows[1], /Epoch 3 · Delivery mode reported · Bank lost · Card exchange open · RTT 42 ms · 12 samples · 0 lostObserved reset acknowledged\s+Reported/);
+      english(document.querySelector('#content').textContent, 'node legs');
+      const filters = document.querySelector('#node-leg-filters');
+      filters.elements.role.value = 'owner';
+      filters.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.querySelector('#node-leg-filters .count')?.textContent === '1 record', 'owner legs');
+      assert.match(document.querySelector('#node-legs tbody tr').textContent, /dom-line/);
+      const again = document.querySelector('#node-leg-filters');
+      again.elements.role.value = '';
+      again.elements.route_id.value = '42';
+      again.elements.open.checked = true;
+      again.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      await waitFor(() => /Route 42/.test(document.querySelector('#node-legs tbody tr')?.textContent || ''), 'open legs');
+      assert.equal(document.querySelectorAll('#node-legs tbody tr').length, 1);
+      assert.equal(window.location.hash, '#node-legs?route_id=42&open=1');
     }
     if (hash === '#node-routes' && backend === 'postgres') {
       const row = document.querySelector('#node-routes tbody tr');

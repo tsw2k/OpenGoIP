@@ -28945,7 +28945,7 @@
     "/api/v1/node-link-legs": {
       "get": {
         "summary": "Read recent Node Link leg records",
-        "description": "Administrator access. One record for each leg that this node held as owner end or as card device end, newest first. Both ends of a leg share route_id and generation. exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. A leg left open by an earlier epoch is closed by the restart.",
+        "description": "Administrator access. One record for each leg that this node held as owner end or as card device end, newest first. Both ends of a leg share route_id and generation. exchange_open means that a card exchange was open when the leg ended: its outcome is unknown. A leg left open by an earlier epoch is closed by the restart. reported means that the Node Link authority took the record as it is now.",
         "responses": {
           "200": {
             "description": "Success",
@@ -29116,9 +29116,24 @@
                               "null"
                             ],
                             "minimum": 0
+                          },
+                          "reported": {
+                            "type": "boolean"
                           }
                         }
                       }
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   }
                 }
@@ -29260,6 +29275,25 @@
                 "1",
                 "true"
               ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           }
         ]

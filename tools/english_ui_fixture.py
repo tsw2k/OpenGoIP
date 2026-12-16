@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse
 import asyncio
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import secrets
@@ -134,6 +134,21 @@ def seed_node_link_fixture(settings):
                        "(?, ?, 3, ?, 1, ?, 'reported', ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, 0, ?)",
                        (node, role, route, peer, now, now, now, by, reason, True if role == 'owner' else None,
                         *((42000, 3000, 12) if role == 'owner' else (None, None, None)), now))
+        # This node's own records (NL-39): an owner leg that ended and was reported, and a card leg
+        # that is live through a transit node and has a change the authority has not taken yet.
+        device = db.execute("SELECT id FROM devices WHERE name = 'Fixture gateway'").fetchone()['id']
+        ago = lambda seconds: now - timedelta(seconds=seconds)
+        db.execute("INSERT INTO node_link_legs (role, epoch, route_id, generation, binding, peer_node, gateway_node, "
+                   "sim_node, gateway_wire_id, sim_wire_id, device_id, endpoint, delivery, opened_at, live_at, "
+                   "closed_at, closed_by, close_reason, bank_lost, exchange_open, observed, path_rtt_us, "
+                   "path_rttvar_us, path_samples, path_lost, revision, reported_revision) VALUES ('owner', 3, 41, 2, "
+                   "'dom-line', ?, ?, ?, 601, 701, ?, 1, 'reported', ?, ?, ?, 'remote', 'card_lost', TRUE, TRUE, "
+                   "'reset acknowledged', 42000, 3000, 12, 0, 3, 3)",
+                   (sim, gateway, sim, device, ago(60), ago(50), ago(10)))
+        db.execute("INSERT INTO node_link_legs (role, epoch, route_id, generation, peer_node, gateway_node, sim_node, "
+                   "transit_node, gateway_wire_id, sim_wire_id, endpoint, delivery, opened_at, live_at, revision, "
+                   "reported_revision) VALUES ('card', 3, 42, 1, ?, ?, ?, ?, 601, 702, 2, 'reported', ?, ?, 2, 1)",
+                   (UUID(int=0xC3), gateway, sim, UUID(int=0xC3), ago(5), now))
 
 
 def postgres_fixture(password, credentials, tls_dir=None):

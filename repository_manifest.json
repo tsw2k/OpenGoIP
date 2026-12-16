@@ -670,8 +670,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 30885,
-      "sha256": "375b74f67726a889fab1a6dc84a21fb5047698e20f27552e4f41dad983e5bc7d"
+      "bytes": 31010,
+      "sha256": "4ac7628ed0dcb1cd30a2feb4d3260bca4b435d44ede8301db99f4d8c24ec42b9"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -680,8 +680,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 52947,
-      "sha256": "df394ad80d50fd07f942284f4868da0f318543d76d4fc938e9f1e5bde622809a"
+      "bytes": 53792,
+      "sha256": "522b318f3da887d186ae63d062bdb8a04a51a1d00d380fe5df29f0028eaa38cb"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -760,8 +760,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 46901,
-      "sha256": "2a1f70dd10c6bef7d8abdaabe56b6672651dbd62f3026fcf5056d0a4fa3b3a04"
+      "bytes": 47654,
+      "sha256": "baf066f63bb16acf33c07619b1796aa45924a87c05672e4cfc5071970ea7ac61"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -810,8 +810,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 68345,
-      "sha256": "088cf07da1079086bd8f26d2ab841a31845897a205aee81777f8e5ab03ceac0e"
+      "bytes": 68804,
+      "sha256": "e541342a4cd433d6bef61121db0fef93472e9a139bcef8254f7b3c501acbd2a7"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -995,8 +995,8 @@
     },
     {
       "path": "docs/openapi.json",
-      "bytes": 953370,
-      "sha256": "8d82aeb082641110b93f5d779c3577063311b04631aa34f9ce09a668f9b6d308"
+      "bytes": 954397,
+      "sha256": "f00661e78b6e911c9095cff2061394d61c22150aae784d90021687fcd1c9ac6c"
     },
     {
       "path": "docs/php_inventory.json",
@@ -1262,6 +1262,11 @@
       "path": "docs/stage_reports/43_RESULT_EN.md",
       "bytes": 6584,
       "sha256": "beacc08ffa58441e304f1d9f0c107bb7a37bd61d894a1fb2364238d1d470d63d"
+    },
+    {
+      "path": "docs/stage_reports/44_RESULT_EN.md",
+      "bytes": 7319,
+      "sha256": "24cb9b6b5b2360207a472aaf7527c78049e01559d28a963e707aac62473c29b8"
     },
     {
       "path": "docs/summary_dashboard_references.json",
@@ -1735,8 +1740,8 @@
     },
     {
       "path": "goipcontrol/node_legs.py",
-      "bytes": 13950,
-      "sha256": "77fc337583edb2f56d77294c12aff012a80391bbe074392cb67c61fab67da10a"
+      "bytes": 14870,
+      "sha256": "8b5c6250436765e1792eba4cf8b9d7c5d5a3f0d68fe406e4c83b16f0d83919b2"
     },
     {
       "path": "goipcontrol/node_link_channel.py",
@@ -2060,8 +2065,8 @@
     },
     {
       "path": "portal/app.js",
-      "bytes": 170237,
-      "sha256": "f3e5fdff227e2149031226e50044b7eea1ed170afa6000ed81cb5755b3976e55"
+      "bytes": 173913,
+      "sha256": "27cd6c3b9342cd0c1053db8cba9d49a429804c5d94b1fed61eddc0f381d2504e"
     },
     {
       "path": "portal/auth.py",
@@ -2090,8 +2095,8 @@
     },
     {
       "path": "portal/openapi.py",
-      "bytes": 78327,
-      "sha256": "9dc6301bed0f190b86fb288bacd933ccd443f7322dd8d7ca46b81ecbf038bfe2"
+      "bytes": 78795,
+      "sha256": "139b5216525416c244abc3b97f298d14c6e86de027c76a61f87c39b54b742574"
     },
     {
       "path": "portal/permissions.py",
@@ -131890,8 +131895,8 @@
     },
     {
       "path": "tests_postgres/test_node_legs.py",
-      "bytes": 18400,
-      "sha256": "bc77616f6ffc7d6e151cebb18b35916e3910683642966192ecde52e1b4e5933e"
+      "bytes": 19862,
+      "sha256": "cfddbb4c094edeaa86dc9c3a15f55c8080063d567275cf40a5449e1489fafdc5"
     },
     {
       "path": "tests_postgres/test_node_link.py",
@@ -132010,8 +132015,8 @@
     },
     {
       "path": "tools/english_ui_fixture.py",
-      "bytes": 10661,
-      "sha256": "70819c715de1ba5cf39ba7546ca94e11b6b5407920ff1f2857f59e8e3dc46a8c"
+      "bytes": 12183,
+      "sha256": "7dfd6fd63e49c6b5b89fee5422b18f9395c142570c701eebfab2bd81e0055f06"
     },
     {
       "path": "tools/fetch_research_assets.py",
@@ -132125,8 +132130,8 @@
     },
     {
       "path": "tools/smoke_english_ui.mjs",
-      "bytes": 19999,
-      "sha256": "51577840b17142625ae7b7205be665ffef6ae2577fa63541f953dad14256e2fd"
+      "bytes": 21960,
+      "sha256": "4c953048a828aa8d85ba1fb1e56ea39da13e56bfc577cc0fcb682d96381c4988"
     },
     {
       "path": "tools/stack_vectors.py",

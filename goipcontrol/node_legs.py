@@ -259,7 +259,9 @@ FILTERS = {'role': ROLES, 'closed_by': CLOSED_BY}
 
 def read(db, user, query):
     """The newest leg records, for administrators: `role`, `closed_by`, `route_id` and
-    `open=1` (legs not ended) narrow them."""
+    `open=1` (legs not ended) narrow them; `limit` (1 to `READ_LIMIT`) and `offset` page them.
+    `reported` says whether the authority answered the record's latest revision, taking or
+    refusing it (NL-40); a refusal is logged as `leg_report_refused`."""
     from portal.resources import APIError
 
     if user['role'] != 'admin':
@@ -281,17 +283,28 @@ def read(db, user, query):
     if query.get('open') in ('1', 'true'):
         conditions.append('g.closed_at IS NULL')
     where = 'WHERE ' + ' AND '.join(conditions) if conditions else ''
-    items = db.execute(
+
+    def number(name, default, low, high):
+        value = query.get(name, str(default))
+        if not value.isascii() or not value.isdigit() or not low <= int(value) <= high:
+            raise APIError(422, f'`{name}` is {low} to {high}')
+        return int(value)
+
+    limit, offset = number('limit', READ_LIMIT, 1, READ_LIMIT), number('offset', 0, 0, 2 ** 31 - 1)
+    total = db.execute(f'SELECT count(*) AS total FROM node_link_legs g {where}', parameters).fetchone()['total']
+    rows = db.execute(
         'SELECT g.id,g.role,g.epoch,g.route_id,g.generation,g.binding,g.peer_node::text AS peer_node,'
         'g.gateway_node::text AS gateway_node,g.sim_node::text AS sim_node,g.transit_node::text AS transit_node,'
         'g.gateway_wire_id,g.sim_wire_id,g.device_id,d.name AS device_name,g.endpoint,g.delivery,'
-        'g.opened_at::text AS opened_at,g.live_at::text AS live_at,g.closed_at::text AS closed_at,'
+        'g.opened_at,g.live_at,g.closed_at,'
         'g.closed_by,g.close_reason,g.bank_lost,g.exchange_open,g.observed,g.path_rtt_us,g.path_rttvar_us,'
-        'g.path_samples,g.path_lost '
+        'g.path_samples,g.path_lost,g.reported_revision>=g.revision AS reported '
         f'FROM node_link_legs g LEFT JOIN devices d ON d.id=g.device_id {where} '
-        f'ORDER BY g.opened_at DESC,g.id DESC LIMIT {READ_LIMIT}', parameters,
+        'ORDER BY g.opened_at DESC,g.id DESC LIMIT ? OFFSET ?', (*parameters, limit, offset),
     ).fetchall()
-    return {'items': items}
+    items = [{**row, **{key: None if row[key] is None else row[key].isoformat()
+                        for key in ('opened_at', 'live_at', 'closed_at')}} for row in rows]
+    return {'items': items, 'total': total, 'limit': limit, 'offset': offset}
 
 
 def prune(settings):
