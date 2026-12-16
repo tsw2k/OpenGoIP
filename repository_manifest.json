@@ -995,8 +995,8 @@
     },
     {
       "path": "docs/openapi.json",
-      "bytes": 954397,
-      "sha256": "f00661e78b6e911c9095cff2061394d61c22150aae784d90021687fcd1c9ac6c"
+      "bytes": 954424,
+      "sha256": "8eb95cad5c0dc5b95a3d333a4a66c1aab3117fc3c4a375f2c1ac242312abc78b"
     },
     {
       "path": "docs/php_inventory.json",
