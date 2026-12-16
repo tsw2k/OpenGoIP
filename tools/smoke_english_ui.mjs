@@ -255,8 +255,11 @@ try {
       await waitFor(() => document.querySelector('#node-routes tbody tr')?.textContent.includes('dom-old'),
         'released routes');
       assert.equal(document.querySelectorAll('#node-routes tbody tr').length, 1);
-      assert.match(document.querySelector('#node-routes tbody tr').textContent, /No generation yet.*Released/s);
+      assert.match(document.querySelector('#node-routes tbody tr').textContent, /No generation records.*Released/s);
       assert.equal(document.querySelector('#node-route-filters .count').textContent, '1 route');
+      document.querySelector('#node-routes tbody a').click();
+      await waitFor(() => document.querySelector('#content h1')?.textContent === 'Node Link route dom-old', 'pruned route');
+      assert.match(document.querySelector('#content .empty').textContent, /kept for 30 days after its last grant ends and both ends report it closed/);
     }
     if (hash === '#lines' && backend === 'postgres') {
       await waitFor(() => document.querySelectorAll('#network-panel .network-r').length === 2, 'network badges');

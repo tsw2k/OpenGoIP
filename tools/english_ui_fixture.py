@@ -104,7 +104,8 @@ def seed_network_fixture(settings, actor):
 
 
 def seed_node_link_fixture(settings):
-    """Two Node Link routes at the authority: a released one, and one with a generation that
+    """Two Node Link routes at the authority: a released one without generation records, and one
+    with a generation that
     both ends reported: the owner end closed it on a lost card with an exchange open, so its
     outcome is unknown."""
     from uuid import UUID
@@ -118,8 +119,9 @@ def seed_node_link_fixture(settings):
         authority.enroll(db, sim, '127.9.0.2')
         route = authority.add_binding(db, name='dom-route', gateway_node=gateway, gateway_wire_id=601,
                                       sim_node=sim, sim_wire_id=701)
-        authority.release_binding(db, authority.add_binding(db, name='dom-old', gateway_node=gateway,
-                                                           gateway_wire_id=602, sim_node=sim, sim_wire_id=702))
+        old = authority.add_binding(db, name='dom-old', gateway_node=gateway, gateway_wire_id=602, sim_node=sim,
+                                    sim_wire_id=702)
+        authority.release_binding(db, old)
         db.execute('UPDATE node_link_nodes SET epoch = 3, heartbeat_at = ?', (now,))
         db.execute('UPDATE node_link_bindings SET generation = 1 WHERE route_id = ?', (route,))
         db.execute('INSERT INTO node_link_generations (route_id, generation, gateway_epoch, issued_at, not_after) '

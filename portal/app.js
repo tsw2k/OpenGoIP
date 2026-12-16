@@ -537,7 +537,7 @@ async function nodeRoutesPage(spec,ticket){
         <tbody>${data.generations.map(item=>`<tr><td>${esc(item.generation)}</td>
           <td>${item.issued?`${when(item.issued.issued_at)}<small>Gateway epoch ${esc(item.issued.gateway_epoch)} · ${esc(item.issued.renewals)} renewals</small><small>${item.issued.transit_node?'Transit '+nodeId(item.issued.transit_node):'Direct'}</small>`:'<span class="muted">Not issued here</span>'}</td>
           <td>${legEnd(item.owner)}</td><td>${legEnd(item.card)}</td><td>${legFindingBadges(item.findings)}</td></tr>`).join('')}</tbody></table></div>`:
-        '<div class="empty"><h3>No generations</h3><p>The gateway node has not opened this route yet.</p></div>'}</section>`;
+        '<div class="empty"><h3>No generations</h3><p>The gateway node has not opened this route, or its generations ended long ago. The records of a generation are kept for 30 days after its last grant ends and both ends report it closed.</p></div>'}</section>`;
     return;
   }
   query.set('offset',offset);
@@ -557,7 +557,7 @@ async function nodeRoutesPage(spec,ticket){
         <td><a href="#node-routes?route=${encodeURIComponent(item.route_id)}">${esc(item.name)}</a><small>Route ${esc(item.route_id)}</small></td>
         <td>${end(item.gateway)}</td><td>${end(item.sim)}</td><td>${item.transit_node?nodeId(item.transit_node):'Direct'}</td>
         <td>${esc(item.generation)}</td>
-        <td>${item.latest?`${legFindingBadges(item.latest.findings)}<small>Generation ${esc(item.latest.generation)}${item.latest.owner?.closed_at?' · '+esc(legReasons[item.latest.owner.close_reason]||item.latest.owner.close_reason):''}</small>`:'<span class="muted">No generation yet</span>'}</td>
+        <td>${item.latest?`${legFindingBadges(item.latest.findings)}<small>Generation ${esc(item.latest.generation)}${item.latest.owner?.closed_at?' · '+esc(legReasons[item.latest.owner.close_reason]||item.latest.owner.close_reason):''}</small>`:'<span class="muted">No generation records</span>'}</td>
         <td>${item.released_at?`<span class="badge">Released</span><small>${when(item.released_at)}</small>`:'<span class="badge good">Active</span>'}</td>
       </tr>`).join('')}</tbody></table></div>
     <div class="pager"><button data-page="prev" ${offset===0?'disabled':''}>Previous</button><button data-page="next" ${offset+50>=data.total?'disabled':''}>Next</button></div>`:

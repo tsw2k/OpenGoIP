@@ -79,6 +79,9 @@ LEG_JOIN_LIMIT = 100
 ROUTE_LIST_LIMIT = 50
 ROUTE_LIST_MAX = 100
 ROUTE_STATES = ('active', 'released')
+# The join keeps a generation this long after its last grant ended and its ends' records were
+# last reported closed, as long as a node keeps its own leg records (NL-40).
+LEG_RETENTION_DAYS = 30
 NIL = UUID(int=0)
 
 
@@ -804,6 +807,35 @@ def route_legs(db, route_id, *, limit=LEG_JOIN_LIMIT):
     return {'route_id': binding['route_id'], 'name': binding['name'], 'gateway_node': str(binding['gateway_node']),
             'sim_node': str(binding['sim_node']), 'generation': binding['generation'],
             'released_at': timestamp(binding['released_at']), 'generations': generations}
+
+
+def prune(db, now):
+    """Remove each generation whose last grant ended, and whose ends' records were all closed
+    and last reported, more than `LEG_RETENTION_DAYS` ago on this clock: its issue record and
+    both ends' records together, so the join never shows half of one (NL-40). A generation
+    with an open record stays until its node reports the close or registers again."""
+    cutoff = moment(now - LEG_RETENTION_DAYS * 86400)
+    with db.write_transaction():
+        row = db.execute(
+            'WITH ended AS ('
+            'SELECT route_id, generation FROM node_link_generations WHERE not_after < ? '
+            'UNION SELECT route_id, generation FROM node_link_leg_reports '
+            'EXCEPT SELECT route_id, generation FROM node_link_generations WHERE not_after >= ? '
+            'EXCEPT SELECT route_id, generation FROM node_link_leg_reports '
+            'WHERE closed_at IS NULL OR reported_at >= ?), '
+            'reports AS (DELETE FROM node_link_leg_reports r USING ended e '
+            'WHERE r.route_id = e.route_id AND r.generation = e.generation RETURNING 1), '
+            'issued AS (DELETE FROM node_link_generations g USING ended e '
+            'WHERE g.route_id = e.route_id AND g.generation = e.generation RETURNING 1) '
+            'SELECT (SELECT count(*) FROM ended) AS generations, (SELECT count(*) FROM reports) AS reports, '
+            '(SELECT count(*) FROM issued) AS issued', (cutoff, cutoff, cutoff)).fetchone()
+    return {key: row[key] for key in ('generations', 'reports', 'issued')}
+
+
+def prune_legs(settings, *, clock=time.time):
+    """The authority's part of the daily `prune-device-connections`."""
+    with Connection(settings) as db:
+        return prune(db, clock())
 
 
 def routes(db, *, state=None, limit=ROUTE_LIST_LIMIT, offset=0):

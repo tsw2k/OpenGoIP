@@ -748,6 +748,69 @@ class NodeAuthorityTests(PostgresCase):
         self.assertEqual(printed.returncode, 0, printed.stderr)
         self.assertEqual(json.loads(printed.stdout)['generations'][1:], [third])
 
+    def test_generations_that_ended_long_ago_leave_the_join_whole(self):
+        """NL-40: the daily prune removes a generation 30 days after its last grant ended and its
+        ends last reported it closed, on the authority's clock, with both ends' records at once."""
+        day = 86400
+        old, recent = self.now - 31 * day, self.now - 29 * day
+        with Connection(self.settings) as db:
+            other = authority.add_binding(db, name='binding-other', gateway_node=GATEWAY, gateway_wire_id=402,
+                                          sim_node=SIM, sim_wire_id=502)
+
+            def issued(route, generation, not_after):
+                db.execute('INSERT INTO node_link_generations (route_id, generation, gateway_epoch, issued_at, '
+                           'not_after) VALUES (?, ?, 1, ?, ?)',
+                           (route, generation, authority.moment(not_after - 600), authority.moment(not_after)))
+
+            def reported(generation, role, reported_at, *, closed=True, route=self.route):
+                node, peer = (GATEWAY, SIM) if role == 'owner' else (SIM, GATEWAY)
+                # The node's own clock is far off: only the authority's times count.
+                at = authority.moment(self.now + 300 * day)
+                db.execute('INSERT INTO node_link_leg_reports (node_id, role, epoch, route_id, generation, peer_node, '
+                           'opened_at, closed_at, closed_by, close_reason, reported_at) '
+                           'VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)',
+                           (node, role, route, generation, peer, at, at if closed else None,
+                            'local' if closed else None, 'normal' if closed else None,
+                            authority.moment(reported_at)))
+
+            for generation in (1, 2, 3, 5):
+                issued(self.route, generation, old)
+            issued(self.route, 4, recent)
+            issued(other, 1, self.now)
+            reported(1, 'owner', old)       # 1: ended long ago at both ends: removed
+            reported(1, 'card', old)
+            reported(2, 'owner', old)       # 2: the card device end still open: kept
+            reported(2, 'card', old, closed=False)
+            reported(3, 'owner', recent)    # 3: reported closed lately: kept
+            reported(4, 'owner', old)       # 4: its grant ended lately: kept
+            # 5: issued long ago, never reported: removed
+            reported(6, 'owner', old)       # 6: not issued here, ended long ago: removed
+            reported(7, 'owner', old)       # 7: not issued here, the card end reported lately: kept
+            reported(7, 'card', recent)
+            reported(1, 'owner', self.now, route=other)
+
+        def kept():
+            with Connection(self.settings) as db:
+                return (sorted((row['route_id'] == other, row['generation']) for row in db.execute(
+                            'SELECT route_id, generation FROM node_link_generations').fetchall()),
+                        sorted((row['route_id'] == other, row['generation'], row['role']) for row in db.execute(
+                            'SELECT route_id, generation, role FROM node_link_leg_reports').fetchall()))
+
+        env = {**os.environ, 'GOIP_DATABASE_URL': self.settings.database_url.get_secret_value()}
+        result = subprocess.run([sys.executable, '-m', 'goipcontrol', 'prune-device-connections'],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(kept(), ([(False, 2), (False, 3), (False, 4), (True, 1)],
+                                  [(False, 2, 'card'), (False, 2, 'owner'), (False, 3, 'owner'), (False, 4, 'owner'),
+                                   (False, 7, 'card'), (False, 7, 'owner'), (True, 1, 'owner')]))
+        with Connection(self.settings) as db:
+            self.assertEqual([item['generation'] for item in authority.route_legs(db, self.route)['generations']],
+                             [7, 4, 3, 2])
+            # Two days on, all but the open one have ended long enough.
+            self.assertEqual(authority.prune(db, self.now + 2 * day), {'generations': 3, 'reports': 4, 'issued': 2})
+            self.assertEqual(authority.prune(db, self.now + 2 * day), {'generations': 0, 'reports': 0, 'issued': 0})
+        self.assertEqual(kept(), ([(False, 2), (True, 1)], [(False, 2, 'card'), (False, 2, 'owner'), (True, 1, 'owner')]))
+
     def test_a_new_registration_closes_the_earlier_processs_open_records(self):
         """NL-40: a node's process ends with its legs. Its next registration closes the records
         it left open, the outcome unknown, until the node reports how they really ended."""

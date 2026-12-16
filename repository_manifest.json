@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repository_version": "0.18-en",
-  "generated_on": "2026-12-12",
+  "generated_on": "2026-12-16",
   "files": [
     {
       "path": ".github/workflows/postgres-release.yml",
@@ -670,8 +670,8 @@
     },
     {
       "path": "docs/DECENTRALIZED_NODE_ARCHITECTURE_EN.md",
-      "bytes": 30757,
-      "sha256": "ea2d585a8555f5c7b97a8b396c9331509cb1fbf09e598fa6b4bf11a98216a154"
+      "bytes": 30885,
+      "sha256": "375b74f67726a889fab1a6dc84a21fb5047698e20f27552e4f41dad983e5bc7d"
     },
     {
       "path": "docs/DEVELOPMENT_PLAN_EN.md",
@@ -680,8 +680,8 @@
     },
     {
       "path": "docs/DEVELOPMENT_PROGRESS_EN.md",
-      "bytes": 52309,
-      "sha256": "2dc78602e44255b1931f9296421e365230bdf24ab77482aec51be3b93234d3b1"
+      "bytes": 52947,
+      "sha256": "df394ad80d50fd07f942284f4868da0f318543d76d4fc938e9f1e5bde622809a"
     },
     {
       "path": "docs/DEVELOPMENT_ROADMAP_EN.md",
@@ -760,8 +760,8 @@
     },
     {
       "path": "docs/IMPLEMENTATION_STATUS_EN.md",
-      "bytes": 45984,
-      "sha256": "57bc2cae604d58caa21e03f52b86497d0b2dc27dd54f8d1e089e07c360490a8a"
+      "bytes": 46901,
+      "sha256": "2a1f70dd10c6bef7d8abdaabe56b6672651dbd62f3026fcf5056d0a4fa3b3a04"
     },
     {
       "path": "docs/INTEGRATIONS_EN.md",
@@ -810,8 +810,8 @@
     },
     {
       "path": "docs/NODE_LINK_PROTOCOL_SPEC_EN.md",
-      "bytes": 67739,
-      "sha256": "e2695a98d9394f7399dd829f6292788ad8c327a9efdf71b83cd53e9074640ed2"
+      "bytes": 68345,
+      "sha256": "088cf07da1079086bd8f26d2ab841a31845897a205aee81777f8e5ab03ceac0e"
     },
     {
       "path": "docs/ORIGINAL_PHP_REVIEW_EN.md",
@@ -1259,6 +1259,11 @@
       "sha256": "12aadb7ef70ff4ea89e2ecb4be7f313411e3e44882f213dde2be28dcde91ac70"
     },
     {
+      "path": "docs/stage_reports/43_RESULT_EN.md",
+      "bytes": 6584,
+      "sha256": "beacc08ffa58441e304f1d9f0c107bb7a37bd61d894a1fb2364238d1d470d63d"
+    },
+    {
       "path": "docs/summary_dashboard_references.json",
       "bytes": 447,
       "sha256": "3a2064d1c8fa3c6c6cfe6dbec45810580491950f8f41fc28af2dfb7af4b41550"
@@ -1280,8 +1285,8 @@
     },
     {
       "path": "goipcontrol/__main__.py",
-      "bytes": 21369,
-      "sha256": "a7ce06b923cc6f12dc09a83e1f541be4ddb642f044eb4824ee5647a919578ea8"
+      "bytes": 21563,
+      "sha256": "1d0fa6b4a8220304ec6810846b0bdf29821d65d2727bca823b5089b9956b17cd"
     },
     {
       "path": "goipcontrol/activity.py",
@@ -1715,8 +1720,8 @@
     },
     {
       "path": "goipcontrol/node_authority.py",
-      "bytes": 51271,
-      "sha256": "f4cd878de937c9db0b7843f3106120ce1d2fba0528a5811ad30275373640133c"
+      "bytes": 53200,
+      "sha256": "2fc55e6513db081eed0b01ddd6244c1c7ad3816ea8065f6c567d00dc95173d19"
     },
     {
       "path": "goipcontrol/node_card.py",
@@ -2055,8 +2060,8 @@
     },
     {
       "path": "portal/app.js",
-      "bytes": 170095,
-      "sha256": "286f39fe7be76e5a4b79f9352b84744e495b9eb7c578cbd830dd59d5a7c0b8eb"
+      "bytes": 170237,
+      "sha256": "f3e5fdff227e2149031226e50044b7eea1ed170afa6000ed81cb5755b3976e55"
     },
     {
       "path": "portal/auth.py",
@@ -131870,8 +131875,8 @@
     },
     {
       "path": "tests_postgres/test_node_authority.py",
-      "bytes": 63340,
-      "sha256": "a1b33da55d39d696527982c7b18606f1b72d60cbd1c7822f6694109cdb64468c"
+      "bytes": 67821,
+      "sha256": "963b10360159358d5ccf611969eeb837bc671570d723851c0ba98af8bab4c0e6"
     },
     {
       "path": "tests_postgres/test_node_authority_agents.py",
@@ -132005,8 +132010,8 @@
     },
     {
       "path": "tools/english_ui_fixture.py",
-      "bytes": 10635,
-      "sha256": "7104ef67df4186b2df8f116078ba745cad9bb3e2e6bf201593c7df2a29afe0a9"
+      "bytes": 10661,
+      "sha256": "70819c715de1ba5cf39ba7546ca94e11b6b5407920ff1f2857f59e8e3dc46a8c"
     },
     {
       "path": "tools/fetch_research_assets.py",
@@ -132120,8 +132125,8 @@
     },
     {
       "path": "tools/smoke_english_ui.mjs",
-      "bytes": 19656,
-      "sha256": "47d7262d530fbe0814953e4906f884f96305983c3ac4babd499b65b983db3b47"
+      "bytes": 19999,
+      "sha256": "51577840b17142625ae7b7205be665ffef6ae2577fa63541f953dad14256e2fd"
     },
     {
       "path": "tools/stack_vectors.py",
