@@ -577,7 +577,12 @@ pub struct RouteEndpoint {
     pub route_id: u64,
     pub generation: u32,
     pub epoch: u32,
+    /// Where this end sits on the device path; frames follow it (NL-14).
     pub side: Direction,
+    /// Whether this end runs the route: it opens the leg, sends `CONTROL` and `GRANT` and
+    /// takes `OPEN_ACK` and `DELIVERED`. By default the end at the line; the owner of a line
+    /// leg sits at its card side (placement (b), NL-31).
+    pub owner: bool,
     pub peer_epoch: Option<u32>,
     pub delivery: u8,
     pub sent_seq: u32,
@@ -607,6 +612,7 @@ impl RouteEndpoint {
             generation,
             epoch,
             side,
+            owner: side == Direction::Line,
             peer_epoch,
             delivery,
             sent_seq: 0,
@@ -638,11 +644,11 @@ impl RouteEndpoint {
 
     /// Record OPEN_ACK on the owner end.
     pub fn opened(&mut self, envelope: &Envelope) -> Result<()> {
-        if self.side != Direction::Line
+        if !self.owner
             || self.peer_epoch.is_some()
             || self.closed.is_some()
             || envelope.kind != Type::OpenAck
-            || envelope.direction != Direction::Line
+            || envelope.direction != self.side
             || envelope.route_id != self.route_id
             || envelope.generation != self.generation
         {
@@ -665,7 +671,7 @@ impl RouteEndpoint {
         let mut prepared = Vec::with_capacity(frames.len());
         for raw in frames {
             if raw.len() == 12 {
-                if self.side != Direction::Line {
+                if !self.owner {
                     return Err(route_error(error_code::ROLE_MISMATCH));
                 }
                 wire::decode_control(raw).map_err(|_| malformed(true))?;
@@ -690,9 +696,9 @@ impl RouteEndpoint {
         Ok(envelopes)
     }
 
-    /// DELIVERED from the card side: `offset` inner bytes reached the device, or None if unknown.
+    /// DELIVERED from a device end: `offset` inner bytes reached the device, or None if unknown.
     pub fn delivered(&mut self, offset: Option<u64>) -> Result<Envelope> {
-        if self.side != Direction::Card || !self.live() {
+        if self.owner || !self.live() {
             return Err(route_error(error_code::ROLE_MISMATCH));
         }
         let (mode, offset) = match offset {
@@ -723,7 +729,7 @@ impl RouteEndpoint {
     }
 
     pub fn renew(&self, grant: &[u8]) -> Result<Envelope> {
-        if self.side != Direction::Line {
+        if !self.owner {
             return Err(route_error(error_code::ROLE_MISMATCH));
         }
         self.envelope(Type::Grant, grant.to_vec(), 0)
@@ -770,7 +776,7 @@ impl RouteEndpoint {
             Type::Frame | Type::Control => self.receive_frame(envelope),
             Type::Delivered => self.receive_delivered(envelope),
             Type::Grant => {
-                if self.side != Direction::Card {
+                if self.owner {
                     return self.reject(error_code::ROLE_MISMATCH);
                 }
                 Outcome { value: Some(Value::Grant(envelope.payload.clone())), ..Outcome::new(Action::Grant) }
@@ -807,7 +813,7 @@ impl RouteEndpoint {
             return self.violation(error_code::SEQUENCE_GAP);
         }
         let action = if envelope.kind == Type::Control {
-            if self.side != Direction::Card {
+            if self.owner {
                 return self.violation(error_code::ROLE_MISMATCH);
             }
             if wire::decode_control(&envelope.payload).is_err() {
@@ -830,7 +836,7 @@ impl RouteEndpoint {
     }
 
     fn receive_delivered(&mut self, envelope: &Envelope) -> Outcome {
-        if self.side != Direction::Line {
+        if !self.owner {
             return self.reject(error_code::ROLE_MISMATCH);
         }
         let Ok((mode, offset)) = read_delivered(envelope) else {
@@ -916,7 +922,7 @@ impl RouteTable {
         Ok((envelopes, previous))
     }
 
-    /// Owner end: start a route. The caller sends the returned envelopes in order.
+    /// Owner end: start a card leg. The caller sends the returned envelopes in order.
     pub fn open(
         &mut self,
         route_id: u64,
@@ -924,15 +930,29 @@ impl RouteTable {
         descriptor: &RouteDescriptor,
         grant: &[u8],
     ) -> Result<Installed> {
+        self.open_toward(route_id, generation, descriptor, grant, Direction::Card)
+    }
+
+    /// Owner end: start a leg toward its device end, the card or, for a line leg, the line
+    /// (NL-31). The caller sends the returned envelopes in order.
+    pub fn open_toward(
+        &mut self,
+        route_id: u64,
+        generation: u32,
+        descriptor: &RouteDescriptor,
+        grant: &[u8],
+        toward: Direction,
+    ) -> Result<Installed> {
         if grant.is_empty() || grant.len() > MAX_GRANT {
             return Err(malformed(true));
         }
         self.fence(route_id, generation)?;
-        let endpoint =
-            RouteEndpoint::new(route_id, generation, self.epoch, Direction::Line, None, delivery_mode::UNKNOWN)?;
+        let mut endpoint =
+            RouteEndpoint::new(route_id, generation, self.epoch, toward.opposite(), None, delivery_mode::UNKNOWN)?;
+        endpoint.owner = true;
         let mut payload = descriptor.encode();
         payload.extend_from_slice(grant);
-        let open = Envelope::new(Type::Open, route_id, generation, self.epoch, 0, Direction::Card, 0, payload)?;
+        let open = Envelope::new(Type::Open, route_id, generation, self.epoch, 0, toward, 0, payload)?;
         let (mut envelopes, previous) = self.install(endpoint)?;
         envelopes.push(open);
         Ok((envelopes, previous))
@@ -940,18 +960,25 @@ impl RouteTable {
 
     /// Card device end: accept an OPEN whose grant the caller has verified.
     pub fn accept(&mut self, envelope: &Envelope, delivery: u8) -> Result<Installed> {
-        if envelope.kind != Type::Open || envelope.direction != Direction::Card {
+        self.accept_as(envelope, delivery, Direction::Card)
+    }
+
+    /// Device end at `side`: accept an OPEN toward it whose grant the caller has verified;
+    /// at the line, of a line leg (NL-31).
+    pub fn accept_as(&mut self, envelope: &Envelope, delivery: u8, side: Direction) -> Result<Installed> {
+        if envelope.kind != Type::Open || envelope.direction != side {
             return Err(route_error(error_code::ROLE_MISMATCH));
         }
         self.fence(envelope.route_id, envelope.generation)?;
-        let endpoint = RouteEndpoint::new(
+        let mut endpoint = RouteEndpoint::new(
             envelope.route_id,
             envelope.generation,
             self.epoch,
-            Direction::Card,
+            side,
             Some(envelope.epoch),
             delivery,
         )?;
+        endpoint.owner = false;
         let ack = endpoint.envelope(Type::OpenAck, vec![endpoint.delivery], 0)?;
         let (mut envelopes, previous) = self.install(endpoint)?;
         envelopes.push(ack);

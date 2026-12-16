@@ -42,9 +42,11 @@ def descriptor(*, sim=SIM, transit=None):
     return RouteDescriptor(GATEWAY, UUID(int=11), LINE_WIRE, sim, UUID(int=12), BANK_WIRE, SourceKind.BANK, transit)
 
 
-def grant(route, generation, item=None, *, ghsfvt_long=False, require_bank_atr=False, not_after=NOW + 600):
+def grant(route, generation, item=None, *, ghsfvt_long=False, require_bank_atr=False, not_after=NOW + 600,
+          line_leg=False):
     return node_grant.sign(KEY, item or descriptor(), route_id=route, generation=generation, issued_at=NOW - 10,
-                           not_after=not_after, ghsfvt_long=ghsfvt_long, require_bank_atr=require_bank_atr)
+                           not_after=not_after, ghsfvt_long=ghsfvt_long, require_bank_atr=require_bank_atr,
+                           line_leg=line_leg)
 
 
 def line_frame(command, payload=b'', sequence=1):
@@ -224,6 +226,21 @@ class OpenTests(CardEndCase):
         self.logged.clear()
         self.open()
         self.assertEqual(self.events('leg_refused')[0]['reason'], 'no_authority')
+
+    def test_an_open_toward_the_line_is_no_card_leg(self):
+        # A line leg (NL-31) goes to a line device end; this card device end takes none,
+        # with a line leg's grant or with a card leg's.
+        item = descriptor()
+        for flags, error, reason in (({'line_leg': True}, ErrorCode.GRANT_INVALID, 'leg'),
+                                     ({}, ErrorCode.ROLE_MISMATCH, None)):
+            with self.subTest(flags=flags):
+                self.logged.clear()
+                _, envelopes = RouteTable(7).open(9, 1, item, grant(9, 1, item, **flags), toward=Direction.LINE)
+                self.service.sent.clear()
+                self.routes.receive(GATEWAY, envelopes[-1])
+                self.assertEqual(self.close_reasons(), [error])
+                self.assertEqual([event['reason'] for event in self.events('leg_refused')], [reason] if reason else [])
+                self.assertEqual(self.routes.legs.legs, {})
 
     def test_an_open_through_the_transit_node_comes_one_hop_from_it(self):
         self.open(item=descriptor(transit=TRANSIT), peer=TRANSIT)

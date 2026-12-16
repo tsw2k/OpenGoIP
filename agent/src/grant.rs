@@ -9,7 +9,7 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-use crate::node_link::RouteDescriptor;
+use crate::node_link::{Direction, RouteDescriptor};
 
 pub const VERSION: u8 = 1;
 pub const SIZE: usize = 102;
@@ -17,7 +17,9 @@ const BODY: usize = 38;
 pub const CONTEXT: &[u8] = b"OpenGoIP Node Link grant 1\0";
 pub const GHSFVT_LONG: u8 = 0x01;
 pub const REQUIRE_BANK_ATR: u8 = 0x02;
-const KNOWN_FLAGS: u8 = GHSFVT_LONG | REQUIRE_BANK_ATR;
+/// The grant is for a line leg (NL-31): its `OPEN` goes toward the line, to the gateway node.
+pub const LINE_LEG: u8 = 0x04;
+const KNOWN_FLAGS: u8 = GHSFVT_LONG | REQUIRE_BANK_ATR | LINE_LEG;
 /// How far ahead of this node's clock a grant may have been issued.
 pub const CLOCK_SKEW_SECONDS: i64 = 300;
 
@@ -67,6 +69,10 @@ impl Grant {
         self.flags & REQUIRE_BANK_ATR != 0
     }
 
+    pub fn line_leg(&self) -> bool {
+        self.flags & LINE_LEG != 0
+    }
+
     /// Read the fields; the signature is not checked here.
     pub fn decode(raw: &[u8]) -> Result<Grant, &'static str> {
         if raw.len() != SIZE {
@@ -92,7 +98,9 @@ impl Grant {
 
 /// What the receiving node checks of a grant (NL-17). The error is the name of the
 /// failed check: `size`, `version`, `flags`, `unknown_key`, `key_window`, `signature`,
-/// `route`, `not_yet_valid`, `expired` or `receiver`.
+/// `route`, `not_yet_valid`, `expired`, `leg` or `receiver`. `toward` is the direction of
+/// the `OPEN`: a card leg's grant holds only toward the card, with the SIM node as device
+/// end; a line leg's only toward the line, with the gateway node as device end (NL-31).
 pub struct Check<'a> {
     pub descriptor: &'a RouteDescriptor,
     pub route_id: u64,
@@ -100,6 +108,7 @@ pub struct Check<'a> {
     pub keys: &'a [PublishedKey],
     pub receiver: &'a [u8; 16],
     pub now: i64,
+    pub toward: Direction,
 }
 
 impl Check<'_> {
@@ -125,7 +134,12 @@ impl Check<'_> {
         if grant.not_after <= self.now {
             return Err("expired");
         }
-        if *self.receiver != self.descriptor.sim_node && Some(*self.receiver) != self.descriptor.transit_node {
+        let line = self.toward == Direction::Line;
+        if grant.line_leg() != line {
+            return Err("leg");
+        }
+        let device = if line { self.descriptor.gateway_node } else { self.descriptor.sim_node };
+        if *self.receiver != device && Some(*self.receiver) != self.descriptor.transit_node {
             return Err("receiver");
         }
         Ok(grant)

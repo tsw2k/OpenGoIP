@@ -9,7 +9,7 @@ use opengoip_agent::admission::Store;
 use opengoip_agent::config::parse;
 use opengoip_agent::grant::{self, PublishedKey};
 use opengoip_agent::local::{LocalAuthority, LocalControl, SharedGranted};
-use opengoip_agent::node_link::RouteDescriptor;
+use opengoip_agent::node_link::{Direction, RouteDescriptor};
 use opengoip_agent::owner::Check;
 use opengoip_agent::relay::{Control, GrantCheck, Profile};
 use opengoip_agent::server::Authority;
@@ -178,18 +178,23 @@ fn a_transit_grant_must_name_this_node_as_its_transit_node() {
     through.sim_node = [0x55; 16];
     through.transit_node = Some([0x11; 16]);
     let raw = signed(&through, 5, 0);
-    assert_eq!(control.transit_grant(7, 5, &through, &raw), Ok(()));
-    assert_eq!(control.transit_grant(7, 6, &through, &raw), Err("route"));
+    assert_eq!(control.transit_grant(7, 5, &through, &raw, Direction::Card), Ok(()));
+    assert_eq!(control.transit_grant(7, 6, &through, &raw, Direction::Card), Err("route"));
+    // A line leg's grant (NL-31) holds only for an OPEN toward the line, and the other way round.
+    let line = signed(&through, 5, grant::LINE_LEG);
+    assert_eq!(control.transit_grant(7, 5, &through, &line, Direction::Line), Ok(()));
+    assert_eq!(control.transit_grant(7, 5, &through, &line, Direction::Card), Err("leg"));
+    assert_eq!(control.transit_grant(7, 5, &through, &raw, Direction::Line), Err("leg"));
     assert!(control.leg_profile(7, 5, &through, &raw).is_none(), "a transit node is no card device end");
 
     // Its own route through another node: the grant names it as SIM node, not as transit node.
     let mut own = descriptor(0x22, 201);
     own.transit_node = Some([0x55; 16]);
     let own_raw = signed(&own, 5, 0);
-    assert_eq!(control.transit_grant(7, 5, &own, &own_raw), Err("not_transit"));
+    assert_eq!(control.transit_grant(7, 5, &own, &own_raw, Direction::Card), Err("not_transit"));
     assert!(control.leg_profile(7, 5, &own, &own_raw).is_some(), "the card device end of its own route");
 
     // Without an authority there are no keys to check a transit grant with.
     let mut control = LocalControl::new(&parse(CONFIG).unwrap(), None);
-    assert_eq!(control.transit_grant(7, 5, &through, &raw), Err("no_authority"));
+    assert_eq!(control.transit_grant(7, 5, &through, &raw, Direction::Card), Err("no_authority"));
 }

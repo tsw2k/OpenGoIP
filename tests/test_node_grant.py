@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 import grant_vectors as vectors  # noqa: E402
 from goipcore import node_grant as grants  # noqa: E402
-from goipcore.node_link import RouteDescriptor  # noqa: E402
+from goipcore.node_link import Direction, RouteDescriptor  # noqa: E402
 
 
 def check(raw, route=None, **options):
@@ -41,7 +41,20 @@ class GrantTests(unittest.TestCase):
     def test_every_check_has_a_case(self):
         seen = {case['expect'].get('error') for case in vectors.cases()}
         self.assertEqual(seen - {None}, {'size', 'version', 'flags', 'unknown_key', 'key_window', 'signature',
-                                         'route', 'not_yet_valid', 'expired', 'receiver'})
+                                         'route', 'not_yet_valid', 'expired', 'receiver', 'leg'})
+
+    def test_a_line_legs_grant_holds_only_toward_the_line_and_at_the_gateway_node(self):
+        line = vectors.signed(line_leg=True)
+        grant = check(line, receiver=vectors.GATEWAY, toward=Direction.LINE)
+        self.assertEqual((grant.line_leg, grants.Grant.decode(line).flags), (True, grants.LINE_LEG))
+        self.assertFalse(check(vectors.signed()).line_leg)
+        for raw, options, reason in (
+                (line, {'receiver': vectors.GATEWAY}, 'leg'),
+                (line, {'receiver': vectors.SIM, 'toward': Direction.LINE}, 'receiver'),
+                (vectors.signed(), {'receiver': vectors.GATEWAY, 'toward': Direction.LINE}, 'leg')):
+            with self.subTest(options=options), self.assertRaises(grants.GrantError) as caught:
+                check(raw, **options)
+            self.assertEqual(caught.exception.reason, reason)
 
     def test_the_whole_descriptor_is_signed(self):
         raw = vectors.signed()

@@ -154,6 +154,7 @@ impl Control for Scripted {
         _generation: u32,
         _descriptor: &RouteDescriptor,
         _grant: &[u8],
+        _toward: Direction,
     ) -> Result<(), &'static str> {
         Ok(())
     }

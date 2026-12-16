@@ -379,9 +379,15 @@ class Outcome:
 
 
 class RouteEndpoint:
-    """One side of one route. LINE runs on the gateway node, CARD on the SIM node."""
+    """One end of one leg (NL-30). `side` is where the end sits on the device path: LINE at
+    the line, CARD at the card; frames follow it (NL-14). `owner` says whether this end runs
+    the route, which opens the leg, sends `CONTROL` and `GRANT` and takes `OPEN_ACK` and
+    `DELIVERED`. An owner end at the line holds a card leg (placements (a) and (c)); an owner
+    end at the card side of a line leg holds that leg toward a line device end (placement (b),
+    NL-31). By default the end at the line is the owner."""
 
-    def __init__(self, route_id, generation, epoch, side, *, peer_epoch=None, delivery=DeliveryMode.UNKNOWN):
+    def __init__(self, route_id, generation, epoch, side, *, peer_epoch=None, delivery=DeliveryMode.UNKNOWN,
+                 owner=None):
         for value, limit in ((route_id, U64), (generation, U32), (epoch, U32)):
             if type(value) is not int or not 1 <= value <= limit:
                 raise malformed('Route field is out of range', route=True)
@@ -389,6 +395,7 @@ class RouteEndpoint:
         self.generation = generation
         self.epoch = epoch
         self.side = Direction(side)
+        self.owner = self.side == Direction.LINE if owner is None else bool(owner)
         self.peer_epoch = peer_epoch
         self.delivery = DeliveryMode(delivery)
         self.sent_seq = 0
@@ -412,9 +419,9 @@ class RouteEndpoint:
         return Envelope(kind, self.route_id, self.generation, self.epoch, seq, self.outbound, 0, payload)
 
     def opened(self, envelope):
-        """Record OPEN_ACK on the gateway node."""
-        if (self.side != Direction.LINE or self.peer_epoch is not None or self.closed is not None
-                or envelope.type != Type.OPEN_ACK or envelope.direction != Direction.LINE
+        """Record OPEN_ACK on the owner end."""
+        if (not self.owner or self.peer_epoch is not None or self.closed is not None
+                or envelope.type != Type.OPEN_ACK or envelope.direction != self.side
                 or envelope.route_id != self.route_id or envelope.generation != self.generation):
             raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Unexpected OPEN_ACK', route=True)
         try:
@@ -431,7 +438,7 @@ class RouteEndpoint:
         for raw in frames:
             raw = bytes(raw)
             if len(raw) == 12:
-                if self.side != Direction.LINE:
+                if not self.owner:
                     raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Only the route owner sends controls', route=True)
                 parse(wire.ControlFrame.decode, raw)
                 prepared.append((Type.CONTROL, raw))
@@ -450,9 +457,9 @@ class RouteEndpoint:
         return envelopes
 
     def delivered(self, offset=None):
-        """DELIVERED from the card side: `offset` inner bytes reached the device, or None if unknown."""
-        if self.side != Direction.CARD or not self.live:
-            raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Only a live card side reports delivery', route=True)
+        """DELIVERED from a device end: `offset` inner bytes reached the device, or None if unknown."""
+        if self.owner or not self.live:
+            raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Only a live device end reports delivery', route=True)
         if offset is None:
             return self.envelope(Type.DELIVERED, DELIVERED.pack(DeliveryMode.UNKNOWN, 0))
         if type(offset) is not int or not self.reported <= offset <= self.bytes_received:
@@ -470,7 +477,7 @@ class RouteEndpoint:
         return self.envelope(Type.PING, TIMESTAMP.pack(now_ns))
 
     def renew(self, grant):
-        if self.side != Direction.LINE:
+        if not self.owner:
             raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Only the route owner renews the grant', route=True)
         return self.envelope(Type.GRANT, bytes(grant))
 
@@ -503,7 +510,7 @@ class RouteEndpoint:
         if envelope.type == Type.DELIVERED:
             return self.receive_delivered(envelope)
         if envelope.type == Type.GRANT:
-            if self.side != Direction.CARD:
+            if self.owner:
                 return self.reject(ErrorCode.ROLE_MISMATCH)
             return Outcome('grant', value=envelope.payload)
         if envelope.type == Type.PING:
@@ -528,7 +535,7 @@ class RouteEndpoint:
             return self.violation(ErrorCode.SEQUENCE_GAP)
         try:
             if envelope.type == Type.CONTROL:
-                if self.side != Direction.CARD:
+                if self.owner:
                     return self.violation(ErrorCode.ROLE_MISMATCH)
                 frame, action = wire.ControlFrame.decode(envelope.payload), 'control'
             else:
@@ -543,7 +550,7 @@ class RouteEndpoint:
         return Outcome(action, frame=frame)
 
     def receive_delivered(self, envelope):
-        if self.side != Direction.LINE:
+        if not self.owner:
             return self.reject(ErrorCode.ROLE_MISMATCH)
         try:
             mode, offset = read_delivered(envelope)
@@ -596,24 +603,29 @@ class RouteTable:
         self.routes[endpoint.route_id] = endpoint
         return envelopes
 
-    def open(self, route_id, generation, descriptor, grant):
-        """Gateway node: start a route. The caller sends the returned envelopes in order."""
+    def open(self, route_id, generation, descriptor, grant, *, toward=Direction.CARD):
+        """Owner end: start a leg toward its device end, the card by default or the line for a
+        line leg (NL-31). The caller sends the returned envelopes in order."""
         if not isinstance(descriptor, RouteDescriptor) or not 0 < len(grant) <= MAX_GRANT:
             raise malformed('OPEN needs a route descriptor and a grant', route=True)
+        toward = Direction(toward)
         self.fence(route_id, generation)
-        endpoint = RouteEndpoint(route_id, generation, self.epoch, Direction.LINE)
+        endpoint = RouteEndpoint(route_id, generation, self.epoch,
+                                 Direction.LINE if toward == Direction.CARD else Direction.CARD, owner=True)
         envelopes = self.install(endpoint)
-        envelopes.append(Envelope(Type.OPEN, route_id, generation, self.epoch, 0, Direction.CARD, 0,
+        envelopes.append(Envelope(Type.OPEN, route_id, generation, self.epoch, 0, toward, 0,
                                   descriptor.encode() + bytes(grant)))
         return endpoint, envelopes
 
-    def accept(self, envelope, delivery):
-        """SIM node: accept an OPEN whose grant the caller has verified."""
-        if envelope.type != Type.OPEN or envelope.direction != Direction.CARD:
+    def accept(self, envelope, delivery, *, side=Direction.CARD):
+        """Device end: accept an OPEN whose grant the caller has verified, as the card device
+        end by default or as the line device end of a line leg (NL-31)."""
+        side = Direction(side)
+        if envelope.type != Type.OPEN or envelope.direction != side:
             raise NodeLinkError(ErrorCode.ROLE_MISMATCH, 'Unexpected OPEN', route=True)
         self.fence(envelope.route_id, envelope.generation)
-        endpoint = RouteEndpoint(envelope.route_id, envelope.generation, self.epoch, Direction.CARD,
-                                 peer_epoch=envelope.epoch, delivery=delivery)
+        endpoint = RouteEndpoint(envelope.route_id, envelope.generation, self.epoch, side,
+                                 peer_epoch=envelope.epoch, delivery=delivery, owner=False)
         envelopes = self.install(endpoint)
         envelopes.append(endpoint.envelope(Type.OPEN_ACK, OPEN_ACK.pack(endpoint.delivery)))
         return endpoint, envelopes
@@ -642,7 +654,7 @@ class TransitEntry:
     generation: int
     gateway: UUID
     sim: UUID
-    gateway_epoch: int
+    gateway_epoch: int | None
     sim_epoch: int | None = None
 
 
@@ -660,14 +672,17 @@ class TransitTable:
     """The forwarding entries of a transit node (NL-10).
 
     The transit node runs no route state machine and makes no fencing decision for the
-    ends. It takes an `OPEN` with `hops` 0 whose descriptor names it, only from the
-    descriptor's gateway node and only with a grant that `check` accepts, installs or
-    replaces the route's entry and passes the `OPEN` on to the SIM node. Every other
-    envelope of the route goes from one end to the other with `hops` raised by one.
+    ends. It takes an `OPEN` with `hops` 0 whose descriptor names it, only from the leg's
+    owner end and only with a grant that `check` accepts, installs or replaces the route's
+    entry and passes the `OPEN` on to the device end. An `OPEN` toward the card comes from
+    the descriptor's gateway node and goes to its SIM node; an `OPEN` toward the line, of a
+    line leg (NL-31), comes from the SIM node, the owner, and goes to the gateway node. Every
+    other envelope of the route goes from one end to the other with `hops` raised by one.
 
     `send(node, envelope)` hands an envelope to the channel of `node` and returns False when
-    it cannot; `check(route_id, generation, descriptor, grant)` returns None for a grant
-    that names this node as transit node, or the reason it does not.
+    it cannot; `check(route_id, generation, descriptor, grant, toward)` returns None for a
+    grant that names this node as transit node for a leg toward `toward`, or the reason it
+    does not.
     """
 
     def __init__(self, node, epoch):
@@ -712,17 +727,20 @@ class TransitTable:
             self.refuse(peer, envelope, code, send)
             return TransitEvent('refused', route_id, generation, reason)
 
-        if peer != descriptor.gateway_node:
+        toward = envelope.direction
+        owner, device = ((descriptor.gateway_node, descriptor.sim_node) if toward == Direction.CARD
+                         else (descriptor.sim_node, descriptor.gateway_node))
+        if peer != owner:
             return refuse(ErrorCode.GRANT_INVALID, 'path')
         if descriptor.transit_node != self.node:
             return refuse(ErrorCode.GRANT_INVALID, 'not_transit')
-        reason = check(route_id, generation, descriptor, grant)
+        reason = check(route_id, generation, descriptor, grant, toward)
         if reason is not None:
             return refuse(ErrorCode.GRANT_INVALID, reason)
-        if not send(descriptor.sim_node, envelope.forwarded()):
+        if not send(device, envelope.forwarded()):
             return refuse(ErrorCode.UNKNOWN_ROUTE, 'unreachable')
-        self.entries[route_id] = TransitEntry(generation, descriptor.gateway_node, descriptor.sim_node,
-                                              envelope.epoch)
+        epochs = (envelope.epoch, None) if toward == Direction.CARD else (None, envelope.epoch)
+        self.entries[route_id] = TransitEntry(generation, descriptor.gateway_node, descriptor.sim_node, *epochs)
         return TransitEvent('opened', route_id, generation)
 
     def forward(self, peer, envelope, send):
@@ -735,8 +753,12 @@ class TransitTable:
         else:
             return self.refuse(peer, envelope, ErrorCode.UNKNOWN_ROUTE, send)
         current = envelope.generation == entry.generation
-        if current and peer == entry.sim and envelope.type == Type.OPEN_ACK:
-            entry.sim_epoch = envelope.epoch
+        if current and envelope.type == Type.OPEN_ACK:
+            # The device end's epoch, at the SIM node or, on a line leg, at the gateway node.
+            if peer == entry.sim:
+                entry.sim_epoch = envelope.epoch
+            else:
+                entry.gateway_epoch = envelope.epoch
         try:
             forwarded = envelope.forwarded()
         except NodeLinkError:
@@ -752,14 +774,16 @@ class TransitTable:
     def close(self, route_id, reason, send):
         """Close the route at both ends and remove its entry: `CLOSE(card_lost)` toward the
         gateway node and `CLOSE(line_lost)` toward the SIM node, each with the entry's
-        generation and the epoch the other end last sent, so that the end's fencing takes it."""
+        generation and the epoch the other end last sent, so that the end's fencing takes it.
+        A device end that has not answered yet is sent this node's epoch."""
         entry = self.entries.pop(route_id, None)
         if entry is None:
             return []
-        sim_epoch = entry.sim_epoch if entry.sim_epoch is not None else self.table.epoch
+        known = {node: self.table.epoch if epoch is None else epoch
+                 for node, epoch in ((entry.gateway, entry.gateway_epoch), (entry.sim, entry.sim_epoch))}
         for node, direction, epoch, code in (
-                (entry.gateway, Direction.LINE, sim_epoch, CloseReason.CARD_LOST),
-                (entry.sim, Direction.CARD, entry.gateway_epoch, CloseReason.LINE_LOST)):
+                (entry.gateway, Direction.LINE, known[entry.sim], CloseReason.CARD_LOST),
+                (entry.sim, Direction.CARD, known[entry.gateway], CloseReason.LINE_LOST)):
             send(node, Envelope(Type.CLOSE, route_id, entry.generation, epoch, 0, direction, 1,
                                 reason_payload(code)))
         return [TransitEvent('closed', route_id, entry.generation, reason)]

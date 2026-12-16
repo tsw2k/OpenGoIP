@@ -6,7 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use opengoip_agent::listener::{Relay as _, Session, Sink};
-use opengoip_agent::node_link::{close_reason, error_code, Envelope, RouteDescriptor, RouteTable, Type};
+use opengoip_agent::node_link::{close_reason, error_code, Direction, Envelope, RouteDescriptor, RouteTable, Type};
 use opengoip_agent::owner::Check;
 use opengoip_agent::relay::{Binding, Control, Link, Port, Profile, Record, Remote, Routes, TransitEvent};
 use opengoip_agent::transport::Transport;
@@ -61,6 +61,8 @@ impl Port for Socket {
 struct Script {
     /// The transit grant check's answer; Ok when None.
     transit: Option<&'static str>,
+    /// The direction of each `OPEN` whose transit grant was checked.
+    toward: Vec<Direction>,
     records: Vec<Record>,
     /// `route_closed` calls: whether the line hears of a lost bank.
     closed: Vec<bool>,
@@ -132,8 +134,10 @@ impl Control for Scripted {
         _generation: u32,
         descriptor: &RouteDescriptor,
         grant: &[u8],
+        toward: Direction,
     ) -> Result<(), &'static str> {
         assert_eq!((descriptor, grant), (&descriptor_of(), &b"grant"[..]));
+        self.0.lock().unwrap().toward.push(toward);
         self.0.lock().unwrap().transit.map_or(Ok(()), Err)
     }
 }
@@ -484,4 +488,62 @@ fn a_transit_node_that_loses_a_channel_closes_the_route_at_the_other_end() {
     assert_eq!(fleet.controls[1].transit_events(), vec![TransitEvent::Opened, TransitEvent::Closed("unreachable")]);
     fleet.gateway.tick(2.1);
     assert_eq!(fleet.gateway.routes(), 0);
+}
+
+#[test]
+fn a_line_leg_runs_through_the_transit_node_from_its_owner_at_the_sim_node() {
+    // Placement (b) (NL-31): the owner end opens a leg toward the line. The OPEN comes from
+    // the descriptor's SIM node, the owner, and goes on to its gateway node, the line device end.
+    let network = Network::default();
+    let control = Scripted::default();
+    let mut transit: Relay = Routes::with_link(control.clone(), Wire { node: TRANSIT, network: network.clone() }, 4);
+    let take = |network: &Network| network.queue.lock().unwrap().drain(..).collect::<Vec<Hop>>();
+    let mut owner = RouteTable::new(5);
+    let mut device = RouteTable::new(3);
+    let (envelopes, _) = owner.open_toward(ROUTE, 1, &descriptor_of(), b"grant", Direction::Line).unwrap();
+    let open = envelopes.last().unwrap().clone();
+    assert_eq!(open.direction, Direction::Line);
+
+    // Not from the gateway node: on a line leg that is the device end.
+    transit.receive(&GATEWAY, &open, 1.0);
+    let refused = take(&network);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(
+        (refused[0].1, refused[0].2.kind, code(&refused[0].2)),
+        (GATEWAY, Type::Error, error_code::GRANT_INVALID)
+    );
+    assert!(transit.transit_routes().is_empty());
+
+    transit.receive(&SIM, &open, 1.0);
+    assert_eq!(control.0.lock().unwrap().toward, vec![Direction::Line], "the grant is checked as a line leg's");
+    let [(from, to, onward)] = &take(&network)[..] else { panic!("one OPEN onward") };
+    assert_eq!((*from, *to), (TRANSIT, GATEWAY));
+    assert_eq!(onward, &Envelope { hops: 1, ..open.clone() });
+    assert_eq!(transit.transit_routes(), vec![ROUTE]);
+
+    let (envelopes, _) = device.accept_as(onward, 1, Direction::Line).unwrap();
+    let ack = envelopes.last().unwrap().clone();
+    transit.receive(&GATEWAY, &ack, 1.1);
+    let [(_, to, ack_onward)] = &take(&network)[..] else { panic!("one OPEN_ACK onward") };
+    assert_eq!(*to, SIM);
+    owner.route_mut(ROUTE).unwrap().opened(ack_onward).unwrap();
+
+    // The owner's card frames go toward the line.
+    let card = frame(LINE_WIRE, 0, BANK, &[0x3B, 0x00]).encode();
+    for envelope in owner.route_mut(ROUTE).unwrap().send(&[&card]).unwrap() {
+        transit.receive(&SIM, &envelope, 1.2);
+    }
+    let [(_, to, carried)] = &take(&network)[..] else { panic!("one FRAME onward") };
+    assert_eq!(*to, GATEWAY);
+    assert_eq!(device.dispatch(carried).action.name(), "deliver");
+
+    // Losing the owner's channel closes the line device end in the owner's epoch.
+    transit.channel_lost(&SIM, 2.0);
+    let closes = take(&network);
+    let toward_line = closes.iter().find(|(_, to, _)| *to == GATEWAY).map(|(_, _, envelope)| envelope).unwrap();
+    assert_eq!((toward_line.kind, code(toward_line), toward_line.epoch), (Type::Close, close_reason::CARD_LOST, 5));
+    assert_eq!(device.dispatch(toward_line).action.name(), "close");
+    let toward_owner = closes.iter().find(|(_, to, _)| *to == SIM).map(|(_, _, envelope)| envelope).unwrap();
+    assert_eq!((code(toward_owner), toward_owner.epoch), (close_reason::LINE_LOST, 3), "the device end's epoch");
+    assert_eq!(owner.dispatch(toward_owner).action.name(), "close");
 }

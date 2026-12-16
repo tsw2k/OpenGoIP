@@ -1,5 +1,6 @@
 """Offline Node Link codec and route endpoint checks (NODE_LINK_PROTOCOL_SPEC_EN.md)."""
 
+from dataclasses import replace
 import unittest
 from uuid import UUID, uuid4
 
@@ -290,6 +291,104 @@ class RouteEndpointTests(unittest.TestCase):
             pair.card.renew(b'not-allowed')
 
 
+class LinePair:
+    """Placement (b) (NL-31): an owner end at the card side of a line leg and the line
+    device end at the gateway node."""
+
+    def __init__(self, *, delivery=nl.DeliveryMode.REPORTED):
+        self.owner_table = nl.RouteTable(epoch=5)
+        self.device_table = nl.RouteTable(epoch=7)
+        self.descriptor = descriptor()
+        self.owner, sent = self.owner_table.open(41, 1, self.descriptor, b'grant', toward=nl.Direction.LINE)
+        self.open = wire_trip(sent[-1])
+        self.device, replies = self.device_table.accept(self.open, delivery, side=nl.Direction.LINE)
+        self.ack = wire_trip(replies[-1])
+        self.owner.opened(self.ack)
+
+    def to_line(self, *frames):
+        return [self.device_table.dispatch(wire_trip(envelope)) for envelope in self.owner.send(*frames)]
+
+    def to_owner(self, *frames):
+        return [self.owner_table.dispatch(wire_trip(envelope)) for envelope in self.device.send(*frames)]
+
+
+class LineLegTests(unittest.TestCase):
+    """The owner end's rights do not follow the direction: on a line leg the owner sits at
+    the card side and the device end at the line (NL-31)."""
+
+    def test_the_owner_opens_toward_the_line_and_the_line_device_end_answers(self):
+        pair = LinePair()
+        self.assertEqual((pair.open.type, pair.open.direction, pair.open.epoch), (nl.Type.OPEN, nl.Direction.LINE, 5))
+        self.assertEqual(nl.read_open(pair.open), (pair.descriptor, b'grant'))
+        self.assertEqual((pair.owner.side, pair.owner.owner, pair.owner.live), (nl.Direction.CARD, True, True))
+        self.assertEqual((pair.device.side, pair.device.owner, pair.device.peer_epoch),
+                         (nl.Direction.LINE, False, 5))
+        self.assertEqual((pair.ack.type, pair.ack.direction, pair.owner.peer_epoch), (nl.Type.OPEN_ACK, nl.Direction.CARD, 7))
+        # An endpoint made without the flag: the end at the line is the owner, as before.
+        self.assertEqual((nl.RouteEndpoint(1, 1, 1, nl.Direction.LINE).owner,
+                          nl.RouteEndpoint(1, 1, 1, nl.Direction.CARD).owner), (True, False))
+
+    def test_an_open_is_taken_only_as_the_end_it_goes_toward(self):
+        owner = nl.RouteTable(epoch=5)
+        _, toward_line = owner.open(41, 1, descriptor(), b'grant', toward=nl.Direction.LINE)
+        _, toward_card = owner.open(42, 1, descriptor(), b'grant')
+        device = nl.RouteTable(epoch=7)
+        for envelope, side in ((toward_line[-1], nl.Direction.CARD), (toward_card[-1], nl.Direction.LINE)):
+            with self.subTest(side=side), self.assertRaises(nl.NodeLinkError) as caught:
+                device.accept(wire_trip(envelope), nl.DeliveryMode.REPORTED, side=side)
+            self.assertEqual(caught.exception.code, nl.ErrorCode.ROLE_MISMATCH)
+        self.assertEqual(device.routes, {})
+        # The owner takes the answer only from the side it opened toward.
+        pair = LinePair()
+        wrong = replace(pair.ack, direction=nl.Direction.LINE)
+        fresh = nl.RouteTable(epoch=5)
+        endpoint, _ = fresh.open(41, 1, pair.descriptor, b'grant', toward=nl.Direction.LINE)
+        with self.assertRaises(nl.NodeLinkError):
+            endpoint.opened(wrong)
+        self.assertIsNone(endpoint.peer_epoch)
+
+    def test_frames_keep_their_device_roles(self):
+        pair = LinePair()
+        # The owner carries the card's answers and its controls toward the line.
+        delivered = pair.to_line(bank_frame(), wire.ControlFrame(GATEWAY_WIRE, 90, 0).encode())
+        self.assertEqual([outcome.action for outcome in delivered], ['deliver', 'control'])
+        self.assertEqual(delivered[0].frame.source_role, wire.BANK)
+        self.assertEqual([outcome.action for outcome in pair.to_owner(module_frame())], ['deliver'])
+        for endpoint, frame in ((pair.owner, module_frame()), (pair.device, bank_frame()),
+                                (pair.device, wire.ControlFrame(GATEWAY_WIRE, 90, 0).encode())):
+            with self.subTest(owner=endpoint.owner), self.assertRaises(nl.NodeLinkError) as caught:
+                endpoint.send(frame)
+            self.assertEqual(caught.exception.code, nl.ErrorCode.ROLE_MISMATCH)
+
+    def test_the_line_device_end_reports_delivery_and_the_owner_renews(self):
+        pair = LinePair()
+        pair.to_line(bank_frame())
+        report = pair.device.delivered(pair.device.bytes_received)
+        self.assertEqual(report.direction, nl.Direction.CARD)
+        outcome = pair.owner_table.dispatch(wire_trip(report))
+        self.assertEqual((outcome.action, outcome.value), ('acknowledged', pair.owner.bytes_written))
+        self.assertTrue(pair.owner.acknowledged_through(pair.owner.bytes_written))
+        with self.assertRaises(nl.NodeLinkError):
+            pair.owner.delivered(0)
+        renewal = pair.owner.renew(b'grant-2')
+        self.assertEqual(renewal.direction, nl.Direction.LINE)
+        self.assertEqual(pair.device_table.dispatch(wire_trip(renewal)).action, 'grant')
+        with self.assertRaises(nl.NodeLinkError):
+            pair.device.renew(b'grant-2')
+
+    def test_the_owners_rights_are_refused_from_the_line_device_end(self):
+        pair = LinePair()
+        grant = nl.Envelope(nl.Type.GRANT, 41, 1, 7, 0, nl.Direction.CARD, 0, b'grant')
+        self.assertEqual(pair.owner_table.dispatch(grant).reason, nl.ErrorCode.ROLE_MISMATCH)
+        report = nl.Envelope(nl.Type.DELIVERED, 41, 1, 5, 0, nl.Direction.LINE, 0, nl.DELIVERED.pack(1, 0))
+        self.assertEqual(pair.device_table.dispatch(report).reason, nl.ErrorCode.ROLE_MISMATCH)
+        self.assertTrue(pair.owner.live and pair.device.live)
+        control = nl.Envelope(nl.Type.CONTROL, 41, 1, 7, 1, nl.Direction.CARD, 0,
+                              wire.ControlFrame(GATEWAY_WIRE, 90, 0).encode())
+        outcome = pair.owner_table.dispatch(control)
+        self.assertEqual((outcome.action, outcome.reason), ('close', nl.ErrorCode.ROLE_MISMATCH))
+
+
 class DeliveryTests(unittest.TestCase):
     def test_acknowledgement_follows_delivered(self):
         pair = Pair()
@@ -355,8 +454,9 @@ class TransitTests(unittest.TestCase):
         self.sent.append((node, wire_trip(envelope)))
         return True
 
-    def check(self, route_id, generation, descriptor, grant):
+    def check(self, route_id, generation, descriptor, grant, toward=nl.Direction.CARD):
         self.checked.append((route_id, generation, descriptor, grant))
+        self.toward = toward
         return self.verdict
 
     def receive(self, peer, envelope):
@@ -517,6 +617,33 @@ class TransitTests(unittest.TestCase):
         _, to_sim = self.check_closes(23, 'unreachable', self.receive(self.sim, ack))
         self.assertIsNotNone(to_sim)
 
+
+    def test_a_line_leg_goes_from_its_owner_at_the_sim_node_to_the_gateway_node(self):
+        # Placement (b) (NL-31): the OPEN goes toward the line, from the SIM node, the owner.
+        line_open = nl.Envelope(nl.Type.OPEN, 9, 3, 11, 0, nl.Direction.LINE, 0, self.descriptor.encode() + b'grant')
+        self.assertEqual(self.receive(self.gateway, line_open),
+                         [nl.TransitEvent('refused', 9, 3, 'path')])
+        self.sent.clear()
+        self.assertEqual(self.receive(self.sim, line_open), [nl.TransitEvent('opened', 9, 3)])
+        self.assertEqual(self.toward, nl.Direction.LINE)
+        self.assertEqual(self.sent, [(self.gateway, replace(line_open, hops=1))])
+        self.assertEqual(self.table.entries[9], nl.TransitEntry(3, self.gateway, self.sim, None, 11))
+        # The line device end answers from the gateway node; its epoch is kept for a close.
+        ack = self.frame(nl.Type.OPEN_ACK, epoch=23, direction=nl.Direction.CARD, payload=nl.OPEN_ACK.pack(1))
+        self.sent.clear()
+        self.assertEqual(self.receive(self.gateway, ack), [])
+        self.assertEqual(self.sent, [(self.sim, replace(ack, hops=1))])
+        self.assertEqual(self.table.entries[9].gateway_epoch, 23)
+        self.sent.clear()
+        self.table.channel_lost(self.sim, self.send)
+        closes = {node: envelope for node, envelope in self.sent}
+        self.assertEqual((closes[self.gateway].epoch, self.reason(closes[self.gateway])), (11, nl.CloseReason.CARD_LOST))
+        self.assertEqual((closes[self.sim].epoch, self.reason(closes[self.sim])), (23, nl.CloseReason.LINE_LOST))
+        # Before the line device end answered, the owner hears this node's epoch.
+        self.receive(self.sim, line_open)
+        self.sent.clear()
+        self.table.channel_lost(self.gateway, self.send)
+        self.assertEqual({node: envelope.epoch for node, envelope in self.sent}, {self.gateway: 11, self.sim: 40})
 
 if __name__ == '__main__':
     unittest.main()

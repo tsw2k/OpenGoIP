@@ -355,12 +355,12 @@ class TransitRoutes:
         self.service = None
         self.client = None
 
-    def check(self, route_id, generation, descriptor, grant):
+    def check(self, route_id, generation, descriptor, grant, toward):
         if self.keys is None:
             return 'no_authority'
         try:
             node_grant.verify(grant, descriptor, route_id=route_id, generation=generation, keys=self.keys,
-                              receiver=self.table.node, now=int(self.clock()))
+                              receiver=self.table.node, now=int(self.clock()), toward=toward)
         except node_grant.GrantError as error:
             return error.reason
         return None

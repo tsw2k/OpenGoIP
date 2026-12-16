@@ -13,7 +13,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from goipcore import node_grant as grants
-from goipcore.node_link import RouteDescriptor, SourceKind
+from goipcore.node_link import Direction, RouteDescriptor, SourceKind
 
 
 GATEWAY = UUID('6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181')
@@ -65,6 +65,7 @@ def cases():
     direct = descriptor()
     transit = descriptor(transit_node=TRANSIT)
     plain = signed()
+    line = signed(line_leg=True)
     items = [
         ('valid', plain, direct, {}),
         ('valid_profile_flags', signed(ghsfvt_long=True, require_bank_atr=True), direct, {}),
@@ -91,14 +92,22 @@ def cases():
         ('received_by_gateway', plain, direct, {'receiver': GATEWAY}),
         ('received_by_third_node', plain, direct, {'receiver': TRANSIT}),
         ('version_2', patched(plain, 0, 2), direct, {}),
-        ('unknown_flag', patched(plain, 37, 4), direct, {}),
+        ('unknown_flag', patched(plain, 37, 8), direct, {}),
+        # Line legs (NL-31): the OPEN goes toward the line, the gateway node is the device end.
+        ('valid_line_leg', line, direct, {'receiver': GATEWAY, 'toward': Direction.LINE}),
+        ('valid_line_leg_at_transit_node', signed(route=transit, line_leg=True), transit,
+         {'receiver': TRANSIT, 'toward': Direction.LINE}),
+        ('line_leg_toward_the_card', line, direct, {'receiver': GATEWAY}),
+        ('card_leg_toward_the_line', plain, direct, {'receiver': GATEWAY, 'toward': Direction.LINE}),
+        ('line_leg_received_by_sim_node', line, direct, {'receiver': SIM, 'toward': Direction.LINE}),
+        ('line_leg_flag_added', patched(plain, 37, 4), direct, {'receiver': GATEWAY, 'toward': Direction.LINE}),
         ('short', plain[:-1], direct, {}),
         ('long', plain + b'\x00', direct, {}),
         ('empty', b'', direct, {}),
     ]
     result = []
     for name, raw, route, options in items:
-        check = dict(route_id=ROUTE, generation=GENERATION, receiver=SIM, now=NOW)
+        check = dict(route_id=ROUTE, generation=GENERATION, receiver=SIM, now=NOW, toward=Direction.CARD)
         check.update(options)
         try:
             grant = grants.verify(raw, route, keys=KEYS, **check)
@@ -106,10 +115,11 @@ def cases():
             expect = {'error': error.reason}
         else:
             expect = {'ok': {'ghsfvt_long': grant.ghsfvt_long, 'require_bank_atr': grant.require_bank_atr,
-                             'not_after': grant.not_after}}
+                             'line_leg': grant.line_leg, 'not_after': grant.not_after}}
         result.append({'name': name, 'grant': raw.hex(), 'descriptor': route.encode().hex(),
                        'route_id': check['route_id'], 'generation': check['generation'],
-                       'receiver': str(check['receiver']), 'now': check['now'], 'expect': expect})
+                       'receiver': str(check['receiver']), 'now': check['now'],
+                       'toward': check['toward'].name.lower(), 'expect': expect})
     return result
 
 

@@ -37,7 +37,7 @@ use crate::config::{format_uuid, CardRule, Config};
 use crate::grant::{self, PublishedKey};
 use crate::legs::{self, LegBook, SharedLegs, REPORT_SECONDS};
 use crate::listener::StartupIdentities;
-use crate::node_link::RouteDescriptor;
+use crate::node_link::{Direction, RouteDescriptor};
 use crate::owner::Check;
 use crate::relay::{
     path_limit, Binding, Control, GrantCheck, GrantEvent, PathEstimate, PathEvent, Profile, Record, Remote,
@@ -311,6 +311,7 @@ impl LocalControl {
         generation: u32,
         descriptor: &RouteDescriptor,
         raw: &[u8],
+        toward: Direction,
     ) -> Result<Profile, &'static str> {
         let keys = granted(shared).keys.clone();
         let check = grant::Check {
@@ -320,6 +321,7 @@ impl LocalControl {
             keys: &keys,
             receiver: &self.node,
             now: grant::unix_now(),
+            toward,
         };
         let grant = check.verify(raw)?;
         Ok(Profile { ghsfvt_long: grant.ghsfvt_long(), require_bank_atr: grant.require_bank_atr() })
@@ -336,7 +338,7 @@ impl LocalControl {
         match &self.granted {
             // The grant check also accepts the transit node; a card leg is the SIM node's.
             Some(_) if descriptor.sim_node != self.node => Err("not_sim_node"),
-            Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant),
+            Some(shared) => self.signed_leg(shared, route_id, generation, descriptor, grant, Direction::Card),
             None => (self.cards.iter())
                 .find(|card| {
                     card.gateway_node == descriptor.gateway_node
@@ -418,13 +420,14 @@ impl Control for LocalControl {
         generation: u32,
         descriptor: &RouteDescriptor,
         grant: &[u8],
+        toward: Direction,
     ) -> Result<(), &'static str> {
         // Without an authority there are no grant keys to check a transit grant with.
         let Some(shared) = &self.granted else { return Err("no_authority") };
         if descriptor.transit_node != Some(self.node) {
             return Err("not_transit");
         }
-        self.signed_leg(shared, route_id, generation, descriptor, grant).map(|_| ())
+        self.signed_leg(shared, route_id, generation, descriptor, grant, toward).map(|_| ())
     }
 
     fn record(&mut self, record: Record) {

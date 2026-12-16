@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from .node_link import RouteDescriptor
+from .node_link import Direction, RouteDescriptor
 
 
 VERSION = 1
@@ -23,7 +23,9 @@ SIZE = BODY.size + SIGNATURE_SIZE
 CONTEXT = b'OpenGoIP Node Link grant 1\x00'
 GHSFVT_LONG = 0x01
 REQUIRE_BANK_ATR = 0x02
-KNOWN_FLAGS = GHSFVT_LONG | REQUIRE_BANK_ATR
+# The grant is for a line leg (NL-31): its OPEN goes toward the line, to the gateway node.
+LINE_LEG = 0x04
+KNOWN_FLAGS = GHSFVT_LONG | REQUIRE_BANK_ATR | LINE_LEG
 CLOCK_SKEW_SECONDS = 300
 MAX_GENERATION = 0xFFFFFFFF
 MAX_ROUTE_ID = 0xFFFFFFFFFFFFFFFF
@@ -79,6 +81,10 @@ class Grant:
     def require_bank_atr(self):
         return bool(self.flags & REQUIRE_BANK_ATR)
 
+    @property
+    def line_leg(self):
+        return bool(self.flags & LINE_LEG)
+
     def body(self):
         return BODY.pack(VERSION, self.key_id, self.route_id, self.generation, self.issued_at,
                          self.not_after, self.flags)
@@ -106,19 +112,24 @@ def signed_message(descriptor: RouteDescriptor, body: bytes) -> bytes:
 
 
 def sign(private_key: Ed25519PrivateKey, descriptor: RouteDescriptor, *, route_id, generation, issued_at,
-         not_after, ghsfvt_long=False, require_bank_atr=False) -> bytes:
+         not_after, ghsfvt_long=False, require_bank_atr=False, line_leg=False) -> bytes:
     if not 0 < route_id <= MAX_ROUTE_ID or not 0 < generation <= MAX_GENERATION:
         raise ValueError('A grant needs a route id and a generation in range')
     if not issued_at < not_after:
         raise ValueError('A grant expires after it is issued')
-    flags = (GHSFVT_LONG if ghsfvt_long else 0) | (REQUIRE_BANK_ATR if require_bank_atr else 0)
+    flags = ((GHSFVT_LONG if ghsfvt_long else 0) | (REQUIRE_BANK_ATR if require_bank_atr else 0)
+             | (LINE_LEG if line_leg else 0))
     grant = Grant(key_id(public_bytes(private_key.public_key())), route_id, generation, issued_at, not_after, flags)
     body = grant.body()
     return body + private_key.sign(signed_message(descriptor, body))
 
 
-def verify(raw, descriptor: RouteDescriptor, *, route_id, generation, keys, receiver, now) -> Grant:
-    """Check a grant as the receiving node does (NL-17); return it or raise GrantError."""
+def verify(raw, descriptor: RouteDescriptor, *, route_id, generation, keys, receiver, now,
+           toward=Direction.CARD) -> Grant:
+    """Check a grant as the receiving node does (NL-17); return it or raise GrantError.
+    `toward` is the direction of the OPEN: a grant for a card leg holds only toward the card,
+    with the SIM node as device end; a line leg's grant only toward the line, with the
+    gateway node as device end (NL-31)."""
     grant = Grant.decode(raw)
     key = next((key for key in keys if key.key_id == grant.key_id), None)
     if key is None:
@@ -136,6 +147,9 @@ def verify(raw, descriptor: RouteDescriptor, *, route_id, generation, keys, rece
         raise GrantError('not_yet_valid')
     if grant.not_after <= now:
         raise GrantError('expired')
-    if receiver not in (descriptor.sim_node, descriptor.transit_node):
+    line = Direction(toward) == Direction.LINE
+    if grant.line_leg != line:
+        raise GrantError('leg')
+    if receiver not in (descriptor.gateway_node if line else descriptor.sim_node, descriptor.transit_node):
         raise GrantError('receiver')
     return grant

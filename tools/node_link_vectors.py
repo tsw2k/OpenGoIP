@@ -2,7 +2,8 @@
 
 Imported by ``tools/agent_vectors.py``, which writes ``agent/vectors/node_link.json``.
 Route scenarios run operations on the route tables of two nodes: ``a`` opens routes
-(the owner end) and ``b`` accepts them (the device end). After every step the vector
+(the owner end) and ``b`` accepts them (the device end): card legs, and line legs whose
+``OPEN`` goes toward the line (``toward``/``side`` ``line``, placement (b) of NL-31). After every step the vector
 holds the operation's result and the full state of every endpoint and table, so another
 implementation must match the reference both in what it sends and in what it keeps.
 """
@@ -25,6 +26,7 @@ SOURCE = UUID(int=0x4444)
 TRANSIT = UUID(int=0x5555)
 SEED = 20261207
 FUZZ_COUNT = 120
+LINE_FUZZ_COUNT = 60
 
 
 def error(exc):
@@ -222,14 +224,14 @@ class Scenario:
 
     STATE_FIELDS = ('route_id', 'generation', 'side', 'peer_epoch', 'delivery', 'sent_seq', 'received_seq',
                     'bytes_written', 'bytes_received', 'acknowledged', 'reported', 'closed', 'live',
-                    'reported_errors')
+                    'reported_errors', 'owner')
 
     def state(self):
         """Every endpoint as a row in STATE_FIELDS order, and each table's highest generations."""
         endpoints = [[item.route_id, item.generation, int(item.side), item.peer_epoch, int(item.delivery),
                       item.sent_seq, item.received_seq, item.bytes_written, item.bytes_received, item.acknowledged,
                       item.reported, reason(item.closed), item.live,
-                      sorted(int(code) for code in item.reported_errors)]
+                      sorted(int(code) for code in item.reported_errors), item.owner]
                      for _, item in self.handles]
         highest = {node: [[route, generation] for route, generation in sorted(table.highest.items())]
                    for node, table in self.tables.items()}
@@ -258,12 +260,12 @@ class Scenario:
                 table = self.tables[step['node']]
                 endpoint, items = table.open(step['route'], step['generation'],
                                              nl.RouteDescriptor.decode(bytes.fromhex(step['descriptor'])),
-                                             bytes.fromhex(step['grant']))
+                                             bytes.fromhex(step['grant']), toward=direction(step.get('toward')))
                 self.handles.append((step['node'], endpoint))
                 result = {'handle': len(self.handles) - 1, 'envelopes': self.envelopes(items)}
             elif op == 'accept':
                 endpoint, items = self.tables[step['node']].accept(nl.Envelope.decode(bytes.fromhex(step['envelope'])),
-                                                                   step['delivery'])
+                                                                   step['delivery'], side=direction(step.get('side')))
                 self.handles.append((step['node'], endpoint))
                 result = {'handle': len(self.handles) - 1, 'envelopes': self.envelopes(items)}
             elif op == 'dispatch':
@@ -319,22 +321,35 @@ class Scenario:
         return {'name': self.name, 'epochs': EPOCHS, 'steps': self.steps}
 
 
+def direction(name):
+    """A step's `toward` or `side`: the card unless it says `line`."""
+    return nl.Direction.LINE if name == 'line' else nl.Direction.CARD
+
+
+def leg(toward):
+    """The step fields that open or accept a line leg; none for a card leg."""
+    return {} if toward == nl.Direction.CARD else {'toward': 'line'}
+
+
 def forward(scenario, node):
-    """Hand every envelope of the last step to `node`: OPEN is accepted, the rest dispatched."""
+    """Hand every envelope of the last step to `node`: OPEN is accepted, as the end its
+    direction names, the rest dispatched."""
     for raw in scenario.last_envelopes():
         item = nl.Envelope.decode(bytes.fromhex(raw))
         if item.type == nl.Type.OPEN:
-            scenario.run({'op': 'accept', 'node': node, 'envelope': raw, 'delivery': 1})
+            side = {} if item.direction == nl.Direction.CARD else {'side': 'line'}
+            scenario.run({'op': 'accept', 'node': node, 'envelope': raw, 'delivery': 1, **side})
         else:
             scenario.run({'op': 'dispatch', 'node': node, 'envelope': raw})
 
 
-def opened_route(name, route=5, generation=1, delivery=1):
+def opened_route(name, route=5, generation=1, delivery=1, toward=nl.Direction.CARD):
     scenario = Scenario(name)
     scenario.run({'op': 'open', 'node': 'a', 'route': route, 'generation': generation,
-                  'descriptor': descriptor().hex(), 'grant': b'grant-1'.hex()})
+                  'descriptor': descriptor().hex(), 'grant': b'grant-1'.hex(), **leg(toward)})
     opening = scenario.last_envelopes()[-1]
-    scenario.run({'op': 'accept', 'node': 'b', 'envelope': opening, 'delivery': delivery})
+    side = {} if toward == nl.Direction.CARD else {'side': 'line'}
+    scenario.run({'op': 'accept', 'node': 'b', 'envelope': opening, 'delivery': delivery, **side})
     scenario.run({'op': 'opened', 'handle': 0, 'envelope': scenario.last_envelopes()[-1]})
     return scenario
 
@@ -459,12 +474,83 @@ def handwritten():
     s.run({'op': 'accept', 'node': 'b', 'envelope': s.steps[0]['expect']['result']['envelopes'][0], 'delivery': 1})
     s.run({'op': 'opened', 'handle': 0, 'envelope': opening})
     scenarios.append(s)
+    return scenarios + line_legs()
+
+
+def line_legs():
+    """Placement (b) (NL-31): the owner end at the card side of a line leg, the line device
+    end at the line. Frames keep their device roles; the owner's rights stay with the owner."""
+    scenarios = []
+    line = nl.Direction.LINE
+    s = opened_route('line_leg_exchange_deliver_ping_renew_close', toward=line)
+    # The owner sends the card's answer and a control toward the line; the device end takes both.
+    s.run({'op': 'send', 'handle': 0, 'frames': [signed(wire.BANK, 0, 300, bytes.fromhex('3b00')).hex(),
+                                                  control(91, 1).hex()]})
+    forward(s, 'b')
+    s.run({'op': 'send', 'handle': 1, 'frames': [reset_frame()]})
+    forward(s, 'a')
+    s.run({'op': 'acknowledged_through', 'handle': 0, 'end': 14})
+    s.run({'op': 'delivered', 'handle': 1, 'offset': 14})
+    forward(s, 'a')
+    s.run({'op': 'acknowledged_through', 'handle': 0, 'end': 14})
+    s.run({'op': 'acknowledged_through', 'handle': 0, 'end': 15})
+    s.run({'op': 'delivered', 'handle': 0, 'offset': 0})
+    s.run({'op': 'ping', 'handle': 1, 'now': 987654321})
+    forward(s, 'a')
+    forward(s, 'b')
+    s.run({'op': 'renew', 'handle': 0, 'grant': b'grant-2'.hex()})
+    forward(s, 'b')
+    s.run({'op': 'renew', 'handle': 1, 'grant': b'grant-2'.hex()})
+    s.run({'op': 'close', 'handle': 1, 'reason': 2})
+    forward(s, 'a')
+    scenarios.append(s)
+
+    s = opened_route('line_leg_role_rules', toward=line)
+    # The owner sends no line frame and the device end no card frame or control.
+    s.run({'op': 'send', 'handle': 0, 'frames': [reset_frame()]})
+    s.run({'op': 'send', 'handle': 1, 'frames': [signed(wire.BANK, 0, 1, b'\x3b\x00').hex()]})
+    s.run({'op': 'send', 'handle': 1, 'frames': [control(90).hex()]})
+    control_to_owner = nl.Envelope(nl.Type.CONTROL, 5, 1, EPOCHS['b'], 1, nl.Direction.CARD, 0, control(90))
+    grant_to_owner = nl.Envelope(nl.Type.GRANT, 5, 1, EPOCHS['b'], 0, nl.Direction.CARD, 0, b'grant')
+    delivered_to_device = nl.Envelope(nl.Type.DELIVERED, 5, 1, EPOCHS['a'], 0, nl.Direction.LINE, 0,
+                                      nl.DELIVERED.pack(1, 0))
+    toward_the_card = nl.Envelope(nl.Type.PING, 5, 1, EPOCHS['a'], 0, nl.Direction.CARD, 0, nl.TIMESTAMP.pack(3))
+    s.run({'op': 'dispatch', 'node': 'a', 'envelope': grant_to_owner.encode().hex()})
+    s.run({'op': 'dispatch', 'node': 'b', 'envelope': delivered_to_device.encode().hex()})
+    s.run({'op': 'dispatch', 'node': 'b', 'envelope': toward_the_card.encode().hex()})
+    s.run({'op': 'dispatch', 'node': 'a', 'envelope': control_to_owner.encode().hex()})
+    scenarios.append(s)
+
+    s = Scenario('line_leg_open_is_taken_only_as_the_end_it_names')
+    s.run({'op': 'open', 'node': 'a', 'route': 8, 'generation': 2, 'descriptor': descriptor().hex(),
+           'grant': b'grant'.hex(), 'toward': 'line'})
+    toward_line = s.last_envelopes()[-1]
+    s.run({'op': 'accept', 'node': 'b', 'envelope': toward_line, 'delivery': 1})
+    s.run({'op': 'open', 'node': 'a', 'route': 9, 'generation': 1, 'descriptor': descriptor().hex(),
+           'grant': b'grant'.hex()})
+    toward_card = s.last_envelopes()[-1]
+    s.run({'op': 'accept', 'node': 'b', 'envelope': toward_card, 'delivery': 1, 'side': 'line'})
+    s.run({'op': 'accept', 'node': 'b', 'envelope': toward_line, 'delivery': 0, 'side': 'line'})
+    ack = s.last_envelopes()[-1]
+    s.run({'op': 'opened', 'handle': 1, 'envelope': ack})
+    # The owner of a line leg takes its OPEN_ACK only from the line, toward the card.
+    toward_the_line = nl.Envelope.decode(bytes.fromhex(ack))
+    s.run({'op': 'opened', 'handle': 0,
+           'envelope': nl.Envelope(**{**toward_the_line.__dict__, 'direction': nl.Direction.LINE}).encode().hex()})
+    s.run({'op': 'opened', 'handle': 0, 'envelope': ack})
+    s.run({'op': 'refusal', 'node': 'b', 'envelope': toward_line, 'code': 5})
+    # A later generation toward the card replaces the line leg of the same route.
+    s.run({'op': 'open', 'node': 'a', 'route': 8, 'generation': 3, 'descriptor': descriptor().hex(),
+           'grant': b'grant'.hex()})
+    forward(s, 'b')
+    scenarios.append(s)
     return scenarios
 
 
-def fuzz_scenario(rng, index):
-    s = opened_route(f'fuzz_{index:03d}', route=rng.choice((5, 6)), generation=rng.randint(1, 3),
-                     delivery=rng.choice((0, 1)))
+def fuzz_scenario(rng, index, toward=nl.Direction.CARD):
+    prefix = 'fuzz' if toward == nl.Direction.CARD else 'line_fuzz'
+    s = opened_route(f'{prefix}_{index:03d}', route=rng.choice((5, 6)), generation=rng.randint(1, 3),
+                     delivery=rng.choice((0, 1)), toward=toward)
     route = s.steps[0]['route']
     for _ in range(rng.randint(8, 30)):
         roll = rng.random()
@@ -494,11 +580,14 @@ def fuzz_scenario(rng, index):
                     'type', 'route_id', 'generation', 'epoch', 'seq', 'direction', 'hops', 'payload')}, **changes})
             except nl.NodeLinkError:
                 continue
-            target = 'b' if mutated.direction == nl.Direction.CARD else 'a'
+            # The device end `b` sits on the side the leg's OPEN went toward.
+            target = 'b' if mutated.direction == toward else 'a'
             if rng.random() < 0.15:
                 target = 'a' if target == 'b' else 'b'
             if mutated.type == nl.Type.OPEN and rng.random() < 0.6:
-                s.run({'op': 'accept', 'node': target, 'envelope': mutated.encode().hex(), 'delivery': rng.choice((0, 1))})
+                side = {} if mutated.direction == nl.Direction.CARD else {'side': 'line'}
+                s.run({'op': 'accept', 'node': target, 'envelope': mutated.encode().hex(),
+                       'delivery': rng.choice((0, 1)), **side})
             elif rng.random() < 0.15 and mutated.route_id == endpoint.route_id:
                 s.run({'op': 'receive', 'handle': handle, 'envelope': mutated.encode().hex()})
             else:
@@ -522,7 +611,7 @@ def fuzz_scenario(rng, index):
         elif roll < 0.92:
             s.run({'op': 'open', 'node': 'a', 'route': rng.choice((route, route + 1)),
                    'generation': rng.randint(0, 5), 'descriptor': descriptor().hex(),
-                   'grant': rng.choice((b'g', b'')).hex()})
+                   'grant': rng.choice((b'g', b'')).hex(), **leg(toward)})
             if rng.random() < 0.7:
                 forward(s, 'b')
                 forward(s, 'a')
@@ -557,10 +646,13 @@ def tracker_cases(rng):
 
 def generate():
     rng = random.Random(SEED)
+    line_rng = random.Random(SEED + 1)
     payloads, builders = payload_cases()
     scenarios = handwritten()
     return {'format': 1, 'seed': SEED, 'envelopes': envelope_cases(rng), 'readers': reader_cases(rng),
             'payloads': payloads, 'builders': builders,
             'routes': [item.vector() for item in scenarios],
             'fuzz_routes': [fuzz_scenario(rng, index).vector() for index in range(FUZZ_COUNT)],
-            'trackers': tracker_cases(rng)}
+            'trackers': tracker_cases(rng),
+            'line_fuzz_routes': [fuzz_scenario(line_rng, index, nl.Direction.LINE).vector()
+                                 for index in range(LINE_FUZZ_COUNT)]}

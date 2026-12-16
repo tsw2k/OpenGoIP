@@ -14,7 +14,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `atr` | `goipcore/card_transport.py` `ATR` | Direct-convention ATR framing and protocols |
 | `card_trace` | `goipcontrol/card_diagnostics.py` `Trace` | T=0 exchange phases and the bounded card diagnostics |
 | `owner` | `goipcontrol/native_sim_relay.py` `NativeRelay` physical path | The route owner (NODE-28): reset tracking and repeat, ATR hold, PPS, GET RESPONSE repeat and cache, peer type, bank silence, authorization renewal, route close |
-| `node_link` | `goipcore/node_link.py` | Node Link envelopes, stream reader, HELLO, route descriptor, route endpoint with fencing, route table, delivery tracker |
+| `node_link` | `goipcore/node_link.py` | Node Link envelopes, stream reader, HELLO, route descriptor, route endpoint with fencing and an owner role separate from its side, route table that opens and accepts card legs and line legs (`open_toward`, `accept_as`, NL-31 placement (b)), delivery tracker |
 | `link` | `goipcontrol/node_link_session.py` | `OwnerLink`: the owner core with its card leg on a route endpoint; `CardLink`: the card device end in front of a bank (NL-31 placement (c), NL-34) |
 | `transport` | `goipcore/sim_transport.py`, `goipcore/sim.py` | MD5 frame signature, RC4, `udp_rc4` and `tcp_rc4` framing |
 | `plain_tcp` | `goipcontrol/remote_sim_listener.py` `PlainTcpPackets` | Plain TCP frame splitting by authenticated headers, ATR and Long Command layouts and receive gaps; header recovery |
@@ -26,7 +26,7 @@ This revision holds the parts that must behave exactly like the Python reference
 | `server` (Linux) | `remote_sim_listener.py` `listen`, `SimConnections.handle` admission, `SimDatagrams`, `NativeRelay.maintain_routes` | All four transport sockets: accept loop for `tcp` and `tcp_rc4` (device networks, 256-connection limit, one thread per connection, the shared relay), a receiving and a serving thread per UDP socket, route checks every 2 seconds and `DELIVERED` reports of card legs every 50 ms |
 | `channel` (Linux) | none; `docs/NODE_LINK_PROTOCOL_SPEC_EN.md` NL-07 to NL-12, NL-23, NL-25, NL-26 | Node Link channels as plain TCP inside a WireGuard tunnel: peers pinned by tunnel address, dialling by reachability, `HELLO`/`HELLO_ACK`, the duplicate-channel rule, channel `PING`, silence limit, channel-scoped `ERROR` and `CLOSE`; a peer list that changes while the channels run (`Channels::set_peers`); `Mesh` is the relay's `relay::Link`, and a lost peer ends its card legs (`Routes::channel_lost`) |
 | `config` (Linux) | none | The configuration file: device sockets and networks, Node Link peers (without an authority), the credential table, the bindings this node opens and the card legs it accepts; every error names its line |
-| `grant` | `goipcore/node_grant.py` | Signed card-leg grants (NL-17): the published keys and their ids, the 102-byte grant, and every check in the order the specification gives |
+| `grant` | `goipcore/node_grant.py` | Signed leg grants (NL-17): the published keys and their ids, the 102-byte grant with its line leg flag, and every check in the order the specification gives, for an `OPEN` toward the card or the line |
 | `authority` (Linux) | `goipcontrol/node_authority.py` (the server) | The authority client (NL-27): plain HTTP/1.1 from the node's tunnel address to the authority's, register, heartbeat with the channel report, grant keys, the node's bindings with their transit candidates and peers, `OPEN` with a signed grant and its transit node, grant renewal |
 | `local` (Linux) | the authority's part in `NativeRelay` and the listener's database | The credential table and an in-memory store from `config`, the relay's authority answers, and the opener; with an authority, a background thread that registers, heartbeats and refreshes keys, bindings and peers, `OPEN`s through the authority, grants of live legs renewed at half their lifetime, and card legs accepted and kept by their signed grants; without one, the bindings and card legs of the file |
 | `wireguard` (Linux) | `goipcore/node_wireguard.py` `PeerWriter`; NL-12, NL-27 | The WireGuard peers of the authority's peer list as a peers file, written whole and only when it changes, through the `opengoip-wg` crate without its root side (`wireguard/`) |
@@ -82,7 +82,7 @@ build comes first.
 - `vectors/wire.json`: decoding results for valid and invalid frames, controls and ATRs.
 - `vectors/node_link.json`: envelope decoding and forwarding, stream splitting, payload
   readers, route scenarios between two nodes with the endpoint and table state after every
-  step, delivery tracking.
+  step, card legs and line legs (placement (b)), handwritten and fuzzed, delivery tracking.
 - `vectors/listener.json`: signatures, RC4 and encrypted framing; plain TCP byte streams
   with arrival times and every read result (the Python reader runs on an event loop with a
   virtual clock); admission of packets against a scripted credential table; device

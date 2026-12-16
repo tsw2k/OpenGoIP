@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use opengoip_agent::node_link::{
-    self as nl, DeliveryTracker, Envelope, EnvelopeReader, NodeLinkError, Outcome, Reason, RouteDescriptor,
+    self as nl, DeliveryTracker, Direction, Envelope, EnvelopeReader, NodeLinkError, Outcome, Reason, RouteDescriptor,
     RouteEndpoint, RouteTable, Value as OutcomeValue,
 };
 use serde_json::{json, Value};
@@ -219,7 +219,8 @@ impl Nodes {
                     e.reported,
                     reason(e.closed),
                     e.live(),
-                    e.reported_errors.iter().collect::<Vec<_>>()
+                    e.reported_errors.iter().collect::<Vec<_>>(),
+                    e.owner
                 ])
             })
             .collect();
@@ -260,14 +261,15 @@ fn run(nodes: &mut Nodes, step: &Value) -> Value {
             let node = node_index(&step["node"]);
             let (route, generation) = (step["route"].as_u64().unwrap(), step["generation"].as_u64().unwrap() as u32);
             let descriptor = RouteDescriptor::decode(&unhex(step["descriptor"].as_str().unwrap())).unwrap();
-            let result =
-                nodes.tables[node].open(route, generation, &descriptor, &unhex(step["grant"].as_str().unwrap()));
+            let grant = unhex(step["grant"].as_str().unwrap());
+            let result = nodes.tables[node].open_toward(route, generation, &descriptor, &grant, leg(&step["toward"]));
             nodes.installed(node, result, route, generation)
         }
         "accept" => {
             let node = node_index(&step["node"]);
             let envelope = envelope_hex(&step["envelope"]);
-            let result = nodes.tables[node].accept(&envelope, step["delivery"].as_u64().unwrap() as u8);
+            let result =
+                nodes.tables[node].accept_as(&envelope, step["delivery"].as_u64().unwrap() as u8, leg(&step["side"]));
             nodes.installed(node, result, envelope.route_id, envelope.generation)
         }
         "dispatch" => outcome(nodes.tables[node_index(&step["node"])].dispatch(&envelope_hex(&step["envelope"]))),
@@ -309,6 +311,15 @@ fn run(nodes: &mut Nodes, step: &Value) -> Value {
     };
     expect.as_object_mut().unwrap().insert("state".into(), nodes.state());
     expect
+}
+
+/// A step's `toward` or `side`: the card unless it says `line`.
+fn leg(name: &Value) -> Direction {
+    if name.as_str() == Some("line") {
+        Direction::Line
+    } else {
+        Direction::Card
+    }
 }
 
 fn replay_routes(key: &str) -> usize {
@@ -353,4 +364,20 @@ fn handwritten_routes_match_the_reference() {
 #[test]
 fn fuzzed_routes_match_the_reference() {
     assert!(replay_routes("fuzz_routes") >= 100);
+}
+
+#[test]
+fn an_endpoint_made_without_a_table_is_the_owner_at_the_line() {
+    let line = RouteEndpoint::new(1, 1, 1, Direction::Line, None, 0).unwrap();
+    let card = RouteEndpoint::new(1, 1, 1, Direction::Card, None, 0).unwrap();
+    assert_eq!((line.owner, card.owner), (true, false));
+}
+
+#[test]
+fn line_legs_match_the_reference() {
+    // Placement (b) (NL-31): handwritten line legs are among the routes; these are fuzzed.
+    assert!(replay_routes("line_fuzz_routes") >= 50);
+    let document = vectors();
+    let names: Vec<&str> = document["routes"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(names.iter().filter(|name| name.starts_with("line_leg")).count(), 3);
 }

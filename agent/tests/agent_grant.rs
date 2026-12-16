@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use opengoip_agent::grant::{self, Check, PublishedKey};
-use opengoip_agent::node_link::RouteDescriptor;
+use opengoip_agent::node_link::{Direction, RouteDescriptor};
 use serde_json::Value;
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -59,7 +59,7 @@ fn grants_get_the_verdict_of_the_reference() {
     assert_eq!(document["signing"]["size"].as_u64().unwrap() as usize, grant::SIZE);
     let keys = keys(&document);
     let cases = document["cases"].as_array().unwrap();
-    assert!(cases.len() >= 29);
+    assert!(cases.len() >= 35);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let descriptor = descriptor(&unhex(case["descriptor"].as_str().unwrap()));
@@ -71,6 +71,7 @@ fn grants_get_the_verdict_of_the_reference() {
             keys: &keys,
             receiver: &receiver,
             now: case["now"].as_i64().unwrap(),
+            toward: if case["toward"] == "line" { Direction::Line } else { Direction::Card },
         };
         let outcome = check.verify(&unhex(case["grant"].as_str().unwrap()));
         let expect = &case["expect"];
@@ -78,6 +79,7 @@ fn grants_get_the_verdict_of_the_reference() {
             (Ok(grant), Some(ok)) => {
                 assert_eq!(grant.ghsfvt_long(), ok["ghsfvt_long"].as_bool().unwrap(), "{name}");
                 assert_eq!(grant.require_bank_atr(), ok["require_bank_atr"].as_bool().unwrap(), "{name}");
+                assert_eq!(grant.line_leg(), ok["line_leg"].as_bool().unwrap(), "{name}");
                 assert_eq!(grant.not_after, ok["not_after"].as_i64().unwrap(), "{name}");
             }
             (Err(reason), None) => assert_eq!(*reason, expect["error"].as_str().unwrap(), "{name}"),
@@ -102,6 +104,14 @@ fn no_published_key_means_no_grant() {
     assert_eq!(case["name"], "valid");
     let descriptor = descriptor(&unhex(case["descriptor"].as_str().unwrap()));
     let receiver = uuid(case["receiver"].as_str().unwrap());
-    let check = Check { descriptor: &descriptor, route_id: 7, generation: 3, keys: &[], receiver: &receiver, now: 0 };
+    let check = Check {
+        descriptor: &descriptor,
+        route_id: 7,
+        generation: 3,
+        keys: &[],
+        receiver: &receiver,
+        now: 0,
+        toward: Direction::Card,
+    };
     assert_eq!(check.verify(&unhex(case["grant"].as_str().unwrap())), Err("unknown_key"));
 }

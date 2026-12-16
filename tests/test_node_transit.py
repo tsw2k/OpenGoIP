@@ -411,19 +411,19 @@ class TransitRoutesTests(unittest.TestCase):
         return node_grant.sign(self.private, self.descriptor, **values)
 
     def test_a_grant_is_checked_under_the_published_keys_for_this_node(self):
-        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant()), 'no_authority')
+        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant(), nl.Direction.CARD), 'no_authority')
         self.routes.keys = [self.key]
-        self.assertIsNone(self.routes.check(9, 3, self.descriptor, self.grant()))
+        self.assertIsNone(self.routes.check(9, 3, self.descriptor, self.grant(), nl.Direction.CARD))
         now = int(time.time())
-        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant(issued_at=now - 50, not_after=now - 1)),
+        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant(issued_at=now - 50, not_after=now - 1), nl.Direction.CARD),
                          'expired')
-        self.assertEqual(self.routes.check(9, 4, self.descriptor, self.grant()), 'route')
+        self.assertEqual(self.routes.check(9, 4, self.descriptor, self.grant(), nl.Direction.CARD), 'route')
         self.routes.keys = []
-        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant()), 'unknown_key')
+        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant(), nl.Direction.CARD), 'unknown_key')
         # The clock is the routes' own.
         self.routes = TransitRoutes(NODE, 40, clock=lambda: time.time() + 3600)
         self.routes.keys = [self.key]
-        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant()), 'expired')
+        self.assertEqual(self.routes.check(9, 3, self.descriptor, self.grant(), nl.Direction.CARD), 'expired')
 
     def test_the_routes_forward_and_log_what_happened_to_each_entry(self):
         self.routes.keys = [self.key]

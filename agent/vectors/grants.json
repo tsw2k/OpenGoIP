@@ -5,6 +5,7 @@
    "expect": {
     "ok": {
      "ghsfvt_long": false,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -14,13 +15,15 @@
    "name": "valid",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
    "expect": {
     "ok": {
      "ghsfvt_long": true,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": true
     }
@@ -30,13 +33,15 @@
    "name": "valid_profile_flags",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
    "expect": {
     "ok": {
      "ghsfvt_long": true,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -46,13 +51,15 @@
    "name": "valid_ghsfvt_long_only",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
    "expect": {
     "ok": {
      "ghsfvt_long": false,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -62,13 +69,15 @@
    "name": "valid_second_key",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f5010000015a5a5a5a111142228333444455556666",
    "expect": {
     "ok": {
      "ghsfvt_long": false,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -78,13 +87,15 @@
    "name": "valid_at_transit_node",
    "now": 1800000000,
    "receiver": "5a5a5a5a-1111-4222-8333-444455556666",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
    "expect": {
     "ok": {
      "ghsfvt_long": false,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -94,7 +105,8 @@
    "name": "valid_issued_within_skew",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f60100000100000000000000000000000000000000",
@@ -106,7 +118,8 @@
    "name": "other_bank_slot",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001920100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -118,7 +131,8 @@
    "name": "other_line",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000003f50100000100000000000000000000000000000000",
@@ -130,7 +144,8 @@
    "name": "other_sim_source",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f5010000015a5a5a5a111142228333444455556666",
@@ -142,7 +157,8 @@
    "name": "transit_added",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -154,7 +170,8 @@
    "name": "generation_byte_changed",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -166,7 +183,8 @@
    "name": "not_after_byte_changed",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -178,7 +196,8 @@
    "name": "signature_byte_changed",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -190,7 +209,8 @@
    "name": "other_route_in_open",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 8
+   "route_id": 8,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -202,7 +222,8 @@
    "name": "older_generation_in_open",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -214,7 +235,8 @@
    "name": "newer_generation_in_open",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -226,13 +248,15 @@
    "name": "expired",
    "now": 1800000600,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
    "expect": {
     "ok": {
      "ghsfvt_long": false,
+     "line_leg": false,
      "not_after": 1800000600,
      "require_bank_atr": false
     }
@@ -242,7 +266,8 @@
    "name": "expires_next_second",
    "now": 1800000599,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -254,7 +279,8 @@
    "name": "issued_in_future",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -266,7 +292,8 @@
    "name": "unpublished_key",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -278,7 +305,8 @@
    "name": "before_key_window",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -290,7 +318,8 @@
    "name": "after_key_window",
    "now": 1800086400,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -302,7 +331,8 @@
    "name": "received_by_gateway",
    "now": 1800000000,
    "receiver": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -314,7 +344,8 @@
    "name": "received_by_third_node",
    "now": 1800000000,
    "receiver": "5a5a5a5a-1111-4222-8333-444455556666",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -326,7 +357,8 @@
    "name": "version_2",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -334,11 +366,100 @@
     "error": "flags"
    },
    "generation": 3,
-   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000040eb5872cf6947ebdf9382645a5bc9d624b91614a1659cbb3b483627b30b1c0657e64836ff045a85ab565a3f888695497b6f48e6d960ab58563437900c0d91609",
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000080eb5872cf6947ebdf9382645a5bc9d624b91614a1659cbb3b483627b30b1c0657e64836ff045a85ab565a3f888695497b6f48e6d960ab58563437900c0d91609",
    "name": "unknown_flag",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
+   "expect": {
+    "ok": {
+     "ghsfvt_long": false,
+     "line_leg": true,
+     "not_after": 1800000600,
+     "require_bank_atr": false
+    }
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000043540219a3f1754a1dc09ca2b97b1e2381b5f6556a8729d8e25a9f5d650551a444f5d94dce6aa223e935d224738a683077f1c10e96eeaced5970891a2aa84090e",
+   "name": "valid_line_leg",
+   "now": 1800000000,
+   "receiver": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+   "route_id": 7,
+   "toward": "line"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f5010000015a5a5a5a111142228333444455556666",
+   "expect": {
+    "ok": {
+     "ghsfvt_long": false,
+     "line_leg": true,
+     "not_after": 1800000600,
+     "require_bank_atr": false
+    }
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b0000000004122d177e7a89046033701a325a9b7f1216c1dde76721aac091cf2bc8ec64e05dfaf761a28b38921c5614d4998c56fb1a34f9c82a6e075ecbfc31cb576c86f507",
+   "name": "valid_line_leg_at_transit_node",
+   "now": 1800000000,
+   "receiver": "5a5a5a5a-1111-4222-8333-444455556666",
+   "route_id": 7,
+   "toward": "line"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
+   "expect": {
+    "error": "leg"
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000043540219a3f1754a1dc09ca2b97b1e2381b5f6556a8729d8e25a9f5d650551a444f5d94dce6aa223e935d224738a683077f1c10e96eeaced5970891a2aa84090e",
+   "name": "line_leg_toward_the_card",
+   "now": 1800000000,
+   "receiver": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+   "route_id": 7,
+   "toward": "card"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
+   "expect": {
+    "error": "leg"
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000000eb5872cf6947ebdf9382645a5bc9d624b91614a1659cbb3b483627b30b1c0657e64836ff045a85ab565a3f888695497b6f48e6d960ab58563437900c0d91609",
+   "name": "card_leg_toward_the_line",
+   "now": 1800000000,
+   "receiver": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+   "route_id": 7,
+   "toward": "line"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
+   "expect": {
+    "error": "receiver"
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000043540219a3f1754a1dc09ca2b97b1e2381b5f6556a8729d8e25a9f5d650551a444f5d94dce6aa223e935d224738a683077f1c10e96eeaced5970891a2aa84090e",
+   "name": "line_leg_received_by_sim_node",
+   "now": 1800000000,
+   "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
+   "route_id": 7,
+   "toward": "line"
+  },
+  {
+   "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
+   "expect": {
+    "error": "signature"
+   },
+   "generation": 3,
+   "grant": "016b26bd054f3072ff070000000000000003000000f6d1496b0000000058d4496b00000000040eb5872cf6947ebdf9382645a5bc9d624b91614a1659cbb3b483627b30b1c0657e64836ff045a85ab565a3f888695497b6f48e6d960ab58563437900c0d91609",
+   "name": "line_leg_flag_added",
+   "now": 1800000000,
+   "receiver": "6f1c2a3e-0b7d-4c55-9a11-2d4e5f607181",
+   "route_id": 7,
+   "toward": "line"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -350,7 +471,8 @@
    "name": "short",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -362,7 +484,8 @@
    "name": "long",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   },
   {
    "descriptor": "6f1c2a3e0b7d4c559a112d4e5f607181a1a1a1a1000040008000000000000001910100000c9d8e7f6a5b4c3d8e2f1a0b9c8d7e6fb2b2b2b2000040008000000000000002f50100000100000000000000000000000000000000",
@@ -374,7 +497,8 @@
    "name": "empty",
    "now": 1800000000,
    "receiver": "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f",
-   "route_id": 7
+   "route_id": 7,
+   "toward": "card"
   }
  ],
  "format": 1,

@@ -141,13 +141,15 @@ pub trait Control {
         GrantCheck::Valid
     }
     /// Transit node: Ok when `grant` grants `route_id` at `generation` through this node as
-    /// the descriptor's `transit_node` (NL-17); otherwise why not.
+    /// the descriptor's `transit_node`, for a leg toward `toward` (NL-17, NL-31); otherwise
+    /// why not.
     fn transit_grant(
         &mut self,
         _route_id: u64,
         _generation: u32,
         _descriptor: &RouteDescriptor,
         _grant: &[u8],
+        _toward: Direction,
     ) -> Result<(), &'static str> {
         Err("no_transit")
     }
@@ -583,9 +585,10 @@ struct Transit {
     generation: u32,
     gateway: [u8; 16],
     sim: [u8; 16],
-    /// The epoch of the gateway node's `OPEN`.
-    gateway_epoch: u32,
-    /// The epoch of the SIM node's `OPEN_ACK`, once it passed.
+    /// The gateway node's epoch: of its `OPEN`, or, on a line leg, of its `OPEN_ACK` once it
+    /// passed.
+    gateway_epoch: Option<u32>,
+    /// The SIM node's epoch: of its `OPEN_ACK` once it passed, or, on a line leg, of its `OPEN`.
     sim_epoch: Option<u32>,
 }
 
@@ -1422,8 +1425,10 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         self.control.record(Record::LegOpened { connection: bank, route_id, generation });
     }
 
-    /// Transit node: an `OPEN` from the gateway node whose grant names this node. A valid
-    /// one replaces the route's forwarding entry and goes on to the SIM node.
+    /// Transit node: an `OPEN` from the leg's owner end whose grant names this node. A valid
+    /// one replaces the route's forwarding entry and goes on to the device end: from the
+    /// gateway node to the SIM node toward the card, from the SIM node to the gateway node
+    /// toward the line, on a line leg (NL-31).
     fn accept_transit(&mut self, peer: &[u8; 16], envelope: &Envelope) {
         let (route_id, generation) = (envelope.route_id, envelope.generation);
         let refuse = |routes: &mut Self, code: u16, reason: &'static str| {
@@ -1435,22 +1440,31 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             }
         };
         let (descriptor, grant) = read_open(envelope).expect("checked by the caller");
-        if *peer != descriptor.gateway_node {
+        let toward = envelope.direction;
+        let (owner, device) = match toward {
+            Direction::Card => (descriptor.gateway_node, descriptor.sim_node),
+            Direction::Line => (descriptor.sim_node, descriptor.gateway_node),
+        };
+        if *peer != owner {
             return refuse(self, error_code::GRANT_INVALID, "path");
         }
-        if let Err(reason) = self.control.transit_grant(route_id, generation, &descriptor, &grant) {
+        if let Err(reason) = self.control.transit_grant(route_id, generation, &descriptor, &grant, toward) {
             return refuse(self, error_code::GRANT_INVALID, reason);
         }
         let onward = envelope.forwarded().expect("an OPEN from its origin goes one hop");
-        if !self.link.submit(&descriptor.sim_node, onward) {
+        if !self.link.submit(&device, onward) {
             return refuse(self, error_code::UNKNOWN_ROUTE, "unreachable");
         }
+        let (gateway_epoch, sim_epoch) = match toward {
+            Direction::Card => (Some(envelope.epoch), None),
+            Direction::Line => (None, Some(envelope.epoch)),
+        };
         let entry = Transit {
             generation,
             gateway: descriptor.gateway_node,
             sim: descriptor.sim_node,
-            gateway_epoch: envelope.epoch,
-            sim_epoch: None,
+            gateway_epoch,
+            sim_epoch,
         };
         self.node.transit.insert(route_id, entry);
         self.control.record(Record::Transit { route_id, generation, event: TransitEvent::Opened });
@@ -1472,8 +1486,13 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
             return;
         };
         let current = envelope.generation == entry.generation;
-        if current && *peer == entry.sim && envelope.kind == Type::OpenAck {
-            entry.sim_epoch = Some(envelope.epoch);
+        if current && envelope.kind == Type::OpenAck {
+            // The device end's epoch, at the SIM node or, on a line leg, at the gateway node.
+            if *peer == entry.sim {
+                entry.sim_epoch = Some(envelope.epoch);
+            } else {
+                entry.gateway_epoch = Some(envelope.epoch);
+            }
         }
         let Ok(onward) = envelope.forwarded() else {
             // It has crossed a transit node already (NL-10, NL-12).
@@ -1493,13 +1512,16 @@ impl<P: Port, C: Control, L: Link> Routes<P, C, L> {
         }
     }
 
-    /// Transit node: close route `route_id` at both ends and remove its entry (NL-25).
+    /// Transit node: close route `route_id` at both ends and remove its entry (NL-25). Each
+    /// end gets the epoch the other end last sent; a device end that has not answered yet,
+    /// this node's.
     fn close_transit(&mut self, route_id: u64, why: &'static str) {
         let Some(entry) = self.node.transit.remove(&route_id) else { return };
         let generation = entry.generation;
+        let own = self.node.table.epoch;
         let closes = [
-            (entry.gateway, Direction::Line, entry.sim_epoch.unwrap_or(self.node.table.epoch), close_reason::CARD_LOST),
-            (entry.sim, Direction::Card, entry.gateway_epoch, close_reason::LINE_LOST),
+            (entry.gateway, Direction::Line, entry.sim_epoch.unwrap_or(own), close_reason::CARD_LOST),
+            (entry.sim, Direction::Card, entry.gateway_epoch.unwrap_or(own), close_reason::LINE_LOST),
         ];
         for (node, direction, epoch, reason) in closes {
             let payload = reason.to_le_bytes().to_vec();
