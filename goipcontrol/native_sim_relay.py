@@ -53,6 +53,10 @@ ACTIVE_ASSIGNMENT = (
     "OR (r.bank_session IS NOT NULL AND a.phase IN ('dispatching','unknown')))"
 )
 BUFFER_LIMIT = 32 * wire.MAX_FRAME
+# The mode of a route's bank side that is a Node Link leg (`node_link_session`). It has no
+# device on this node: its relay events name no device and the channel peer's tunnel address,
+# and no route row, card diagnostics or reset is written for it here.
+PEER_MODE = 'node_link'
 KEEPALIVE_QUEUE_LIMIT = 512
 ROUTE_DISCOVERY = (*wire.REGISTER, 10, *wire.BANK_TEXT_LENGTHS)
 LIVE_PAIR = (
@@ -199,6 +203,9 @@ class Route:
     require_bank_atr: bool = False
     card_report: tuple[tuple[str, int], int, datetime] | None = field(default=None, repr=False)
     trace: card_diagnostics.Trace = field(default_factory=card_diagnostics.Trace, repr=False)
+    # The Node Link leg that is the bank side (`node_owner.OwnedLeg`); its authorization and
+    # its close come from the owner end, not from this node's database.
+    remote: object = field(default=None, repr=False)
 
     def other(self, session):
         return self.bank if session is self.line else self.line
@@ -299,6 +306,20 @@ class NativeRelay:
         self.lock = asyncio.Lock()
         self.card_events = deque(maxlen=256)
         self.keepalives = deque(maxlen=KEEPALIVE_QUEUE_LIMIT)
+        # The card legs of this node's Node Link node (`node_card.CardLegs`), if it runs one.
+        self.legs = None
+        # The legs this node's Node Link node opens for its lines (`node_owner.OwnerEnd`).
+        self.owner = None
+
+    def leg_of(self, session):
+        return None if self.legs is None or session is None else self.legs.leg_of(session)
+
+    def current(self, session):
+        """The registered session of its endpoint, or the leg of a route over Node Link."""
+        if self.sessions.get((session.role, session.wire_id)) is session:
+            return True
+        route = self.routes.get(session.connection_id)
+        return route is not None and route.remote is not None and route.bank is session
 
     async def register(self, session):
         key = session.role, session.wire_id
@@ -306,6 +327,9 @@ class NativeRelay:
             previous = self.sessions.get(key)
             if previous is not None:
                 previous.writer.close()
+                if self.leg_of(previous) is not None:
+                    # A new registration replaced the slot: the leg closes without a loss (NL-37).
+                    self.legs.slot_closed(previous, lost=False)
                 await self.close_route(previous)
             self.sessions[key] = session
 
@@ -318,7 +342,10 @@ class NativeRelay:
         if session.send(frame.encode()):
             session.last_received_at = now
             route = self.routes.get(session.connection_id)
-            if route is None:
+            if self.leg_of(session) is not None:
+                # Answered here and forwarded, so that the owner end sees the bank alive (NL-34).
+                self.legs.keepalive(session, frame)
+            elif route is None:
                 if session.discovery_task is None:
                     session.discovery_task = asyncio.create_task(self.discover_after_keepalive(session))
             elif session is route.bank and route.bank_wait_since is not None:
@@ -344,6 +371,8 @@ class NativeRelay:
             key = session.role, session.wire_id
             if self.sessions.get(key) is session:
                 del self.sessions[key]
+            if self.leg_of(session) is not None:
+                self.legs.slot_closed(session, lost=True)
             # Save the final exchange before the endpoint is reported offline.
             try:
                 await self.close_route(session, notify_bank_loss=session.role == wire.BANK)
@@ -423,6 +452,8 @@ class NativeRelay:
                 # reuse this bank socket without mixing responses from two exchanges.
                 route.bank.idle_binding = (route.binding_id, route.generation)
             self.forget(route)
+            if route.remote is not None:
+                self.owner.route_ended(route)
             notify = await asyncio.to_thread(self.close_db_route, route,
                                              notify_bank_loss=notify_bank_loss or removal is not None)
             if route.local and not route.line.writer.is_closing():
@@ -444,6 +475,8 @@ class NativeRelay:
                 del self.routes[endpoint.connection_id]
 
     def close_db_route(self, route, *, notify_bank_loss=False):
+        if route.remote is not None:
+            return self.owner.route_closed(route, notify_bank_loss)
         with self.connect(self.settings) as db, db.write_transaction():
             if not db.execute(
                 'SELECT 1 FROM native_sim_routes WHERE binding_id=? AND generation=? AND line_session=? '
@@ -610,6 +643,12 @@ class NativeRelay:
                 continue
             if line.connection_id in self.routes or (bank and bank.connection_id in self.routes):
                 continue
+            if bank and self.leg_of(bank) is not None:
+                # The slot serves another node's route as its card device end.
+                continue
+            if self.owner is not None and self.owner.holds(line):
+                # The line's card comes over Node Link (`node_owner`).
+                continue
             ghsfvt_long = bank is not None and pair['firmware'] == jobs.GHSFVT_BENCH_FIRMWARE and pair['data_format'] == 'long'
             route = Route(pair['id'], pair['generation'], line, bank, ghsfvt_long=ghsfvt_long)
             if not self.valid_pair(pair, route):
@@ -666,6 +705,8 @@ class NativeRelay:
         return False
 
     def expects_bank_atr(self, session):
+        if (leg := self.leg_of(session)) is not None:
+            return not leg.hints.bank_data
         route = self.routes.get(session.connection_id) if session else None
         return route is None or (route.bank is session and not route.bank_data)
 
@@ -676,12 +717,17 @@ class NativeRelay:
         return None
 
     def bank_get_response_size(self, session):
+        if (leg := self.leg_of(session)) is not None:
+            return leg.hints.get_response_size()
         route = self.routes.get(session.connection_id) if session else None
         if route and route.bank is session and route.ghsfvt_long and route.pending_get_response:
             return (route.pending_get_response[4] or 256) + 3
         return None
 
     async def handle(self, session, frame, peer):
+        if self.leg_of(session) is not None:
+            await self.handle_leg(session, frame)
+            return
         route = self.physical_route(session)
         if route and frame.command in wire.RELAY_COMMANDS:
             await self.handle_physical(route, session, frame, peer)
@@ -692,7 +738,7 @@ class NativeRelay:
                 route.bank_wait_since = session.last_received_at
             return
         async with self.lock:
-            if self.sessions.get((session.role, session.wire_id)) is not session:
+            if not self.current(session):
                 return
             session.last_received_at = monotonic()
             if session.role == wire.BANK and frame.command == 0 and not session.bank_reset_dispatched:
@@ -769,6 +815,17 @@ class NativeRelay:
                 await self.handle_local(route, session, frame, peer)
                 return
             await self.handle_physical(route, session, frame, peer)
+
+    async def handle_leg(self, session, frame):
+        """A frame of a bank slot that serves another node's route (`node_card`)."""
+        if self.sessions.get((session.role, session.wire_id)) is not session:
+            return
+        session.last_received_at = monotonic()
+        if frame.command == 0 and not session.bank_reset_dispatched:
+            # No reset crossed this slot's legs: a startup ATR stays on this node (NL-35).
+            await asyncio.to_thread(self.observe_startup_atr, session, frame.payload)
+            return
+        self.legs.from_bank(session, frame)
 
     def report_unbound(self, session):
         if session.notify_unbound:
@@ -1072,6 +1129,8 @@ class NativeRelay:
             await asyncio.to_thread(self.control_event, route.line, 40, 'modem_restart_after_peer_type')
 
     def validate(self, route):
+        if route.remote is not None:
+            return self.owner.check(route)
         with self.connect(self.settings) as db:
             return self.validate_route(db, route)
 
@@ -1174,6 +1233,9 @@ class NativeRelay:
     def expire_tcp_socket(self, session):
         if session.writer.is_closing():
             return
+        if self.leg_of(session) is not None:
+            # The owner end records what the bank acknowledged with the leg's close (NL-37).
+            self.legs.expiring(session)
         self.observe_pending_delivery(session)
         conn = session.writer.get_extra_info('socket')
         if conn is not None and session.tcp_acknowledged(session.bytes_written) is False:
@@ -1242,29 +1304,36 @@ class NativeRelay:
     async def refresh_authorizations(self):
         while True:
             await asyncio.sleep(ROUTE_CHECK_INTERVAL)
-            checks = [(route, route.authorized_until) for session in self.sessions.values()
-                      if session.role == wire.MODULE and (route := self.physical_route(session))
-                      and route.bank.bank_update is None]
-            if not checks:
-                continue
-            checked_at = monotonic()
             try:
-                states = await asyncio.to_thread(self.check_physical_routes, [route for route, _ in checks])
+                await self.refresh_route_authorizations()
             except DatabaseError:
                 LOG.warning('Remote SIM physical route authorization check failed')
+
+    async def refresh_route_authorizations(self):
+        checks = [(route, route.authorized_until) for session in self.sessions.values()
+                  if session.role == wire.MODULE and (route := self.physical_route(session))
+                  and route.bank.bank_update is None]
+        if not checks:
+            return
+        checked_at = monotonic()
+        states = await asyncio.to_thread(self.check_physical_routes, [route for route, _ in checks])
+        for (route, expires), state in zip(checks, states):
+            if (self.physical_route(route.line) is not route or route.bank.bank_update is not None
+                    or route.authorized_until != expires):
                 continue
-            for (route, expires), state in zip(checks, states):
-                if (self.physical_route(route.line) is not route or route.bank.bank_update is not None
-                        or route.authorized_until != expires):
-                    continue
-                route.authorized_until = checked_at + ROUTE_AUTHORIZATION_SECONDS if state == 'ready' else -checked_at
-                route.revoked = state is None
-                if state == 'ready' and route.pending_atr is not None and self.live_physical_route(route, route.bank):
-                    frame, peer = route.pending_atr
-                    route.pending_atr = None
-                    self.forward_bank_atr(route, frame, peer)
+            route.authorized_until = checked_at + ROUTE_AUTHORIZATION_SECONDS if state == 'ready' else -checked_at
+            route.revoked = state is None
+            if state == 'ready' and route.pending_atr is not None and self.live_physical_route(route, route.bank):
+                frame, peer = route.pending_atr
+                route.pending_atr = None
+                self.forward_bank_atr(route, frame, peer)
 
     def check_physical_routes(self, routes):
+        local = [route for route in routes if route.remote is None]
+        states = iter(self.check_local_routes(local) if local else ())
+        return [self.owner.check(route) if route.remote is not None else next(states) for route in routes]
+
+    def check_local_routes(self, routes):
         with self.connect(self.settings) as db, db.raw.transaction():
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
             db.execute("SET LOCAL statement_timeout='2s'")
@@ -1276,20 +1345,8 @@ class NativeRelay:
             try:
                 async with self.lock:
                     sessions = {s.generation: s for s in self.sessions.values()}
-                    for session in sessions.values():
-                        route = self.routes.get(session.connection_id)
-                        if not route or session is not route.bank or session.writer.is_closing():
-                            continue
-                        if route.revoked:
-                            await self.close_route(route.line)
-                            continue
-                        reset_since = route.bank_reset_since
-                        wait_since = reset_since if reset_since is not None else route.bank_wait_since
-                        if wait_since is not None and monotonic() - wait_since >= BANK_RESPONSE_SILENCE_SECONDS:
-                            session.response_timeout = ('bank_slot_reset_timeout' if reset_since is not None
-                                                        else 'bank_slot_response_timeout')
-                            self.expire_tcp_socket(session)
-                    routes = [self.routes[s.connection_id] for s in sessions.values()
+                    await self.expire_routes(sessions.values())
+                    routes =[self.routes[s.connection_id] for s in sessions.values()
                               if s.role == wire.MODULE and s.connection_id in self.routes]
                     await self.flush_card_diagnostics(routes)
                     for item in await asyncio.to_thread(self.releases):
@@ -1306,9 +1363,31 @@ class NativeRelay:
             except Exception:
                 LOG.exception('Remote SIM route maintenance failed')
 
+    async def expire_routes(self, sessions):
+        # A leg's bank side is no registered session; its route expires all the same.
+        legs = [route.bank for key, route in self.routes.items()
+                if route.remote is not None and key == route.bank.connection_id]
+        for session in [*sessions, *legs]:
+            route = self.routes.get(session.connection_id)
+            if not route or session is not route.bank or session.writer.is_closing():
+                continue
+            if route.revoked:
+                await self.close_route(route.line)
+                continue
+            reset_since = route.bank_reset_since
+            wait_since = reset_since if reset_since is not None else route.bank_wait_since
+            if wait_since is not None and monotonic() - wait_since >= BANK_RESPONSE_SILENCE_SECONDS:
+                session.response_timeout = ('bank_slot_reset_timeout' if reset_since is not None
+                                            else 'bank_slot_response_timeout')
+                if route.remote is not None:
+                    self.owner.expire(route)
+                else:
+                    self.expire_tcp_socket(session)
+
     async def flush_card_diagnostics(self, routes):
+        # A route over a leg has no route row on this node to hold its trace and reports.
         snapshots = [(route, tuple(route.trace.items) if route.trace.dirty else (), route.startup, route.card_report)
-                     for route in routes if route.trace.dirty or route.card_report is not None]
+                     for route in routes if route.remote is None and (route.trace.dirty or route.card_report is not None)]
         events = tuple(self.card_events)
         self.card_events.clear()
         if not (snapshots or events):
@@ -1364,6 +1443,8 @@ class NativeRelay:
             route.reset_task = None
 
     def try_save_reset(self, route, startup):
+        if route.remote is not None:
+            return True
         with self.connect(self.settings) as db, db.raw.transaction():
             db.execute("SET LOCAL statement_timeout='2s'")
             db.execute("SET LOCAL lock_timeout='100ms'")
@@ -1439,6 +1520,8 @@ class NativeRelay:
     def mark_card_started(self, route):
         # Record dispatch before writing. An uncertain exchange needs a fresh
         # bank socket and a new reset, with no replay of the old command.
+        if route.remote is not None:
+            return True
         with self.connect(self.settings) as db, db.write_transaction():
             return db.execute(
                 'UPDATE native_sim_routes r SET card_started_at=clock_timestamp() FROM bindings b '

@@ -1,0 +1,11 @@
+# Writes the authority host's WireGuard peers every 10 seconds (Node Link NL-12).
+[Unit]
+Description=OpenGoIP node authority WireGuard peers, every 10 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

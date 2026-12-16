@@ -1,0 +1,28 @@
+# Node authority for site agents (Node Link NL-27). Not enabled by install-native.sh.
+# It listens on the server's WireGuard address only: set OPENGOIP_NODE_AUTHORITY_HOST in
+# /etc/opengoip/platform.env, and GOIP_NODE_AUTHORITY_WRAPPING_KEY (64 hex digits) for
+# the grant signing keys.
+[Unit]
+Description=OpenGoIP node authority
+After=network-online.target postgresql.service opengoip-migrate.service
+Wants=network-online.target
+Requires=postgresql.service opengoip-migrate.service
+PartOf=opengoip.target
+
+[Service]
+Type=exec
+User=opengoip
+Group=opengoip
+EnvironmentFile=/etc/opengoip/platform.env
+ExecStart=/opt/opengoip/current/bin/python -m goipcontrol node-authority --host ${OPENGOIP_NODE_AUTHORITY_HOST}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+UMask=0077

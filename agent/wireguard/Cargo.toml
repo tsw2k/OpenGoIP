@@ -1,0 +1,23 @@
+[package]
+name = "opengoip-wg"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+description = "OpenGoIP WireGuard peers: the peers file and the root side that applies it"
+publish = false
+
+[features]
+default = ["apply"]
+# The root side: X25519 public keys and `wg syncconf`, and the `opengoip-wg` binary.
+apply = ["dep:curve25519-dalek"]
+
+[dependencies]
+curve25519-dalek = { version = "4.1", default-features = false, optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[[bin]]
+name = "opengoip-wg"
+path = "src/main.rs"
+required-features = ["apply"]

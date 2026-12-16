@@ -34,6 +34,7 @@ REMOTE_CONTROL = re.compile(r'/api/v1/remotes/([^/]+)/(lease|revoke)')
 SIM_LAB_STATUS = re.compile(r'/api/v1/bindings/([^/]+)/sim-lab')
 SIMBANK_SLOT_STATUS = re.compile(r'/api/v1/slots/([^/]+)/card')
 USSD_TRANSCRIPT = re.compile(r'/api/v1/ussd/([^/]+)/transcript')
+NODE_LINK_ROUTE = re.compile(r'/api/v1/node-link-routes/([^/]+)')
 STATIC = Path(portal.__file__).resolve().parent
 PORTAL_SCRIPT = '/assets/app-' + sha256((STATIC / 'app.js').read_bytes()).hexdigest()[:16] + '.js'
 JSON_HEADERS = {'Content-Language': 'en', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
@@ -224,6 +225,15 @@ def serve_api(settings, request, data, remote_lab=None, request_id=None, measure
             return response(softsim_api.read(db, user, path, query))
         if path == '/api/v1/device-connections':
             return response(device_connections.read(db, user, query))
+        if method == 'GET' and path == '/api/v1/node-link-legs':
+            from .node_legs import read as node_link_legs
+            return response(node_link_legs(db, user, query))
+        if method == 'GET' and path == '/api/v1/node-link-routes':
+            from .node_authority import read_routes
+            return response(read_routes(db, user, query))
+        if method == 'GET' and (match := NODE_LINK_ROUTE.fullmatch(path)):
+            from .node_authority import read_route_legs
+            return response(read_route_legs(db, user, match[1], query))
         if method == 'GET' and path == '/api/v1/radmin-devices':
             return response(remote_lease.devices(db, user, query))
         if match := USSD_TRANSCRIPT.fullmatch(path):

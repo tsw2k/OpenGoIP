@@ -1,0 +1,28 @@
+[package]
+name = "opengoip-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+description = "OpenGoIP site agent: native SIM wire and the route owner core"
+publish = false
+
+[dependencies]
+ed25519-dalek = { version = "2.2", default-features = false }
+serde_json = "1"
+sha2 = { version = "0.10", default-features = false }
+# WireGuard peers without the root side: the agent only writes the peers file.
+opengoip-wg = { path = "wireguard", default-features = false }
+
+[dev-dependencies]
+opengoip-wg = { path = "wireguard" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[workspace]
+members = ["wireguard"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
